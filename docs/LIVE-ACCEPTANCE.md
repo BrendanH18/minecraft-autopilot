@@ -463,8 +463,18 @@ For a release candidate on GitHub, manually run the **Fabric acceptance**
 workflow on the candidate ref and select `packaged-takeover`. It builds the
 release ZIP and runs the full takeover suite against its jars. Download the
 `fabric-acceptance-packaged-takeover` artifact for `results.json` and the
-server and client logs, retained for seven days. This is a headless pre-check
-for the normal-launcher keyboard session.
+server and client logs. A successful manual `packaged` or `packaged-takeover`
+run also uploads `fabric-candidate-packaged` or
+`fabric-candidate-packaged-takeover`. That artifact contains the exact tested
+release ZIP, `BUILD.json`, and `ARCHIVE_SHA256SUMS`. Both artifacts are
+retained for seven days.
+
+For the normal-launcher keyboard session, keep the candidate files together,
+install the jars from the ZIP, and use the workflow run's commit in your
+source checkout. Pass the downloaded bundle directory as `--candidate-dir`
+and the launcher profile's `mods` folder as `--mods-dir` to
+[`acceptance preflight` and `acceptance start`](ACCEPTANCE.md#workflow).
+The headless results are a pre-check for that session.
 
 - **The archive.** By default the runner uses `dist/minecraft-agent-0.1.0.zip`
   and refuses if it's missing: run `npm run build:mod` first. `--archive PATH`
