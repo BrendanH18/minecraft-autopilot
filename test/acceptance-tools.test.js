@@ -570,3 +570,38 @@ test('a corrupt or invalid sessions file is reported and never overwritten', asy
   await assert.rejects(readSessions(join(directory, 'dir')), /not a regular file/);
   assert.deepEqual(await readSessions(join(directory, 'absent.json')), []);
 });
+
+test('review-fabric verifies the downloaded candidate and reports takeover coverage', archiveTest, async (t) => {
+  const { takeoverIds } = await import('../scripts/live-acceptance/takeover-scenarios.js');
+  const root = await distRoot(t);
+  const { run, output } = cli({ root, git: cleanGit('f'.repeat(40)) });
+  const candidateDir = join(root, 'dist');
+  const file = join(root, 'results.json');
+  const source = { commit: COMMIT, dirty: false };
+  const result = {
+    schema: 'minecraft-agent/live-fabric-packaged-acceptance/1',
+    backend: 'fabric',
+    environment: { ...source, sourceAtFinish: source },
+    packaged: {
+      archiveSha256: (await readFile(join(candidateDir, 'ARCHIVE_SHA256SUMS'), 'utf8')).split(' ')[0],
+      build: { sourceCommit: COMMIT, sourceModified: false },
+    },
+    error: null,
+    finishedAt: new Date().toISOString(),
+    scenarios: takeoverIds.map((id) => ({ id, status: 'pass', observations: { packagedSmoke: { pass: true } } })),
+  };
+  const review = async () => {
+    await writeFile(file, JSON.stringify(result));
+    return run('review-fabric', file, '--candidate-dir', candidateDir);
+  };
+  assert.deepEqual((await review()).passed, takeoverIds);
+  const hash = result.packaged.archiveSha256;
+  result.packaged.archiveSha256 = '0'.repeat(64);
+  await assert.rejects(review, /pre-check did not pass/);
+  assert.match(output.printed.at(-1).problems.join(' '), /identity differs/);
+  result.packaged.archiveSha256 = hash;
+  result.scenarios = [{ ...result.scenarios[0], status: 'skipped' }];
+  await assert.rejects(review, /pre-check did not pass/);
+  assert.deepEqual(output.printed.at(-1).failed, takeoverIds.slice(0, 1));
+  assert.deepEqual(output.printed.at(-1).missing, takeoverIds.slice(1));
+});
