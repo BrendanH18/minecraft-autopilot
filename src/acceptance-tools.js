@@ -892,6 +892,16 @@ export function registerAcceptanceTools(
       else write(renderMarkdown(sessions));
     });
   group
+    .command('review-fabric <results>')
+    .description('Check headless takeover coverage against the packaged Fabric candidate.')
+    .option('--candidate-dir <path>', 'directory containing the candidate bundle (default: dist)')
+    .action(async (file, options) => {
+      const { reviewFabricResults } = await import('../scripts/live-acceptance/review-fabric.js');
+      const report = await reviewFabricResults(file, await readCandidate(options));
+      print(report);
+      if (!report.complete) throw new Error('Packaged Fabric takeover pre-check did not pass.');
+    });
+  group
     .command('review-bot <results...>')
     .description('Review bot runner results grouped by release gate for one clean source commit.')
     .requiredOption('--commit <sha>', 'full source commit SHA of the release candidate')

@@ -470,9 +470,15 @@ release ZIP, `BUILD.json`, and `ARCHIVE_SHA256SUMS`. Both artifacts are
 retained for seven days. On a rerun, match the `-attempt-N` suffix on the
 candidate and its results.
 
-For the normal-launcher keyboard session, keep the candidate files together,
-install the jars from the ZIP, and use the workflow run's commit in your
-source checkout. Pass the downloaded bundle directory as `--candidate-dir`
+Use a clean checkout of the workflow run's commit so the review uses that candidate's
+pinned dependencies and expected takeover scenarios. Review the downloaded run with
+`npm start -- acceptance review-fabric path/to/results.json --candidate-dir path/to/candidate`.
+The command verifies the ZIP and compares its checksum and source commit with the run.
+A mismatched candidate, interrupted run, or incomplete takeover suite exits unsuccessfully.
+Skipped, duplicate, and unsuccessful takeover records appear under `failed`.
+
+For the normal-launcher keyboard session, keep the candidate files together
+and install the jars from the ZIP. Pass the downloaded bundle directory as `--candidate-dir`
 and the launcher profile's `mods` folder as `--mods-dir` to
 [`acceptance preflight` and `acceptance start`](ACCEPTANCE.md#workflow).
 The headless results are a pre-check for that session.
