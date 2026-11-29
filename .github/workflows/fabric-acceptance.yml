@@ -45,6 +45,8 @@ jobs:
     name: fabric-acceptance (${{ matrix.suite }})
     runs-on: ubuntu-24.04
     timeout-minutes: 75
+    env:
+      ARTIFACT_SUFFIX: ${{ github.run_attempt != '1' && format('-attempt-{0}', github.run_attempt) || '' }}
     strategy:
       fail-fast: false
       matrix:
@@ -108,11 +110,38 @@ jobs:
         if: ${{ !cancelled() && steps.acceptance.outcome != 'skipped' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: fabric-acceptance-${{ matrix.suite }}
+          name: fabric-acceptance-${{ matrix.suite }}${{ env.ARTIFACT_SUFFIX }}
           path: |
             .runtime/live-acceptance/run-*/results.json
             .runtime/live-acceptance/run-*/server/server.out
             .runtime/live-acceptance/run-*/client/client.out
           include-hidden-files: true
+          if-no-files-found: error
+          retention-days: 7
+      - name: Verify the tested release candidate
+        id: candidate
+        if: github.event_name == 'workflow_dispatch' && startsWith(matrix.suite, 'packaged') && steps.acceptance.outcome == 'success'
+        run: |
+          if ! provenance=$(node src/cli.js acceptance preflight --backend fabric --mods-dir dist/mods); then
+            printf '%s\n' "$provenance"
+            exit 1
+          fi
+          archive=$(jq -er '.provenance.archive.name' <<< "$provenance")
+          sha256=$(jq -er '.provenance.archive.sha256' <<< "$provenance")
+          if ! jq -es --arg sha256 "$sha256" 'length == 1 and .[0].packaged.archiveSha256 == $sha256' \
+            .runtime/live-acceptance/run-*/results.json > /dev/null; then
+            echo 'The release candidate does not match the archive tested by this run.' >&2
+            exit 1
+          fi
+          echo "archive=dist/$archive" >> "$GITHUB_OUTPUT"
+      - name: Upload the tested release candidate
+        if: steps.candidate.outcome == 'success'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: fabric-candidate-${{ matrix.suite }}${{ env.ARTIFACT_SUFFIX }}
+          path: |
+            ${{ steps.candidate.outputs.archive }}
+            dist/BUILD.json
+            dist/ARCHIVE_SHA256SUMS
           if-no-files-found: error
           retention-days: 7
