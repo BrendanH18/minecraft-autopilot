@@ -470,7 +470,7 @@ release ZIP, `BUILD.json`, and `ARCHIVE_SHA256SUMS`. Both artifacts are
 retained for seven days. On a rerun, match the `-attempt-N` suffix on the
 candidate and its results.
 
-Check out the workflow run's commit so the review uses that candidate's
+Use a clean checkout of the workflow run's commit so the review uses that candidate's
 pinned dependencies and expected takeover scenarios. Review the downloaded run with
 `npm start -- acceptance review-fabric path/to/results.json --candidate-dir path/to/candidate`.
 The command verifies the ZIP and compares its checksum and source commit with the run.

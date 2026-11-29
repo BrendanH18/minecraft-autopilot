@@ -574,7 +574,7 @@ test('a corrupt or invalid sessions file is reported and never overwritten', asy
 test('review-fabric verifies the downloaded candidate and reports takeover coverage', archiveTest, async (t) => {
   const { takeoverIds } = await import('../scripts/live-acceptance/takeover-scenarios.js');
   const root = await distRoot(t);
-  const { run, output } = cli({ root, git: cleanGit('f'.repeat(40)) });
+  const { run, output } = cli({ root, git: cleanGit() });
   const candidateDir = join(root, 'dist');
   const file = join(root, 'results.json');
   const source = { commit: COMMIT, dirty: false };
@@ -588,18 +588,34 @@ test('review-fabric verifies the downloaded candidate and reports takeover cover
     },
     error: null,
     finishedAt: new Date().toISOString(),
-    scenarios: takeoverIds.map((id) => ({ id, status: 'pass', observations: { packagedSmoke: { pass: true } } })),
+    scenarios: takeoverIds.map((id) => ({
+      id,
+      status: 'pass',
+      observations: { packagedSmoke: { pass: true } },
+      checks: [{ name: 'no job is started or resumed', pass: true }],
+    })),
   };
   const review = async () => {
     await writeFile(file, JSON.stringify(result));
     return run('review-fabric', file, '--candidate-dir', candidateDir);
   };
   assert.deepEqual((await review()).passed, takeoverIds);
+  for (const git of [cleanGit('f'.repeat(40)), cleanGit(COMMIT, ' M tracked.js')]) {
+    const checkout = cli({ root, git });
+    const reviewCheckout = checkout.run('review-fabric', file, '--candidate-dir', candidateDir);
+    await assert.rejects(reviewCheckout, /pre-check did not pass/);
+    assert.match(checkout.output.printed.at(-1).problems.join(' '), /clean checkout/);
+  }
   const hash = result.packaged.archiveSha256;
   result.packaged.archiveSha256 = '0'.repeat(64);
   await assert.rejects(review, /pre-check did not pass/);
   assert.match(output.printed.at(-1).problems.join(' '), /identity differs/);
   result.packaged.archiveSha256 = hash;
+  result.scenarios[0].checks = undefined;
+  result.scenarios[1].checks = [{ name: 'packaged-smoke', pass: true }];
+  result.scenarios[2].checks.push({ name: 'interrupted command', pass: false });
+  await assert.rejects(review, /pre-check did not pass/);
+  assert.deepEqual(output.printed.at(-1).failed, takeoverIds.slice(0, 3));
   result.scenarios = [{ ...result.scenarios[0], status: 'skipped' }];
   await assert.rejects(review, /pre-check did not pass/);
   assert.deepEqual(output.printed.at(-1).failed, takeoverIds.slice(0, 1));

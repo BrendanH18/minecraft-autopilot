@@ -1,13 +1,16 @@
 import { readFile } from 'node:fs/promises';
 import { takeoverIds } from './takeover-scenarios.js';
 
-export async function reviewFabricResults(path, { provenance: { archive, build }, warnings }) {
+export async function reviewFabricResults(path, { provenance, warnings }) {
   const result = JSON.parse(await readFile(path, 'utf8'));
+  const { archive, build } = provenance;
   const commit = build?.sourceCommit;
   const problems = [];
   if (!archive?.bundleVerified) problems.push('Candidate bundle verification failed.', ...warnings);
   if (!/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(commit) || build?.sourceModified !== false)
     problems.push('Candidate BUILD.json must identify a clean source commit.');
+  if (provenance.commit !== commit || provenance.dirty !== false)
+    problems.push('Review from a clean checkout of the candidate commit.');
   if (result?.schema !== 'minecraft-agent/live-fabric-packaged-acceptance/1' || result?.backend !== 'fabric')
     problems.push('Expected packaged Fabric runner results.');
   if (
@@ -29,11 +32,15 @@ export async function reviewFabricResults(path, { provenance: { archive, build }
   const missing = [];
   for (const id of takeoverIds) {
     const matches = records.filter((record) => record?.id === id);
+    const [record] = matches;
     if (!matches.length) missing.push(id);
     else if (
       matches.length === 1 &&
-      matches[0].status === 'pass' &&
-      matches[0].observations?.packagedSmoke?.pass === true
+      record.status === 'pass' &&
+      record.observations?.packagedSmoke?.pass === true &&
+      Array.isArray(record.checks) &&
+      record.checks.every((check) => check?.pass === true && typeof check.name === 'string' && check.name.length > 0) &&
+      record.checks.some((check) => check.name !== 'packaged-smoke')
     )
       passed.push(id);
     else failed.push(id);
