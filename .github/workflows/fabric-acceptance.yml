@@ -45,6 +45,8 @@ jobs:
     name: fabric-acceptance (${{ matrix.suite }})
     runs-on: ubuntu-24.04
     timeout-minutes: 75
+    env:
+      ARTIFACT_SUFFIX: ${{ github.run_attempt != '1' && format('-attempt-{0}', github.run_attempt) || '' }}
     strategy:
       fail-fast: false
       matrix:
@@ -108,7 +110,7 @@ jobs:
         if: ${{ !cancelled() && steps.acceptance.outcome != 'skipped' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: fabric-acceptance-${{ matrix.suite }}
+          name: fabric-acceptance-${{ matrix.suite }}${{ env.ARTIFACT_SUFFIX }}
           path: |
             .runtime/live-acceptance/run-*/results.json
             .runtime/live-acceptance/run-*/server/server.out
@@ -136,7 +138,7 @@ jobs:
         if: steps.candidate.outcome == 'success'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: fabric-candidate-${{ matrix.suite }}
+          name: fabric-candidate-${{ matrix.suite }}${{ env.ARTIFACT_SUFFIX }}
           path: |
             ${{ steps.candidate.outputs.archive }}
             dist/BUILD.json

@@ -467,7 +467,8 @@ server and client logs. A successful manual `packaged` or `packaged-takeover`
 run also uploads `fabric-candidate-packaged` or
 `fabric-candidate-packaged-takeover`. That artifact contains the exact tested
 release ZIP, `BUILD.json`, and `ARCHIVE_SHA256SUMS`. Both artifacts are
-retained for seven days.
+retained for seven days. On a rerun, match the `-attempt-N` suffix on the
+candidate and its results.
 
 For the normal-launcher keyboard session, keep the candidate files together,
 install the jars from the ZIP, and use the workflow run's commit in your
