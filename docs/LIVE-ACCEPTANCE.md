@@ -462,18 +462,25 @@ scripts/boat-check.sh --fetch .runtime/live-acceptance -- 'npm run build:mod && 
 ```
 
 For a release candidate on GitHub, manually run the **Fabric acceptance**
-workflow on the candidate ref and select `packaged-takeover`. It builds the
-release ZIP and runs the full takeover suite against its jars. Download the
-`fabric-acceptance-packaged-takeover` artifact for `results.json` and the
-server and client logs. A successful manual `packaged` or `packaged-takeover`
-run also uploads `fabric-candidate-packaged` or
-`fabric-candidate-packaged-takeover`. That artifact contains the exact tested
-release ZIP, `BUILD.json`, and `ARCHIVE_SHA256SUMS`. Both artifacts are
+workflow on the candidate ref and select `release-candidate`. It builds one
+release ZIP and runs both packaged suites (`--fast` and `--takeover`) against
+its jars. Download `fabric-acceptance-release-candidate` for each suite's
+`results.json` and server and client logs. The job uploads
+`fabric-candidate-release-candidate` only after both suites pass and both
+results match the ZIP checksum. The candidate artifact contains the tested
+ZIP, `BUILD.json`, and `ARCHIVE_SHA256SUMS`.
+
+To run just one suite, dispatch `packaged` for fast gameplay or
+`packaged-takeover` for takeover. Each uploads its acceptance results and, on
+success, its tested candidate. For `packaged`, read the scenario statuses in
+the `results.json` from `fabric-acceptance-packaged`. The artifacts are
 retained for seven days. On a rerun, match the `-attempt-N` suffix on the
 candidate and its results.
 
-Use a clean checkout of the workflow run's commit so the review uses that candidate's
-pinned dependencies and expected takeover scenarios. Review the downloaded run with
+For `release-candidate` and `packaged-takeover`, use a clean checkout of the
+workflow run's commit so the review uses that candidate's pinned dependencies
+and expected takeover scenarios. Select the `results.json` whose `scenarios`
+includes `f8-collect` and review it with
 `npm start -- acceptance review-fabric path/to/results.json --candidate-dir path/to/candidate`.
 The command verifies the ZIP and compares its checksum and source commit with the run.
 A mismatched candidate, interrupted run, or incomplete takeover suite exits unsuccessfully.
