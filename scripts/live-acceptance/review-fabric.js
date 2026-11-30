@@ -1,7 +1,8 @@
 import { readFile } from 'node:fs/promises';
+import { parseOptions } from '../live-bot-acceptance.js';
 import { takeoverIds } from './takeover-scenarios.js';
 
-export async function reviewFabricResults(path, { provenance, warnings }) {
+export async function reviewFabricResults(path, { provenance, warnings }, suite = 'takeover') {
   const result = JSON.parse(await readFile(path, 'utf8'));
   const { archive, build } = provenance;
   const commit = build?.sourceCommit;
@@ -30,7 +31,11 @@ export async function reviewFabricResults(path, { provenance, warnings }) {
   const passed = [];
   const failed = [];
   const missing = [];
-  for (const id of takeoverIds) {
+  const expectedIds =
+    suite === 'fast'
+      ? parseOptions(['--backend', 'fabric', '--packaged', '--fast'], {}).scenarios.map(({ id }) => id)
+      : takeoverIds;
+  for (const id of expectedIds) {
     const matches = records.filter((record) => record?.id === id);
     const [record] = matches;
     if (!matches.length) missing.push(id);
@@ -46,7 +51,7 @@ export async function reviewFabricResults(path, { provenance, warnings }) {
     else failed.push(id);
   }
   return {
-    note: 'Headless packaged Fabric takeover pre-check. Release acceptance requires a normal-launcher session.',
+    note: `Headless packaged Fabric ${suite} pre-check. Release acceptance requires a normal-launcher session.`,
     commit,
     archiveSha256: archive?.sha256,
     passed,
