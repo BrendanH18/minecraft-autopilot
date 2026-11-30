@@ -736,7 +736,8 @@ function depositFixture(
       setGoal() {},
       goto: async (goal) => {
         trips.push({ x: goal.x, y: goal.y, z: goal.z });
-        bot.entity.position = new Vec3(goal.x + 1, goal.y, goal.z);
+        const adjacent = new Vec3(goal.x + 1, goal.y, goal.z);
+        bot.entity.position = goal.isEnd(adjacent) ? adjacent : new Vec3(goal.x, goal.y, goal.z);
       },
     },
     findBlocks: ({ matching }) =>
@@ -1094,13 +1095,44 @@ test('storage inspection reopens a chest and sees items removed since the deposi
   assert.ok(driver.observe().containers[0].observedAt >= cached.observedAt);
 });
 
-test('storage inspection returns near its original position after walking to the chest', async (t) => {
+test('storage inspection returns to its starting block after a 1.5-block chest approach', async (t) => {
   const { driver } = depositFixture(t);
   const signal = new AbortController().signal;
   await driver.execute({ type: 'deposit', item: 'oak_log', count: 8 }, { signal, onProgress() {} });
-  const start = (driver.bot.entity.position = new Vec3(10, 64, 0));
+  const start = driver.bot.entity.position.clone();
+  driver.walkIntoReach = async () => {
+    driver.bot.entity.position = start.offset(1.5, 0, 0);
+    return true;
+  };
+  driver.bot.pathfinder.goto = async (goal) => {
+    assert.equal(goal.isEnd(start.floored().offset(1, 0, 0)), false, 'the adjacent block is outside the return goal');
+    driver.bot.entity.position = start.clone();
+  };
   await driver.execute({ type: 'inspect_storage' }, { signal, onProgress() {} });
-  assert.ok(driver.bot.entity.position.distanceTo(start) <= 2);
+  assert.ok(driver.bot.entity.position.distanceTo(start) <= 1);
+});
+
+test('storage inspection returns onto a bottom slab using its pathfinder landing node', async (t) => {
+  const { driver } = depositFixture(t);
+  const signal = new AbortController().signal;
+  await driver.execute({ type: 'deposit', item: 'oak_log', count: 8 }, { signal, onProgress() {} });
+  const { bot } = driver;
+  const start = (bot.entity.position = new Vec3(0.5, 64.5, 0.5));
+  const slab = start.floored();
+  bot.entity.onGround = true;
+  const blockAt = bot.blockAt;
+  bot.blockAt = (position) =>
+    position.equals(slab) ? { type: bot.registry.blocksByName.stone_slab.id } : blockAt(position);
+  driver.walkIntoReach = async () => {
+    bot.entity.position = start.offset(1.5, -0.5, 0);
+    return true;
+  };
+  bot.pathfinder.goto = async (goal) => {
+    assert.equal(goal.isEnd(slab.offset(0, 1, 0)), true, 'the landing node is above the slab');
+    bot.entity.position = start.clone();
+  };
+  await driver.execute({ type: 'inspect_storage' }, { signal, onProgress() {} });
+  assert.deepEqual(bot.entity.position, start);
 });
 
 test('handoff during storage opening prevents late reads and closes the window', async (t) => {

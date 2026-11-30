@@ -151,10 +151,10 @@ interruption half of the gate (F8 and stop while eating or retreating) is in the
 
 ### Totals, waypoints and time budgets
 
-Four scenarios check the roadmap's month 4 [richer criteria](USAGE.md#totals-waypoints-and-time-budgets)
+These scenarios check the roadmap's month 4 [richer criteria](USAGE.md#totals-waypoints-and-time-budgets)
 (`--verify-total`, `--verify-waypoint` and `--verify-within`) with the scripted planner below and
 independent server reads. They run on both backends, aren't a v0.1 gate, and `acceptance review-bot`
-lists them as supplemental. On 27 November all four passed in Boat on both backends: in 1 min 40 s on the
+lists them as supplemental. On 27 November the original four passed in Boat on both backends: in 1 min 40 s on the
 bot and 2 min 53 s on the Fabric development client.
 
 | Scenario | Setup and actions | Pass |
@@ -162,6 +162,7 @@ bot and 2 min 53 s on the Fabric development client.
 | `criteria-total` | The collect-and-store chest (3 oak logs, 5 cobblestone), 4 held logs and the 18-log patch. Total `oak_log:15`: deposit 4 → collect 8 → done. | `criteria_met` with refreshed evidence; the agent's held and stored counts equal the server's `Inventory` and chest `Items`; the two add up to at least 15; cobblestone untouched. |
 | `criteria-total-stale` | The same, with `data remove block … Items` while the agent awaits `done`. | Not `criteria_met`; refreshed evidence; the agent's stored count equals the emptied server chest. |
 | `criteria-waypoint` | A waypoint four blocks out, radius 2, and a 300 s budget: goto it → done. | `criteria_met`; server `Pos` within 2 blocks, the agent's distance within 0.5 of it; the budget is met and the reported time is no longer than the runner's. |
+| `criteria-total-at-waypoint` | Deposit 4 logs, then teleport to a waypoint outside chest reach during inference before `done`. | The refreshed chest proves the total and the server reports the player within one block of the waypoint after inspection. |
 | `criteria-time-budget` | A 5 s budget: wait 10 → collect 8. | `time_budget` after one action; `collect` never dispatched; the server log count unchanged; reported time at least 5 s; mode `manual`. |
 
 ### Collect-and-store without a model

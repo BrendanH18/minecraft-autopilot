@@ -1657,6 +1657,7 @@ test('--fast dry-run includes short offline scenarios and excludes pits and mode
       'criteria-total',
       'criteria-total-stale',
       'criteria-waypoint',
+      'criteria-total-at-waypoint',
       'criteria-time-budget',
     ],
   );

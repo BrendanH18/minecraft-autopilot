@@ -626,10 +626,12 @@ export class MineflayerDriver {
     }
   }
 
-  async goTo(position, signal, movements = this.movements) {
+  async goTo(position, signal, movements = this.movements, { exactNode } = {}) {
     this.bot.pathfinder.setMovements(movements);
     try {
-      const goal = new goals.GoalNear(Math.floor(position.x), Math.floor(position.y), Math.floor(position.z), 1);
+      const destination = new Vec3(position.x, position.y, position.z).floored();
+      const { x, y, z } = exactNode ?? destination;
+      const goal = exactNode ? new goals.GoalBlock(x, y, z) : new goals.GoalNear(x, y, z, 1);
       // Physics can wedge the bot against a block edge (x = 32.3 beside a block ending at 32), and the pathfinder
       // then reports `stuck` forever. A hop in place frees it; fail after repeated stalls instead of waiting out the job.
       let lastStall = null;
@@ -664,7 +666,9 @@ export class MineflayerDriver {
       // mineflayer-pathfinder resolves goto when it finds no path segment, even if the goal is unreachable.
       // Apply the pathfinder's own arrival test.
       const current = this.bot.entity.position;
-      if (!goal.isEnd(current.floored()) && !goal.isEnd(current.floored().offset(0, 1, 0))) {
+      const block = current.floored();
+      const arrived = exactNode ? block.equals(destination) : goal.isEnd(block) || goal.isEnd(block.offset(0, 1, 0));
+      if (!arrived) {
         throw new Error(
           `Could not reach ${goal.x} ${goal.y} ${goal.z}; stopped ${current.distanceTo(position).toFixed(1)} blocks away.`,
         );
@@ -914,6 +918,10 @@ export class MineflayerDriver {
     const known = this.normalizeContainers();
     const records = requested ? this.requestedContainers(known, requested) : Object.values(known);
     const start = this.bot.entity.position.clone();
+    const feet = start.floored();
+    // Mineflayer Pathfinder plans from one node above the feet on a partial-height solid block.
+    const support = this.bot.entity.onGround && start.y - feet.y > 0.001 ? this.bot.blockAt(feet) : null;
+    const returnNode = support && !this.movements.emptyBlocks.has(support.type) ? feet.offset(0, 1, 0) : feet;
     for (const record of records) {
       signal.throwIfAborted();
       const position = new Vec3(record.x, record.y, record.z);
@@ -928,8 +936,17 @@ export class MineflayerDriver {
         }
       }, signal);
     }
-    // Inspection must not silently invalidate a completed return-home task.
-    if (start.distanceTo(this.bot.entity.position) > 2) await this.goTo(start, signal);
+    // Even a short approach can move the player out of a waypoint's verification radius.
+    if (!feet.equals(this.bot.entity.position.floored())) {
+      try {
+        await this.goTo(start, signal, this.movements, { exactNode: returnNode });
+      } catch (error) {
+        signal.throwIfAborted();
+        throw new Error(`Could not return to the storage inspection starting block: ${error.message}`, {
+          cause: error,
+        });
+      }
+    }
     return requested
       ? 'Refreshed the requested storage from the server.'
       : 'Refreshed previously opened storage from the server.';
