@@ -477,9 +477,10 @@ the `results.json` from `fabric-acceptance-packaged`. The artifacts are
 retained for seven days. On a rerun, match the `-attempt-N` suffix on the
 candidate and its results.
 
-For `release-candidate`, use a clean checkout of the workflow run's commit so
-the review uses that candidate's pinned dependencies and expected scenarios.
-The `results.json` whose scenarios include `f8-collect` is the takeover result.
+For both `release-candidate` and `packaged-takeover`, run the review from a clean
+checkout of the workflow run's commit. This uses the candidate's pinned
+dependencies and expected scenarios. When reviewing `release-candidate`, use
+the `results.json` whose scenarios include `f8-collect` as the takeover result.
 Pass the other file as the fast result.
 
 ```sh
