@@ -103,6 +103,7 @@ test('review-bot groups coverage and prefers the latest attempt over older attem
       'criteria-total',
       'criteria-total-stale',
       'criteria-waypoint',
+      'criteria-total-at-waypoint',
       'criteria-time-budget',
     ],
   );

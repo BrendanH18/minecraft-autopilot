@@ -1372,6 +1372,55 @@ async function runWaypoint(ctx, plan) {
   );
 }
 
+async function runTotalAtWaypoint(ctx, plan) {
+  const { chest, waypoint } = plan.points;
+  const result = await ctx.step('agent: deposit → return to waypoint → verify total and position', () =>
+    ctx.agent({
+      goal: 'Store the logs and finish at the waypoint.',
+      criteria: {
+        total: { item: 'oak_log', count: 7 },
+        waypoint: { name: 'lane-mark', ...waypoint, dimension: OVERWORLD, radius: 1 },
+      },
+      fetchImpl: scriptedPlanner(
+        [
+          { type: 'deposit', item: 'oak_log', count: 4 },
+          { type: 'done', reason: 'The logs are stored and the waypoint is reached.' },
+        ],
+        {
+          before: {
+            1: async () => {
+              await ctx.server.command(teleport(ctx.bot, waypoint));
+              const state = await pollBridge(
+                ctx,
+                ({ player }) => !!player?.position && distance(player.position, waypoint) <= 1,
+                { timeoutMs: 5_000 },
+              );
+              if (!state) throw new Error('The client did not reach the waypoint before final inspection.');
+              const position = await ctx.server.position();
+              ctx.check('waypoint is met before final inspection', distance(position, waypoint) <= 1, {
+                position,
+                client: state.player.position,
+              });
+            },
+          },
+        },
+      ),
+    }),
+  );
+  ctx.note('agent', { status: result.status, verification: result.verification ?? null });
+  const after = await ctx.step('independent final chest Items, Inventory and Pos', () => snapshot(ctx, chest));
+  ctx.check('agent reports criteria_met', result.status === 'criteria_met', { status: result.status });
+  ctx.check('the total required fresh storage', result.verification?.checks.total?.evidence === 'refreshed', {
+    held: after.held,
+    stored: after.chest[LOG] ?? 0,
+  });
+  ctx.check(
+    'server confirms the total and waypoint',
+    after.held + (after.chest[LOG] ?? 0) === 7 && distance(after.position, waypoint) <= 1,
+    after,
+  );
+}
+
 /** wait 10 with a 5-second budget: the task stops before the next decision runs, and collection never starts. */
 async function runTimeBudget(ctx) {
   const before = await ctx.step('independent baseline (Inventory, Pos)', () => snapshot(ctx));
@@ -2501,6 +2550,23 @@ export const scenarios = [
       'server Pos within 2 blocks of the waypoint; agent distance agrees (± 0.5)',
       "budget met; elapsed no longer than the runner's measurement",
     ],
+  },
+  {
+    id: 'criteria-total-at-waypoint',
+    lane: 38,
+    title: 'Final storage verification preserves a one-block waypoint radius',
+    release: [RELEASE.criteria],
+    plan: (input) => {
+      const plan = storePlan(input);
+      // Start toward the far side of the block so stopping in the chest-side neighbor misses the radius.
+      const waypoint = { x: plan.origin.x - 2.9, y: STAND, z: plan.origin.z + 0.5 };
+      return { ...plan, points: { ...plan.points, waypoint } };
+    },
+    run: runTotalAtWaypoint,
+    actions: [
+      'deposit 4 logs, teleport the player to the waypoint during inference, then finish and verify both criteria',
+    ],
+    expect: ['refreshed chest contents establish the total; server Pos is still within one block of the waypoint'],
   },
   {
     id: 'criteria-time-budget',
