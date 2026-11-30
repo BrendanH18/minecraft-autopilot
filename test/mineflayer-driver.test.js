@@ -1095,21 +1095,30 @@ test('storage inspection reopens a chest and sees items removed since the deposi
   assert.ok(driver.observe().containers[0].observedAt >= cached.observedAt);
 });
 
-test('storage inspection returns to its starting block after a 1.5-block chest approach', async (t) => {
+test('fresh storage verification preserves a one-block waypoint after a 1.5-block chest approach', async (t) => {
   const { driver } = depositFixture(t);
   const signal = new AbortController().signal;
   await driver.execute({ type: 'deposit', item: 'oak_log', count: 8 }, { signal, onProgress() {} });
   const start = driver.bot.entity.position.clone();
+  const initial = driver.observe();
+  const objective = createObjective(
+    {
+      total: { item: 'oak_log', count: 25 },
+      waypoint: { ...initial.player.position, name: 'base', dimension: initial.player.dimension, radius: 1 },
+    },
+    initial,
+  );
   driver.walkIntoReach = async () => {
     driver.bot.entity.position = start.offset(1.5, 0, 0);
+    assert.equal(objective.check(driver.observe()).checks.waypoint.met, false);
     return true;
   };
   driver.bot.pathfinder.goto = async (goal) => {
     assert.equal(goal.isEnd(start.floored().offset(1, 0, 0)), false, 'the adjacent block is outside the return goal');
-    driver.bot.entity.position = start.clone();
+    driver.bot.entity.position = new Vec3(goal.x, goal.y, goal.z);
   };
   await driver.execute({ type: 'inspect_storage' }, { signal, onProgress() {} });
-  assert.ok(driver.bot.entity.position.distanceTo(start) <= 1);
+  assert.equal(objective.check(driver.observe(), { totalRefreshed: true }).met, true);
 });
 
 test('storage inspection returns onto a bottom slab using its pathfinder landing node', async (t) => {
@@ -1128,8 +1137,10 @@ test('storage inspection returns onto a bottom slab using its pathfinder landing
     return true;
   };
   bot.pathfinder.goto = async (goal) => {
-    assert.equal(goal.isEnd(slab.offset(0, 1, 0)), true, 'the landing node is above the slab');
-    bot.entity.position = start.clone();
+    const node = new Vec3(goal.x, goal.y, goal.z);
+    assert.deepEqual(node, slab.offset(0, 1, 0), 'the landing node is above the slab');
+    assert.equal(goal.isEnd(node.offset(1, 0, 0)), false, 'the adjacent block is outside the return goal');
+    bot.entity.position = node.offset(0.5, -0.5, 0.5);
   };
   await driver.execute({ type: 'inspect_storage' }, { signal, onProgress() {} });
   assert.deepEqual(bot.entity.position, start);

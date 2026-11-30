@@ -47,7 +47,8 @@ runs.
 Agents run it in Boat through the [Boat check script](DEVELOPMENT.md#boat-checks),
 which also copies the results back:
 `scripts/boat-check.sh --fetch .runtime/live-acceptance -- npm run acceptance:bot -- --accept-eula --fast`.
-A `--fast` run (31 scenarios) takes about 6 minutes in Boat: the 27 before the
+A `--fast` run now covers 32 scenarios. Before the combined total-and-waypoint
+scenario was added, a run took about 6 minutes in Boat: the 27 before the
 [richer-criteria scenarios](#totals-waypoints-and-time-budgets) took 4 min 12 s on
 26 November 2026, and those four add about 1 min 40 s. A full offline `--all` run took about 13.5 minutes with 28
 scenarios; the four survival scenarios add about a minute to it. The three pit scenarios each wait out the bot's 180-second
