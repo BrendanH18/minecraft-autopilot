@@ -470,14 +470,17 @@ its jars. Download `fabric-acceptance-release-candidate` for each suite's
 results match the ZIP checksum. The candidate artifact contains the tested
 ZIP, `BUILD.json`, and `ARCHIVE_SHA256SUMS`.
 
-To run just one suite, dispatch `packaged` or `packaged-takeover`. Each still
-uploads its own acceptance results and, on success, its tested candidate. The
-artifacts are retained for seven days. On a rerun, match the `-attempt-N`
-suffix on the candidate and its results.
+To run just one suite, dispatch `packaged` for fast gameplay or
+`packaged-takeover` for takeover. Each uploads its acceptance results and, on
+success, its tested candidate. For `packaged`, read the scenario statuses in
+the `results.json` from `fabric-acceptance-packaged`. The artifacts are
+retained for seven days. On a rerun, match the `-attempt-N` suffix on the
+candidate and its results.
 
-Use a clean checkout of the workflow run's commit so the review uses that candidate's
-pinned dependencies and expected takeover scenarios. Select the `results.json` whose
-`scenarios` includes `f8-collect` and review it with
+For `release-candidate` and `packaged-takeover`, use a clean checkout of the
+workflow run's commit so the review uses that candidate's pinned dependencies
+and expected takeover scenarios. Select the `results.json` whose `scenarios`
+includes `f8-collect` and review it with
 `npm start -- acceptance review-fabric path/to/results.json --candidate-dir path/to/candidate`.
 The command verifies the ZIP and compares its checksum and source commit with the run.
 A mismatched candidate, interrupted run, or incomplete takeover suite exits unsuccessfully.
