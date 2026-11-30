@@ -571,8 +571,10 @@ test('a corrupt or invalid sessions file is reported and never overwritten', asy
   assert.deepEqual(await readSessions(join(directory, 'absent.json')), []);
 });
 
-test('review-fabric verifies the downloaded candidate and reports takeover coverage', archiveTest, async (t) => {
+test('review-fabric verifies the downloaded candidate and reports coverage for both suites', archiveTest, async (t) => {
+  const { parseOptions } = await import('../scripts/live-bot-acceptance.js');
   const { takeoverIds } = await import('../scripts/live-acceptance/takeover-scenarios.js');
+  const fastIds = parseOptions(['--backend', 'fabric', '--packaged', '--fast'], {}).scenarios.map(({ id }) => id);
   const root = await distRoot(t);
   const { run, output } = cli({ root, git: cleanGit() });
   const candidateDir = join(root, 'dist');
@@ -595,9 +597,9 @@ test('review-fabric verifies the downloaded candidate and reports takeover cover
       checks: [{ name: 'no job is started or resumed', pass: true }],
     })),
   };
-  const review = async () => {
+  const review = async (...args) => {
     await writeFile(file, JSON.stringify(result));
-    return run('review-fabric', file, '--candidate-dir', candidateDir);
+    return run('review-fabric', file, '--candidate-dir', candidateDir, ...args);
   };
   assert.deepEqual((await review()).passed, takeoverIds);
   for (const git of [cleanGit('f'.repeat(40)), cleanGit(COMMIT, ' M tracked.js')]) {
@@ -611,6 +613,45 @@ test('review-fabric verifies the downloaded candidate and reports takeover cover
   await assert.rejects(review, /pre-check did not pass/);
   assert.match(output.printed.at(-1).problems.join(' '), /identity differs/);
   result.packaged.archiveSha256 = hash;
+
+  const fastFile = join(root, 'fast-results.json');
+  const fastResult = {
+    ...result,
+    packaged: { ...result.packaged },
+    scenarios: fastIds.map((id) => ({ ...result.scenarios[0], id })),
+  };
+  const reviewBoth = async () => {
+    await writeFile(fastFile, JSON.stringify(fastResult));
+    return review('--fast-results', fastFile);
+  };
+  const combined = await reviewBoth();
+  assert.equal(combined.complete, true);
+  assert.deepEqual(combined.takeover.passed, takeoverIds);
+  assert.deepEqual(combined.fast.passed, fastIds);
+  await assert.rejects(() => review('--fast-results', ''), /--fast-results requires a nonempty path/);
+  await assert.rejects(() => review('--fast-results', join(root, 'missing.json')), /candidate pre-check did not pass/);
+  assert.equal(output.printed.at(-1).takeover.complete, true);
+  assert.match(output.printed.at(-1).fast.problems[0], /missing\.json/);
+  await writeFile(file, '{');
+  await assert.rejects(
+    () => run('review-fabric', file, '--fast-results', fastFile, '--candidate-dir', candidateDir),
+    /candidate pre-check did not pass/,
+  );
+  assert.equal(output.printed.at(-1).fast.complete, true);
+  assert.match(output.printed.at(-1).takeover.problems[0], /Could not review/);
+  fastResult.packaged.archiveSha256 = '0'.repeat(64);
+  await assert.rejects(reviewBoth, /candidate pre-check did not pass/);
+  assert.equal(output.printed.at(-1).takeover.complete, true);
+  assert.match(output.printed.at(-1).fast.problems.join(' '), /identity differs/);
+  fastResult.packaged.archiveSha256 = hash;
+  const [missingFast, duplicateFast, skippedFast] = fastResult.scenarios;
+  fastResult.scenarios.shift();
+  fastResult.scenarios.push(duplicateFast);
+  skippedFast.status = 'skipped';
+  await assert.rejects(reviewBoth, /candidate pre-check did not pass/);
+  assert.deepEqual(output.printed.at(-1).fast.failed, [duplicateFast.id, skippedFast.id]);
+  assert.deepEqual(output.printed.at(-1).fast.missing, [missingFast.id]);
+
   result.scenarios[0].checks = undefined;
   result.scenarios[1].checks = [{ name: 'packaged-smoke', pass: true }];
   result.scenarios[2].checks.push({ name: 'interrupted command', pass: false });

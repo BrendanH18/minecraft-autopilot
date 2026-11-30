@@ -477,14 +477,22 @@ the `results.json` from `fabric-acceptance-packaged`. The artifacts are
 retained for seven days. On a rerun, match the `-attempt-N` suffix on the
 candidate and its results.
 
-For `release-candidate` and `packaged-takeover`, use a clean checkout of the
-workflow run's commit so the review uses that candidate's pinned dependencies
-and expected takeover scenarios. Select the `results.json` whose `scenarios`
-includes `f8-collect` and review it with
-`npm start -- acceptance review-fabric path/to/results.json --candidate-dir path/to/candidate`.
-The command verifies the ZIP and compares its checksum and source commit with the run.
-A mismatched candidate, interrupted run, or incomplete takeover suite exits unsuccessfully.
-Skipped, duplicate, and unsuccessful takeover records appear under `failed`.
+For both `release-candidate` and `packaged-takeover`, run the review from a clean
+checkout of the workflow run's commit. This uses the candidate's pinned
+dependencies and expected scenarios. When reviewing `release-candidate`, use
+the `results.json` whose scenarios include `f8-collect` as the takeover result.
+Pass the other file as the fast result.
+
+```sh
+npm start -- acceptance review-fabric path/to/takeover/results.json \
+  --fast-results path/to/fast/results.json --candidate-dir path/to/candidate
+```
+
+The command verifies the ZIP, compares its checksum and source commit with
+both runs, and reports coverage for each suite. A mismatched candidate,
+interrupted run, or incomplete suite exits unsuccessfully. Skipped, duplicate,
+and unsuccessful scenario records appear under `failed`. For a standalone
+`packaged-takeover` run, omit `--fast-results`.
 
 For the normal-launcher keyboard session, keep the candidate files together
 and install the jars from the ZIP. Pass the downloaded bundle directory as `--candidate-dir`

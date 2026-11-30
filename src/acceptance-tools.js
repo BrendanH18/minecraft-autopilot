@@ -893,11 +893,26 @@ export function registerAcceptanceTools(
     });
   group
     .command('review-fabric <results>')
-    .description('Check headless takeover coverage against the packaged Fabric candidate.')
+    .description('Check headless takeover and optional fast coverage against the packaged Fabric candidate.')
     .option('--candidate-dir <path>', 'directory containing the candidate bundle (default: dist)')
+    .option('--fast-results <path>', 'also review the packaged fast suite results')
     .action(async (file, options) => {
+      if (options.fastResults === '') throw new Error('--fast-results requires a nonempty path.');
       const { reviewFabricResults } = await import('../scripts/live-acceptance/review-fabric.js');
-      const report = await reviewFabricResults(file, await readCandidate(options));
+      const candidate = await readCandidate(options);
+      if (options.fastResults !== undefined) {
+        const review = (path, suite) =>
+          reviewFabricResults(path, candidate, suite).catch((error) => ({
+            problems: [`Could not review ${path}: ${error.message}`],
+            complete: false,
+          }));
+        const [takeover, fast] = await Promise.all([review(file, 'takeover'), review(options.fastResults, 'fast')]);
+        const complete = takeover.complete && fast.complete;
+        print({ takeover, fast, complete });
+        if (!complete) throw new Error('Packaged Fabric candidate pre-check did not pass.');
+        return;
+      }
+      const report = await reviewFabricResults(file, candidate);
       print(report);
       if (!report.complete) throw new Error('Packaged Fabric takeover pre-check did not pass.');
     });
