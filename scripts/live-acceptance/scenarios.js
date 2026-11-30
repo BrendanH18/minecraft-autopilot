@@ -1390,8 +1390,17 @@ async function runTotalAtWaypoint(ctx, plan) {
           before: {
             1: async () => {
               await ctx.server.command(teleport(ctx.bot, waypoint));
+              const state = await pollBridge(
+                ctx,
+                ({ player }) => !!player?.position && distance(player.position, waypoint) <= 1,
+                { timeoutMs: 5_000 },
+              );
+              if (!state) throw new Error('The client did not reach the waypoint before final inspection.');
               const position = await ctx.server.position();
-              ctx.check('waypoint is met before final inspection', distance(position, waypoint) <= 1, { position });
+              ctx.check('waypoint is met before final inspection', distance(position, waypoint) <= 1, {
+                position,
+                client: state.player.position,
+              });
             },
           },
         },
