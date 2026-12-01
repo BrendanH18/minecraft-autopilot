@@ -49,6 +49,7 @@ import {
   formatSummary,
   WORLD_SETUP,
 } from '../scripts/live-bot-acceptance.js';
+import { TakeoverSetupError } from '../scripts/live-acceptance/takeover-tools.js';
 
 const LOG_PREFIX = '[12:34:56] [Server thread/INFO]: ';
 const BOT = 'LiveBot';
@@ -362,7 +363,7 @@ test('dry-run plan covers every scenario with known reply patterns, separated la
 });
 
 test('options require an explicit selection and validate ids, ports, and names', () => {
-  assert.throws(() => parseOptions([]), /--scenario <id> \(repeatable\), --all, --fast, or --takeover/);
+  assert.throws(() => parseOptions([]), /--scenario <id> \(repeatable\), --all, --fast, --takeover, or --recovery/);
   assert.throws(() => parseOptions(['--scenario', 'nope']), /Unknown scenario "nope"/);
   assert.throws(() => parseOptions(['--all', '--scenario', 'blocked-lid']), /Choose only one/);
   assert.throws(() => parseOptions(['--all', '--port', '80']), /--port/);
@@ -381,6 +382,18 @@ test('options require an explicit selection and validate ids, ports, and names',
   );
   assert.equal(options.port, 25599);
   assert.equal(options.acceptEula, false);
+});
+
+test('--recovery selects the five pit and eating scenarios independently of the fast and takeover suites', () => {
+  const recovery = ['recovery-timeout', 'recovery-cancel', 'recovery-stop', 'eat-timeout', 'eat-retreat-timeout'];
+  const packaged = ['--backend', 'fabric', '--packaged'];
+  const ids = (args) => parseOptions(args).scenarios.map(({ id }) => id);
+  for (const args of [[], packaged]) assert.deepEqual(ids([...args, '--recovery']), recovery);
+  for (const preset of ['--fast', '--takeover'])
+    assert.ok(ids([...packaged, preset]).every((id) => !recovery.includes(id)));
+  for (const preset of ['--all', '--fast', '--takeover'])
+    assert.throws(() => parseOptions([...packaged, '--recovery', preset]), /Choose only one/);
+  assert.throws(() => parseOptions([...packaged, '--recovery', '--scenario', 'recovery-stop']), /Choose only one/);
 });
 
 test('preflight refuses without --accept-eula, the cached jar, or Java 21, pointing to DEVELOPMENT.md', () => {
@@ -685,6 +698,17 @@ function recoveryBehaviors(world, clock, { finishEarly = false } = {}) {
     },
   };
 }
+
+test('pit cleanup puts the player on flat ground before removing the plateau', () => {
+  for (const id of ['recovery-timeout', 'recovery-stop', 'recovery-cancel']) {
+    const scenario = byId(id);
+    const { x } = laneOrigin(scenario.lane);
+    const { cleanup } = scenario.plan({ bot: BOT, lane: scenario.lane });
+    const land = cleanup.indexOf(`tp ${BOT} ${x + 6.5} -60 0.5`);
+    const removePlateau = cleanup.indexOf(`fill ${x - 5} -60 -5 ${x + 5} -46 5 air`);
+    assert.ok(land >= 0 && land < removePlateau, id);
+  }
+});
 
 test('recovery-stop and recovery-cancel interrupt during the return trip and verify a stationary bot', async () => {
   for (const id of ['recovery-stop', 'recovery-cancel']) {
@@ -2050,6 +2074,55 @@ test('a Fabric client that cannot be stopped skips the remaining scenarios', asy
   assert.ok(results.scenarios[0].cleanup.some(({ command, ok }) => command === 'stop Fabric client' && !ok));
   assert.equal(results.scenarios[1].status, 'skipped');
   assert.match(results.error, /Could not stop the Fabric client/);
+});
+
+test('a missing keyboard window or persistently paused takeover client stops the suite after cleanup', async () => {
+  for (const paused of [false, true]) {
+    const world = fakeWorld();
+    const deps = fakeDeps(world);
+    world.onObserve = () => ({ paused });
+    deps.prepareFabricGameDirectory = async () => {};
+    deps.startFabricClient = deps.startBot;
+    deps.startProxy = async () => ({ resume() {}, async close() {} });
+    deps.focusClientWindow = async () => {
+      if (!paused) throw new TakeoverSetupError('No visible window on display :99.');
+      return { display: ':99', window: '123' };
+    };
+    const options = parseOptions([
+      '--backend',
+      'fabric',
+      '--account',
+      BOT,
+      '--accept-eula',
+      '--scenario',
+      'f8-idle',
+      '--scenario',
+      'f8-collect',
+    ]);
+    const results = await runAcceptance(options, deps);
+    assert.match(results.error, paused ? /stayed paused before takeover/ : /No visible window on display :99/);
+    assert.deepEqual(
+      results.scenarios.map(({ status }) => status),
+      ['fail', 'skipped'],
+    );
+    assert.equal(results.scenarios[0].checks.length, 0);
+    assert.equal(deps.calls.botStops, 1);
+    assert.equal(deps.calls.serverStops, 1);
+  }
+});
+
+test('a takeover client that paused after joining can fail to settle without aborting the suite', async () => {
+  const world = fakeWorld();
+  const deps = fakeDeps(world);
+  deps.startFabricClient = deps.startBot;
+  deps.focusClientWindow = async () => ({ display: ':99', window: '123' });
+  world.job = { type: 'wait', status: 'running' };
+  world.onObserve = () => ({ paused: deps.now() > 0 });
+  const [scenario] = parseOptions(['--backend', 'fabric', '--scenario', 'f8-idle']).scenarios;
+  const record = await runScenario(scenario, env(world, deps, { backend: 'fabric' }));
+  assert.equal(record.status, 'fail');
+  assert.match(record.reason, /did not settle.*"paused":true/);
+  assert.equal(record.setupError, undefined);
 });
 
 test('the Fabric client starts through Gradle with its own home, clears stale state, and stops its process group', async (t) => {

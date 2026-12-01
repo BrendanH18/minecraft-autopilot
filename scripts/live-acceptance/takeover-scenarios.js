@@ -433,6 +433,7 @@ export const takeoverScenarios = TABLE.map((spec, index) => {
     title: `${lifecycle.title} (scripted Fabric checklist item)`,
     backends: ['fabric'],
     takeover: true,
+    keyboard: ['f8', 'escape', 'inventory', 'escape-screen', 'death', 'kick'].includes(spec.trigger),
     // Every takeover scenario joins through the runner's pausable proxy; only stop-held pauses it.
     proxy: true,
     lifecycle: spec.id,

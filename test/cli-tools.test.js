@@ -19,6 +19,15 @@ import { Harness } from '../src/harness.js';
 import { startBridge } from '../src/bridge-server.js';
 import { testDirectory } from './helpers.js';
 
+async function runCli(discoveryPath, ...args) {
+  const result = await promisify(execFile)(
+    process.execPath,
+    [join(projectRoot, 'src/cli.js'), '--bridge', discoveryPath, ...args],
+    { timeout: 10_000 },
+  );
+  return JSON.parse(result.stdout);
+}
+
 test('inventory view combines stacks, filters names, and excludes empty slots', () => {
   const state = {
     inventory: [
@@ -84,14 +93,7 @@ test('all ten CLI tools run against the real demo bridge; observation preserves 
   const discoveryPath = join(directory, 'bridge.json');
   const bridge = await startBridge(harness, { discoveryPath });
   t.after(() => bridge.close());
-  const run = async (...args) => {
-    const result = await promisify(execFile)(
-      process.execPath,
-      [join(projectRoot, 'src/cli.js'), '--bridge', discoveryPath, ...args],
-      { timeout: 10_000 },
-    );
-    return JSON.parse(result.stdout);
-  };
+  const run = (...args) => runCli(discoveryPath, ...args);
   const owner = '01234567-0123-4123-8123-0123456789ab';
   harness.acquire(owner);
   assert.equal((await run('inventory', '--item', 'bread')).totalItems, 8);
@@ -140,4 +142,55 @@ test('home distances accept observed coordinates outside action bounds', () => {
   assert.equal(homeView(state).distance, 5);
   state.home.y = Infinity;
   assert.throws(() => homeView(state), /coordinates/);
+});
+
+test('craft dry-run previews batches and shortages during another controller’s job', async (t) => {
+  const directory = await testDirectory(t, 'craft-preview-');
+  const discoveryPath = join(directory, 'bridge.json');
+  const driver = new DemoDriver();
+  driver.inventory.push(
+    { slot: 1, name: 'minecraft:oak_log', count: 1 },
+    { slot: 3, name: 'minecraft:cobblestone', count: 1 },
+    { slot: 4, name: 'minecraft:blackstone', count: 2 },
+    { slot: 5, name: 'minecraft:stick', count: 1 },
+  );
+  const harness = new Harness(driver, { leaseMs: 60_000 });
+  const bridge = await startBridge(harness, { discoveryPath });
+  t.after(() => bridge.close());
+  const owner = '01234567-0123-4123-8123-0123456789ab';
+  harness.acquire(owner);
+  harness.start(owner, { type: 'wait', seconds: 120 });
+  const preview = (item, count) => runCli(discoveryPath, 'craft', item, count, '--dry-run');
+  const beforeShortage = harness.observe();
+  const short = await preview('oak_planks', '5');
+  assert.deepEqual(short.ingredientsFromInventory, [{ name: 'minecraft:oak_log', count: 1 }]);
+  assert.deepEqual(short.missingIngredients, [{ items: ['minecraft:oak_log'], count: 1 }]);
+  assert.deepEqual(harness.observe(), beforeShortage);
+  driver.inventory.push({ slot: 2, name: 'minecraft:oak_log', count: 1 });
+  const before = harness.observe();
+  const planks = await preview('oak_planks', '5');
+  assert.deepEqual(planks, {
+    item: 'minecraft:oak_planks',
+    requested: 5,
+    batches: 2,
+    yieldPerBatch: 4,
+    plannedOutput: 8,
+    requiresCraftingTable: false,
+    ingredientsFromInventory: [{ name: 'minecraft:oak_log', count: 2 }],
+    missingIngredients: [],
+  });
+  const pickaxe = await preview('minecraft:stone_pickaxe', '1');
+  assert.equal(pickaxe.requiresCraftingTable, true);
+  assert.deepEqual(pickaxe.ingredientsFromInventory, [
+    { name: 'minecraft:cobblestone', count: 1 },
+    { name: 'minecraft:blackstone', count: 2 },
+    { name: 'minecraft:stick', count: 1 },
+  ]);
+  assert.deepEqual(pickaxe.missingIngredients, [{ items: ['minecraft:stick'], count: 1 }]);
+  assert.equal(harness.owner, owner);
+  assert.deepEqual(harness.observe(), before);
+  harness.release();
+  await harness.task;
+  assert.equal((await runCli(discoveryPath, 'craft', 'oak_planks', '5')).status, 'completed');
+  assert.equal(inventoryView(driver.observe(), { item: planks.item }).totalItems, planks.plannedOutput);
 });

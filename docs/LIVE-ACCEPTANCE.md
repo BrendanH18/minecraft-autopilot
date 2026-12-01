@@ -70,8 +70,10 @@ is kept for seven days, including when a scenario fails and produces evidence.
 
 In GitHub Actions, open [**Release candidate prechecks**](../.github/workflows/release-candidate-acceptance.yml),
 choose **Run workflow**, and select the branch or tag at the candidate commit.
-The workflow runs the full offline Bot suite, followed by both packaged Fabric
-suites at that commit. Fabric still collects diagnostics if Bot fails. The
+The workflow runs the full offline Bot suite, followed by the packaged Fabric
+fast, takeover, and recovery suites at that commit. Recovery covers a mining
+timeout, cancellation, and emergency stop in a pit, plus the eating and
+retreat timeouts. Fabric still collects diagnostics if Bot fails. The
 workflow uploads the candidate ZIP only when both prechecks pass. Download `bot-acceptance`,
 `fabric-acceptance-release-candidate`, and `fabric-candidate-release-candidate`
 from that run. If you rerun failed jobs, pair each Fabric results artifact with
@@ -434,8 +436,11 @@ scripts/boat-check.sh --fetch .runtime/live-acceptance -- npm run acceptance:fab
   pause menu instead.
 - **Not in `--fast`.** Each scenario starts its own client, so `--takeover`
   takes about 18 minutes in Boat (34 scenarios). On Fabric, `--all` includes them.
-- **Needs Xvfb and xdotool.** The scenarios refuse to run without `$DISPLAY` or
-  `xdotool`; the Boat check installs both. Don't run them on the Mac.
+- **Keyboard setup.** Boat installs Xvfb and xdotool. The runner and Fabric
+  client share one display. Before a keyboard scenario, the runner focuses the
+  Minecraft window and checks which window has input focus. If it cannot reach
+  the window or the client stays paused at scenario startup, the report records
+  the setup failure and skips the remaining scenarios after cleanup.
 - **Not proof for the packaged gates.** Synthetic key presses on Xvfb reach the
   development client through XTEST, not a person's keyboard in a normal
   launcher with the packaged jars. `fabric-f8-takeover` and the RELEASE.md
@@ -476,22 +481,23 @@ Baritone) and the bundled dependency set.
 ```sh
 npm run acceptance:fabric -- --dry-run --packaged --fast
 scripts/boat-check.sh --fetch .runtime/live-acceptance -- 'npm run build:mod && npm run acceptance:fabric -- --accept-eula --packaged --fast'
+scripts/boat-check.sh --fetch .runtime/live-acceptance -- 'npm run build:mod && npm run acceptance:fabric -- --accept-eula --packaged --recovery'
 scripts/boat-check.sh --fetch .runtime/live-acceptance -- 'npm run build:mod && npm run acceptance:fabric -- --accept-eula --packaged --scenario f8-collect'
 ```
 
 For a release candidate on GitHub, manually run the **Fabric acceptance**
 workflow on the candidate ref and select `release-candidate`. It builds one
-release ZIP and runs both packaged suites (`--fast` and `--takeover`) against
-its jars. Download `fabric-acceptance-release-candidate` for each suite's
-`fast-results.json` and `takeover-results.json`, the server and client logs,
+release ZIP and runs `--fast`, `--takeover`, and `--recovery` against its jars.
+Download `fabric-acceptance-release-candidate` for `fast-results.json`,
+`takeover-results.json`, `recovery-results.json`, the server and client logs,
 and the coverage report in `review.json`. The job uploads
-`fabric-candidate-release-candidate` after both suites pass, the review
+`fabric-candidate-release-candidate` after all three suites pass, the review
 verifies their scenario coverage and clean source against the candidate,
 and preflight verifies the bundled jars. The candidate artifact contains the
 tested ZIP, `BUILD.json`, and `ARCHIVE_SHA256SUMS`.
 
-To run just one suite, dispatch `packaged` for fast gameplay or
-`packaged-takeover` for takeover. Each uploads its acceptance results and, on
+To run just one suite, dispatch `packaged` for fast gameplay,
+`packaged-takeover` for takeover, or `packaged-recovery` for recovery. Each uploads its acceptance results and, on
 success, its tested candidate. For `packaged`, read the fast coverage in
 `review.json` from `fabric-acceptance-packaged`. The artifacts are
 retained for seven days. On a rerun, match the `-attempt-N` suffix on the
@@ -502,15 +508,17 @@ commit. This uses the candidate's pinned dependencies and expected scenarios.
 
 ```sh
 npm start -- acceptance review-fabric path/to/takeover-results.json \
-  --fast-results path/to/fast-results.json --candidate-dir path/to/candidate
+  --fast-results path/to/fast-results.json --recovery-results path/to/recovery-results.json \
+  --candidate-dir path/to/candidate
 ```
 
 The command verifies the ZIP, compares its checksum and source commit with
-both runs, and reports coverage for each suite. A mismatched candidate,
+all three runs, and reports coverage for each suite. A mismatched candidate,
 interrupted run, or incomplete suite exits unsuccessfully. Skipped, duplicate,
 and unsuccessful scenario records appear under `failed`. For a standalone
-`packaged-takeover` run, omit `--fast-results`. For `packaged`, pass
-`fast-results.json` as the positional file with `--suite fast`.
+`packaged-takeover` run, pass its results as the only file. For `packaged`
+or `packaged-recovery`, pass the corresponding results file with `--suite fast`
+or `--suite recovery`.
 
 For the normal-launcher keyboard session, keep the candidate files together
 and install the jars from the ZIP. Pass the downloaded bundle directory as `--candidate-dir`

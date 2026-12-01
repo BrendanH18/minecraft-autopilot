@@ -28,6 +28,12 @@ loom {
     }
 }
 
+// The acceptance runner owns the X display. A second Xvfb started by Loom in CI would hide the
+// development client's window from the runner's keyboard and mouse.
+if (project.hasProperty('clientRunDir')) {
+    tasks.matching { it.name == 'runClient' }.configureEach { useXvfb = false }
+}
+
 // Packaged-jar pre-check (`npm run acceptance:fabric -- --packaged`): Fabric Loader in production mode
 // (the official client jar, deobfuscated to intermediary at launch), loading only the jars the runner
 // copied from the release archive into `<clientRunDir>/mods`, as a launcher's mods folder would. Nothing

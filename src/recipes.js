@@ -57,8 +57,8 @@ export function craftsFor(recipe, count) {
 
 /**
  * Plans which held items `crafts` repetitions consume, taking interchangeable items in the listed order.
- * Returns `{ ok: true, consume: [{ name, count }] }`, or `{ ok: false, missing: [{ items, count }] }`
- * naming how many more of each ingredient group are needed.
+ * `consume` lists the ingredients covered by inventory, even for a partial plan.
+ * `missing` lists the shortfall in each ingredient group. Only an `ok` plan can be executed.
  */
 export function planCraft(recipe, crafts, inventory) {
   const held = new Map();
@@ -76,8 +76,7 @@ export function planCraft(recipe, crafts, inventory) {
     }
     if (needed > 0) missing.push({ items: ingredient.items, count: needed });
   }
-  if (missing.length) return { ok: false, missing };
-  return { ok: true, consume: [...consume].map(([name, count]) => ({ name, count })) };
+  return { ok: missing.length === 0, consume: [...consume].map(([name, count]) => ({ name, count })), missing };
 }
 
 /** A readable list of missing ingredients, for example "2 more stick and 3 more of cobblestone/blackstone/...". */

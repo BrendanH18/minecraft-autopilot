@@ -19,12 +19,14 @@ import {
   clickCommands,
   clickTarget,
   directConnectionPoint,
+  focusClientWindow,
   guiScale,
   KEYS,
   keyPressCommands,
   parseWindowGeometry,
   pressKey,
   startFakeModel,
+  TakeoverSetupError,
   typeCommand,
   typeText,
 } from '../scripts/live-acceptance/takeover-tools.js';
@@ -187,7 +189,10 @@ test('pressKey finds the window, then focuses it and presses in one xdotool call
   await assert.rejects(pressKey('f8', { env: { DISPLAY: ':99' }, execFileImpl: missing }), /xdotool is not installed/);
   const none = (_command, _args, _options, callback) =>
     callback(Object.assign(new Error('exit 1'), { code: 1 }), '', '');
-  await assert.rejects(pressKey('escape', { env: { DISPLAY: ':99' }, execFileImpl: none }), /No visible window/);
+  await assert.rejects(
+    pressKey('escape', { env: { DISPLAY: ':99' }, execFileImpl: none }),
+    (error) => /No visible window/.test(error.message) && !(error instanceof TakeoverSetupError),
+  );
   const failing = (_command, args, _options, callback) =>
     args[0] === 'search'
       ? callback(null, '5\n', '')
@@ -195,6 +200,31 @@ test('pressKey finds the window, then focuses it and presses in one xdotool call
   await assert.rejects(
     pressKey('escape', { env: { DISPLAY: ':99' }, execFileImpl: failing }),
     /xdotool windowfocus 5 key Escape failed: BadWindow/,
+  );
+});
+
+test('keyboard preflight verifies X input focus without pressing a key and preserves display errors', async () => {
+  const env = { DISPLAY: ':99' };
+  const commands = [];
+  let focused = '123';
+  const execFileImpl = (_command, args, options, callback) => {
+    commands.push(args);
+    assert.equal(options.timeout, 10_000);
+    callback(null, args[0] === 'search' ? '123\n' : focused, '');
+  };
+  assert.deepEqual(await focusClientWindow({ env, execFileImpl }), { display: ':99', window: '123' });
+  assert.deepEqual(commands[0], ['search', '--sync', '--onlyvisible', '--name', '^Minecraft']);
+  assert.deepEqual(commands[1], ['windowfocus', '--sync', '123', 'getwindowfocus', '-f']);
+  focused = '456';
+  await assert.rejects(
+    focusClientWindow({ env, execFileImpl }),
+    /display :99: expected focus on window 123, found 456/,
+  );
+  const refused = (_command, _args, _options, callback) =>
+    callback(Object.assign(new Error('exit 1'), { code: 1 }), '', 'Cannot open display');
+  await assert.rejects(
+    focusClientWindow({ env, execFileImpl: refused }),
+    (error) => error instanceof TakeoverSetupError && /display :99: .*Cannot open display/.test(error.message),
   );
 });
 

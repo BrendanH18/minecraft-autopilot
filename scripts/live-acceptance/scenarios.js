@@ -72,6 +72,8 @@ function pitPlan({ bot, lane }) {
     ],
     prepare: [...resetPlayer(bot), `effect give ${bot} minecraft:mining_fatigue 900 0 true`, teleport(bot, start)],
     cleanup: [
+      // The player can finish on the plateau. Move them to flat ground before removing their footing.
+      teleport(bot, center(point(o, 6, STAND, 0))),
       ...resetPlayer(bot),
       `fill ${at(o, -5, STAND, -5)} ${at(o, 5, STAND + 14, 5)} air`,
       killDrops(o),

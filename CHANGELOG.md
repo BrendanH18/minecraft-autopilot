@@ -6,6 +6,8 @@ Changes being prepared for the initial experimental release. Acceptance is track
 
 ### Changed
 
+- Fabric takeover checks share the development client's display in CI and stop with a setup error if the runner cannot focus the window or the client stays paused. Release-candidate prechecks now verify five pit and eating recovery scenarios against the packaged ZIP alongside the fast and takeover suites.
+
 - The offline planners, planning studies and the 44 report and tool groups moved into the `@minecraft-autopilot/planners` npm workspace package in `packages/planners/`, with their tests and reference docs. `npm install` in the repository root still installs them, and the commands are unchanged. The core CLI runs without the package: core commands never load it, and other commands then report that the package isn't installed.
 
 - The server bot now reports up to three nearby blocks of each kind in its observations, nearest first, as Fabric does. It used to report the 24 nearest of all kinds, which near the ground were usually all dirt, so the planner couldn't see logs or crafting tables.
@@ -15,6 +17,8 @@ Changes being prepared for the initial experimental release. Acceptance is track
 - Core commands such as `stop`, `observe` and `mcp` no longer load the 44 offline tool groups (supplies, survey, ledger and the rest). Those load only for their own commands, root help and unknown-command suggestions. Help output is unchanged.
 
 ### Added
+
+- `mc-agent craft ITEM COUNT --dry-run` previews whole batches, output, ingredient shortages, and the crafting-table requirement from the player's inventory while they keep control.
 
 - Three more `mc-agent agent` criteria, brought forward from the roadmap's month 4: `--verify-total item:count` (held plus stored, with storage counted only after every opened container is reopened), `--verify-waypoint name[,radius]` (the final position near a saved waypoint) and `--verify-within seconds` (a time budget; once it is spent the task stops between actions with status `time_budget` and exit code 2). Four new runner scenarios check them against independent server reads on both backends.
 

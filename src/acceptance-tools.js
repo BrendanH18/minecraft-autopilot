@@ -893,15 +893,23 @@ export function registerAcceptanceTools(
     });
   group
     .command('review-fabric <results>')
-    .description('Check headless takeover or fast coverage against the packaged Fabric candidate.')
+    .description('Check headless scenario coverage against the packaged Fabric candidate.')
     .option('--candidate-dir <path>', 'directory containing the candidate bundle (default: dist)')
-    .option('--suite <suite>', 'suite for the positional results file: takeover or fast', 'takeover')
+    .option('--suite <suite>', 'suite for the positional results file: takeover, fast, or recovery', 'takeover')
     .option('--fast-results <path>', 'also review the packaged fast suite results')
+    .option('--recovery-results <path>', 'also review the packaged recovery suite results')
     .action(async (file, options) => {
-      if (!['takeover', 'fast'].includes(options.suite)) throw new Error('Suite must be takeover or fast.');
-      if (options.fastResults === '') throw new Error('--fast-results requires a nonempty path.');
-      if (options.fastResults !== undefined && options.suite !== 'takeover')
-        throw new Error('--fast-results requires takeover results as the positional file.');
+      if (!['takeover', 'fast', 'recovery'].includes(options.suite))
+        throw new Error('Suite must be takeover, fast, or recovery.');
+      const files = [[options.suite, file]];
+      const additionalFiles = { fast: options.fastResults, recovery: options.recoveryResults };
+      for (const [suite, path] of Object.entries(additionalFiles)) {
+        if (path === undefined) continue;
+        if (path === '') throw new Error(`--${suite}-results requires a nonempty path.`);
+        if (options.suite !== 'takeover')
+          throw new Error(`--${suite}-results requires takeover results as the positional file.`);
+        files.push([suite, path]);
+      }
       const { reviewFabricResults } = await import('../scripts/live-acceptance/review-fabric.js');
       const candidate = await readCandidate(options);
       const review = (path, suite) =>
@@ -909,10 +917,10 @@ export function registerAcceptanceTools(
           problems: [`Could not review ${path}: ${error.message}`],
           complete: false,
         }));
-      if (options.fastResults !== undefined) {
-        const [takeover, fast] = await Promise.all([review(file, 'takeover'), review(options.fastResults, 'fast')]);
-        const complete = takeover.complete && fast.complete;
-        print({ takeover, fast, complete });
+      if (files.length > 1) {
+        const reports = await Promise.all(files.map(async ([suite, path]) => [suite, await review(path, suite)]));
+        const complete = reports.every(([, report]) => report.complete);
+        print({ ...Object.fromEntries(reports), complete });
         if (!complete) throw new Error('Packaged Fabric candidate pre-check did not pass.');
         return;
       }
