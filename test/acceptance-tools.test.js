@@ -571,7 +571,7 @@ test('a corrupt or invalid sessions file is reported and never overwritten', asy
   assert.deepEqual(await readSessions(join(directory, 'absent.json')), []);
 });
 
-test('review-fabric verifies the downloaded candidate and reports coverage for both suites', archiveTest, async (t) => {
+test('review-fabric verifies the downloaded candidate and reports coverage for each suite', archiveTest, async (t) => {
   const { parseOptions } = await import('../scripts/live-bot-acceptance.js');
   const { takeoverIds } = await import('../scripts/live-acceptance/takeover-scenarios.js');
   const fastIds = parseOptions(['--backend', 'fabric', '--packaged', '--fast'], {}).scenarios.map(({ id }) => id);
@@ -630,12 +630,43 @@ test('review-fabric verifies the downloaded candidate and reports coverage for b
   assert.deepEqual(combined.fast.passed, fastIds);
   const reviewFast = () => run('review-fabric', fastFile, '--suite', 'fast', '--candidate-dir', candidateDir);
   assert.deepEqual((await reviewFast()).passed, fastIds);
-  await assert.rejects(() => review('--suite', 'full'), /Suite must be takeover or fast/);
+  await assert.rejects(() => review('--suite', 'full'), /Suite must be takeover, fast, or recovery/);
   await assert.rejects(() => review('--suite', 'fast', '--fast-results', fastFile), /requires takeover results/);
   await assert.rejects(() => review('--fast-results', ''), /--fast-results requires a nonempty path/);
   await assert.rejects(() => review('--fast-results', join(root, 'missing.json')), /candidate pre-check did not pass/);
   assert.equal(output.printed.at(-1).takeover.complete, true);
   assert.match(output.printed.at(-1).fast.problems[0], /missing\.json/);
+
+  const recoveryFile = join(root, 'recovery-results.json');
+  const recoveryIds = ['recovery-timeout', 'recovery-cancel', 'recovery-stop', 'eat-timeout', 'eat-retreat-timeout'];
+  const recoveryResult = {
+    ...result,
+    packaged: { ...result.packaged },
+    scenarios: recoveryIds.map((id) => ({ ...result.scenarios[0], id })),
+  };
+  const reviewAll = () => review('--fast-results', fastFile, '--recovery-results', recoveryFile);
+  await assert.rejects(reviewAll, /candidate pre-check did not pass/);
+  assert.match(output.printed.at(-1).recovery.problems[0], /recovery-results\.json/);
+  await writeFile(recoveryFile, JSON.stringify(recoveryResult));
+  const full = await reviewAll();
+  assert.equal(full.complete, true);
+  assert.deepEqual(full.recovery.passed, recoveryIds);
+  const recoveryOnly = await run('review-fabric', recoveryFile, '--suite', 'recovery', '--candidate-dir', candidateDir);
+  assert.deepEqual(recoveryOnly.passed, recoveryIds);
+  recoveryResult.packaged.archiveSha256 = '0'.repeat(64);
+  await writeFile(recoveryFile, JSON.stringify(recoveryResult));
+  await assert.rejects(reviewAll, /candidate pre-check did not pass/);
+  assert.match(output.printed.at(-1).recovery.problems.join(' '), /identity differs/);
+  recoveryResult.packaged.archiveSha256 = hash;
+  recoveryResult.scenarios.pop();
+  recoveryResult.scenarios[0].status = 'fail';
+  await writeFile(recoveryFile, JSON.stringify(recoveryResult));
+  await assert.rejects(reviewAll, /candidate pre-check did not pass/);
+  const partial = output.printed.at(-1);
+  assert.ok(partial.takeover.complete && partial.fast.complete && !partial.complete);
+  assert.deepEqual(partial.recovery.failed, ['recovery-timeout']);
+  assert.deepEqual(partial.recovery.missing, ['eat-retreat-timeout']);
+
   await writeFile(file, '{');
   await assert.rejects(
     () => run('review-fabric', file, '--fast-results', fastFile, '--candidate-dir', candidateDir),

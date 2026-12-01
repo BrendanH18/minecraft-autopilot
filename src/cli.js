@@ -23,7 +23,7 @@ import {
   resolveWaypointCriterion,
 } from './objective.js';
 import { positionSchema, normalizeAction } from './protocol.js';
-import { CRAFTABLE_ITEMS, MAX_CRAFT_COUNT, RECIPES } from './recipes.js';
+import { CRAFTABLE_ITEMS, craftsFor, MAX_CRAFT_COUNT, planCraft, RECIPES } from './recipes.js';
 import {
   inventoryView,
   nearbyView,
@@ -284,16 +284,36 @@ program
     `Craft at least <count> of an allowlisted item; tools, chests, and furnaces need a crafting table within 16 blocks. Craftable: ${CRAFTABLE_ITEMS.join(', ')}.`,
   )
   .argument('<item>', 'craftable item name', (value) => {
-    if (!RECIPES[value.includes(':') ? value : `minecraft:${value}`])
-      throw new InvalidArgumentError(`Not craftable. Use one of: ${CRAFTABLE_ITEMS.join(', ')}.`);
-    return value;
+    const item = value.includes(':') ? value : `minecraft:${value}`;
+    if (!RECIPES[item]) throw new InvalidArgumentError(`Not craftable. Use one of: ${CRAFTABLE_ITEMS.join(', ')}.`);
+    return item;
   })
   .argument('<count>', `items wanted, 1 to ${MAX_CRAFT_COUNT}`, (value) => {
     const parsed = positiveInteger(value);
     if (parsed > MAX_CRAFT_COUNT) throw new InvalidArgumentError(`Must be an integer from 1 to ${MAX_CRAFT_COUNT}.`);
     return parsed;
   })
-  .action((item, count) => perform({ type: 'craft', item, count }));
+  .option('--dry-run', 'preview whole batches and missing ingredients from the current inventory')
+  .action((item, count, options) => {
+    if (!options.dryRun) return perform({ type: 'craft', item, count });
+    const recipe = RECIPES[item];
+    const batches = craftsFor(recipe, count);
+    return view((state) => {
+      if (!state.connected || !state.player || !Array.isArray(state.inventory))
+        throw new Error('A connected player with an inventory is required to preview crafting.');
+      const plan = planCraft(recipe, batches, state.inventory);
+      return {
+        item,
+        requested: count,
+        batches,
+        yieldPerBatch: recipe.yield,
+        plannedOutput: batches * recipe.yield,
+        requiresCraftingTable: recipe.table,
+        ingredientsFromInventory: plan.consume,
+        missingIngredients: plan.missing,
+      };
+    });
+  });
 async function view(select) {
   const adapter = await connect();
   try {

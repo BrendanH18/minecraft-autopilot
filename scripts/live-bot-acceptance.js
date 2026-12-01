@@ -31,7 +31,15 @@ import { fabricModelScenario } from './live-acceptance/fabric-model-scenario.js'
 import { handoffScenario } from './live-acceptance/handoff-scenario.js';
 import { scenarios as sharedScenarios, scenarioPlan } from './live-acceptance/scenarios.js';
 import { takeoverIds, takeoverScenarios } from './live-acceptance/takeover-scenarios.js';
-import { clickTarget, pressKey, startCli, startFakeModel, typeText } from './live-acceptance/takeover-tools.js';
+import {
+  clickTarget,
+  focusClientWindow,
+  pressKey,
+  startCli,
+  startFakeModel,
+  TakeoverSetupError,
+  typeText,
+} from './live-acceptance/takeover-tools.js';
 import { startProxy } from './live-acceptance/proxy.js';
 import {
   DEFAULT_ARCHIVE,
@@ -70,6 +78,7 @@ export { SEED, WORLD_SETUP };
 const fabricAgentScenarios = [fabricModelScenario, fabricMcpScenario];
 const scenarios = [...sharedScenarios, ...fabricAgentScenarios, ...takeoverScenarios, handoffScenario];
 const scenarioIds = scenarios.map((scenario) => scenario.id);
+const recoveryIds = ['recovery-timeout', 'recovery-cancel', 'recovery-stop', 'eat-timeout', 'eat-retreat-timeout'];
 const runsOn = (scenario, backend) => !scenario.backends || scenario.backends.includes(backend);
 const REVIEW_NOTE =
   'Machine-checked observations only. These results become acceptance evidence for RELEASE.md only after a person reviews them, including server.out.';
@@ -116,12 +125,13 @@ export const PACKAGED_FABRIC = {
   reviewNote: PACKAGED_REVIEW_NOTE,
   releasePrefix: 'pre-check only (Fabric packaged jars, development launcher)',
 };
-const USAGE = `Usage: node scripts/live-bot-acceptance.js (--scenario <id> ... | --all | --fast | --takeover) [--accept-eula] [--server-jar <path>] [--dry-run [--json]]
+const USAGE = `Usage: node scripts/live-bot-acceptance.js (--scenario <id> ... | --all | --fast | --takeover | --recovery) [--accept-eula] [--server-jar <path>] [--dry-run [--json]]
   [--backend bot|fabric [--packaged [--archive <zip>]]] [--keep-server] [--port N] [--out <file>] [--account NAME] [--java <path>]
   [--model NAME [--ollama URL] [--no-thinking] [--model-timeout SECONDS]]
 --model-timeout (default 120, as for mc-agent agent) bounds each model decision; a CPU-only model may need more.
 --fast runs offline scenarios without the long-running ones (pit recovery, eat-timeout, eat-retreat-timeout)
   or the takeover scenarios.
+--recovery runs the three pit recovery scenarios, the eating timeout and the retreat timeout.
 --backend fabric starts a fresh Fabric development client per scenario instead of the bot (npm run acceptance:fabric);
   it needs a display (xvfb-run on a headless host) and the cached Minecraft assets, and is a pre-check, not release evidence.
 --packaged (Fabric only) runs the client in Fabric Loader production mode with only the release archive's three jars
@@ -145,6 +155,7 @@ export function parseOptions(argv, env = process.env) {
       all: { type: 'boolean' },
       fast: { type: 'boolean' },
       takeover: { type: 'boolean' },
+      recovery: { type: 'boolean' },
       backend: { type: 'string' },
       packaged: { type: 'boolean' },
       archive: { type: 'string' },
@@ -179,8 +190,9 @@ export function parseOptions(argv, env = process.env) {
   if (!Number.isInteger(modelTimeout) || modelTimeout < 1 || modelTimeout > 3600)
     throw new Error('--model-timeout must be a whole number of seconds from 1 to 3600.');
   if (values.json && !values['dry-run']) throw new Error('--json requires --dry-run.');
-  if ([values.scenario, values.all, values.fast, values.takeover].filter(Boolean).length > 1)
-    throw new Error('Choose only one of --scenario, --all, --fast, and --takeover.');
+  const selections = [values.scenario, values.all, values.fast, values.takeover, values.recovery].filter(Boolean);
+  if (selections.length > 1)
+    throw new Error('Choose only one of --scenario, --all, --fast, --takeover, and --recovery.');
   if (values.takeover && backend !== 'fabric')
     throw new Error('--takeover runs only with --backend fabric (npm run acceptance:fabric).');
   if (values.packaged && backend !== 'fabric')
@@ -196,12 +208,13 @@ export function parseOptions(argv, env = process.env) {
     if (!runsOn(scenario, backend)) throw new Error(`Scenario ${id} runs only with --backend fabric.`);
     if (scenario.packagedOnly && !values.packaged) throw new Error(`Scenario ${id} requires --packaged.`);
   }
-  if (!values.help && !values.all && !values.fast && !values.takeover && !values.scenario && !values['dry-run'])
-    throw new Error(`Choose --scenario <id> (repeatable), --all, --fast, or --takeover.\n${USAGE}`);
+  if (!values.help && !selections.length && !values['dry-run'])
+    throw new Error(`Choose --scenario <id> (repeatable), --all, --fast, --takeover, or --recovery.\n${USAGE}`);
   const selected = scenarios.filter((scenario) => {
     if (!runsOn(scenario, backend) || (scenario.packagedOnly && !values.packaged)) return false;
     if (values.fast) return !scenario.longRunning && !scenario.requiresModel && !scenario.takeover;
     if (values.takeover) return !!scenario.takeover;
+    if (values.recovery) return recoveryIds.includes(scenario.id);
     return !values.scenario || values.scenario.includes(scenario.id);
   });
   return {
@@ -491,7 +504,7 @@ export function createContext({ record, options, serverConsole, bridge, deps, si
 }
 
 /** Waits until the bot is at the start and the bridge reflects the fixture's inventory. */
-async function settle(ctx, { points: { start }, marker }, timeoutMs = 15_000) {
+async function settle(ctx, { points: { start }, marker }, timeoutMs, takeover) {
   const deadline = ctx.now() + timeoutMs;
   let last;
   while (true) {
@@ -516,7 +529,11 @@ async function settle(ctx, { points: { start }, marker }, timeoutMs = 15_000) {
       !state.job
     )
       return last;
-    if (ctx.now() >= deadline) throw new Error(`The bot did not settle at the start: ${JSON.stringify(last)}`);
+    if (ctx.now() >= deadline) {
+      if (takeover && last.paused)
+        throw new TakeoverSetupError(`The Fabric client stayed paused before takeover: ${JSON.stringify(last)}`);
+      throw new Error(`The bot did not settle at the start: ${JSON.stringify(last)}`);
+    }
     await ctx.sleep(500);
   }
 }
@@ -639,10 +656,12 @@ export async function runScenario(scenario, { options, deps, serverConsole, sign
   try {
     for (const command of plan.fixture) await ctx.step(`fixture: ${command}`, () => ctx.server.command(command));
     await startSession(options.backend ?? 'bot');
+    if (scenario.keyboard)
+      await ctx.step('verify keyboard focus on the Minecraft window', () => deps.focusClientWindow());
     for (const command of plan.prepare) await ctx.step(`prepare: ${command}`, () => ctx.server.command(command));
     await ctx.step('wait for bridge and server to agree on start position and inventory', () =>
       // Software-rendered Fabric clients load teleported chunks more slowly than the bot.
-      settle(ctx, plan, options.backend === 'fabric' ? 60_000 : 15_000),
+      settle(ctx, plan, options.backend === 'fabric' ? 60_000 : 15_000, scenario.takeover),
     );
     // The packaged smoke check doesn't count: the scenario itself must check something.
     const before = record.checks.length;
@@ -658,6 +677,7 @@ export async function runScenario(scenario, { options, deps, serverConsole, sign
   } catch (error) {
     record.status = 'fail';
     record.reason = signal.aborted ? `Interrupted: ${signal.reason?.message ?? 'aborted'}` : error.message;
+    if (error instanceof TakeoverSetupError) record.setupError = error.message;
     if (error.botOutput) ctx.note('botOutput', error.botOutput);
     if (error instanceof ShutdownError)
       record.cleanup.push({ command: activeBackend.stopStep, ok: false, error: error.message });
@@ -779,6 +799,7 @@ export const defaultDeps = {
   runCli: (args, options) => runCli(args, options),
   startCli,
   pressKey,
+  focusClientWindow,
   clickTarget,
   typeText,
   startFakeModel,
@@ -921,6 +942,7 @@ export async function runAcceptance(options, deps = defaultDeps, signal = new Ab
         throw new Error(
           `Could not stop the ${failedStop.label} after ${scenario.id}. Remaining scenarios were skipped.`,
         );
+      if (record.setupError) throw new Error(`Takeover setup failed for ${scenario.id}: ${record.setupError}`);
     }
     end();
     if (options.keepServer) {

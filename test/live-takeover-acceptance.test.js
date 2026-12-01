@@ -19,6 +19,7 @@ import {
   clickCommands,
   clickTarget,
   directConnectionPoint,
+  focusClientWindow,
   guiScale,
   KEYS,
   keyPressCommands,
@@ -196,6 +197,23 @@ test('pressKey finds the window, then focuses it and presses in one xdotool call
     pressKey('escape', { env: { DISPLAY: ':99' }, execFileImpl: failing }),
     /xdotool windowfocus 5 key Escape failed: BadWindow/,
   );
+});
+
+test('keyboard preflight verifies X input focus without pressing a key and preserves display errors', async () => {
+  const env = { DISPLAY: ':99' };
+  const commands = [];
+  let focused = '123';
+  const execFileImpl = (_command, args, _options, callback) => {
+    commands.push(args);
+    callback(null, args[0] === 'search' ? '123\n' : focused, '');
+  };
+  assert.deepEqual(await focusClientWindow({ env, execFileImpl }), { display: ':99', window: '123' });
+  assert.deepEqual(commands[1], ['windowfocus', '--sync', '123', 'getwindowfocus', '-f']);
+  focused = '456';
+  await assert.rejects(focusClientWindow({ env, execFileImpl }), /display :99: focus is on window 456/);
+  const refused = (_command, _args, _options, callback) =>
+    callback(Object.assign(new Error('exit 1'), { code: 1 }), '', 'Cannot open display');
+  await assert.rejects(focusClientWindow({ env, execFileImpl: refused }), /Display :99: .*Cannot open display/);
 });
 
 test('the model stand-in holds each planner request until it is told to answer', async () => {

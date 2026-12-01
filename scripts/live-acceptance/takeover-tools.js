@@ -17,6 +17,8 @@ export const KEYS = Object.freeze({
 // GLFW titles the development client "Minecraft* 1.21.1 - Multiplayer (3rd-party Server)".
 export const WINDOW_NAME = '^Minecraft';
 
+export class TakeoverSetupError extends Error {}
+
 /**
  * The xdotool commands for one key press: find the client's visible window, then (in one xdotool process, so the
  * order is kept) give it the input focus and press and release the key through XTEST, as a keyboard would.
@@ -33,12 +35,13 @@ export function keyPressCommands(key, window = null) {
 const run = (execFileImpl, [command, ...args], timeout = 10_000) =>
   new Promise((resolve, reject) => {
     execFileImpl(command, args, { timeout, encoding: 'utf8' }, (error, stdout, stderr) => {
-      if (error) {
+      if (error && args[0] === 'search' && error.code === 1 && !stderr?.trim() && !error.killed) resolve('');
+      else if (error) {
         const reason =
           error.code === 'ENOENT'
             ? `${command} is not installed. The takeover scenarios press keys with xdotool on the Xvfb display; run them through scripts/boat-check.sh, which installs it.`
             : `${[command, ...args].join(' ')} failed: ${(stderr || error.message).trim()}`;
-        reject(new Error(reason));
+        reject(new Error(reason, { cause: error }));
       } else resolve(String(stdout));
     });
   });
@@ -46,20 +49,35 @@ const run = (execFileImpl, [command, ...args], timeout = 10_000) =>
 /** The client's visible window on $DISPLAY (the first match). */
 async function findWindow(env, execFileImpl) {
   if (!env.DISPLAY)
-    throw new Error(
+    throw new TakeoverSetupError(
       'No X display ($DISPLAY is unset). The takeover scenarios press keys on the headless client under Xvfb; run them through scripts/boat-check.sh.',
     );
   let found;
   try {
     found = await run(execFileImpl, keyPressCommands('f8').search);
   } catch (error) {
-    // xdotool search exits 1 when no window matches.
-    if (/not installed/.test(error.message)) throw error;
-    found = '';
+    throw new TakeoverSetupError(`Display ${env.DISPLAY}: ${error.message}`, { cause: error });
   }
   const window = found.split(/\s+/).find(Boolean);
-  if (!window) throw new Error(`No visible window titled ${WINDOW_NAME} on display ${env.DISPLAY}.`);
+  if (!window) throw new TakeoverSetupError(`No visible window titled ${WINDOW_NAME} on display ${env.DISPLAY}.`);
   return window;
+}
+
+/** Verify the real input focus without sending a key that could change the scenario. */
+export async function focusClientWindow({ env = process.env, execFileImpl = execFile } = {}) {
+  const window = await findWindow(env, execFileImpl);
+  try {
+    const focused = (
+      await run(execFileImpl, ['xdotool', 'windowfocus', '--sync', window, 'getwindowfocus', '-f'])
+    ).trim();
+    if (focused !== window) throw new Error(`focus is on window ${focused}`);
+    return { display: env.DISPLAY, window };
+  } catch (error) {
+    throw new TakeoverSetupError(
+      `Cannot focus Minecraft window ${window} on display ${env.DISPLAY}: ${error.message}`,
+      { cause: error },
+    );
+  }
 }
 
 /** Presses one key in the Minecraft client window on $DISPLAY. Returns what was sent, for the results file. */

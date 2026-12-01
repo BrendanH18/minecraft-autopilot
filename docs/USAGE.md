@@ -19,7 +19,7 @@ npm start -- server --help
 | `collect BLOCK COUNT` | Collect 1–64 additional items and attempt to return |
 | `deposit ITEM [COUNT]` | Store an item (all of it when COUNT is omitted) in the nearest chest or barrel |
 | `withdraw ITEM [COUNT]` | Take an item (all of it in that container when COUNT is omitted) from a chest or barrel within 16 blocks; experimental |
-| `craft ITEM COUNT` | Craft at least 1–64 of an [allowlisted item](#craft-items); experimental |
+| `craft ITEM COUNT [--dry-run]` | Craft an [allowlisted item](#craft-items) in whole batches, or preview the ingredients against your inventory (experimental) |
 | `eat [--until HUNGER]` / `home` | Eat supported food, optionally repeating up to a hunger level / navigate to the saved home |
 | `guard --seconds N` | Maintain a session with eating/retreat reflexes for 1–3600 seconds |
 | `agent [GOAL] --model MODEL` | Run a bounded local Ollama planner; `--goal-file` reads the goal from a file |
@@ -173,6 +173,8 @@ Observations list nearby containers under `containers`. `items` is `null` until 
 ## Craft items
 
 `craft ITEM COUNT` repeats whole vanilla 1.21.1 recipes until at least `COUNT` (1–64) items are made. Allowlisted outputs: planks for the eight collectible wood types, `stick`, `crafting_table`, and `torch` in the inventory grid; `chest`, `furnace`, and wooden and stone `pickaxe`, `axe`, and `shovel` at a crafting table. `npm start -- craft --help` lists them. Ingredients are checked before moving; a shortfall fails with the missing amounts. Table recipes use the nearest crafting table within 16 blocks; when none is there and one is held, it is placed next to the player first. Crafted planks and sticks are ordinary inventory, so later crafts consume them. Crafting is experimental and awaits live acceptance on Fabric and the server bot. See the [protocol](protocol.md) for failure messages.
+
+`npm start -- craft oak_planks 5 --dry-run` reads your inventory once, even while another controller has a job running. Five oak planks take two batches of four, so the planned output is eight. With one oak log held, the preview lists that log under `ingredientsFromInventory` and one more under `missingIngredients`. A shortage is a successful preview. For recipes with interchangeable ingredients, the missing count applies across the listed alternatives. `requiresCraftingTable` tells you which recipes need a table. When you run the craft, the backend checks table access and room for the output.
 
 Guard provides health/hunger reflexes, not proactive responses to hostile observations. It cannot fight, build shelter, or guarantee survival. Prepare shelter before saving home. Protection ends when the control session releases its lease.
 

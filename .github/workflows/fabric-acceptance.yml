@@ -25,6 +25,7 @@ on:
           - takeover
           - packaged
           - packaged-takeover
+          - packaged-recovery
           - release-candidate
   # Pull requests that change the mod, the CLI (the runner's agent and bridge
   # client reach nearly all of src/), the scenario runner, the server jar setup
@@ -53,7 +54,7 @@ jobs:
   fabric-acceptance:
     name: fabric-acceptance (${{ matrix.suite }})
     runs-on: ubuntu-24.04
-    timeout-minutes: 75
+    timeout-minutes: ${{ matrix.suite == 'release-candidate' && 100 || 75 }}
     env:
       ARTIFACT_SUFFIX: ${{ github.run_attempt != '1' && format('-attempt-{0}', github.run_attempt) || '' }}
     strategy:
@@ -118,10 +119,12 @@ jobs:
             takeover) run_suite --takeover ;;
             packaged) run_packaged_suite fast ;;
             packaged-takeover) run_packaged_suite takeover ;;
+            packaged-recovery) run_packaged_suite recovery ;;
             release-candidate)
               status=0
               run_packaged_suite fast || status=1
               run_packaged_suite takeover || status=1
+              run_packaged_suite recovery || status=1
               exit "$status"
               ;;
             *) echo "unknown suite: $SUITE" >&2; exit 2 ;;
@@ -137,7 +140,11 @@ jobs:
           case "$SUITE" in
             packaged) set -- "$reports/fast-results.json" --suite fast ;;
             packaged-takeover) set -- "$reports/takeover-results.json" ;;
-            release-candidate) set -- "$reports/takeover-results.json" --fast-results "$reports/fast-results.json" ;;
+            packaged-recovery) set -- "$reports/recovery-results.json" --suite recovery ;;
+            release-candidate)
+              set -- "$reports/takeover-results.json" --fast-results "$reports/fast-results.json" \
+                --recovery-results "$reports/recovery-results.json"
+              ;;
             *) echo "unknown packaged suite: $SUITE" >&2; exit 2 ;;
           esac
           review_status=0

@@ -1,6 +1,5 @@
 import { readFile } from 'node:fs/promises';
 import { parseOptions } from '../live-bot-acceptance.js';
-import { takeoverIds } from './takeover-scenarios.js';
 
 export async function reviewFabricResults(path, { provenance, warnings }, suite = 'takeover') {
   const result = JSON.parse(await readFile(path, 'utf8'));
@@ -31,11 +30,8 @@ export async function reviewFabricResults(path, { provenance, warnings }, suite 
   const passed = [];
   const failed = [];
   const missing = [];
-  const expectedIds =
-    suite === 'fast'
-      ? parseOptions(['--backend', 'fabric', '--packaged', '--fast'], {}).scenarios.map(({ id }) => id)
-      : takeoverIds;
-  for (const id of expectedIds) {
+  const { scenarios } = parseOptions(['--backend', 'fabric', '--packaged', `--${suite}`], {});
+  for (const { id } of scenarios) {
     const matches = records.filter((record) => record?.id === id);
     const [record] = matches;
     if (!matches.length) missing.push(id);
