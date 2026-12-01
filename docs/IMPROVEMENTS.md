@@ -579,3 +579,15 @@ using a specific vanilla Java 1.21.1 recipe.
 | 26–50 | `stonecut` | [Stonecutting](../packages/planners/docs/STONECUT.md) |
 | 51–75 | `smeltplan` | [Furnace processing](../packages/planners/docs/SMELTPLAN.md) |
 | 76–100 | `redstoneplan` | [Redstone components](../packages/planners/docs/REDSTONEPLAN.md) |
+
+## Batch 18: 100 more material recipe plans
+
+Each command calculates whole recipe batches, direct ingredients, and surplus
+for a requested output quantity in vanilla Java 1.21.1.
+
+| Commands | Group | Recipe inventory |
+| --- | --- | --- |
+| 1–25 | `woodplan` | [Woodworking and boats](../packages/planners/docs/WOODPLAN.md) |
+| 26–50 | `provisionsplan` | [Food and farming](../packages/planners/docs/PROVISIONSPLAN.md) |
+| 51–75 | `ornamentplan` | [Decorative blocks](../packages/planners/docs/ORNAMENTPLAN.md) |
+| 76–100 | `utilityplan` | [Equipment and workstations](../packages/planners/docs/UTILITYPLAN.md) |

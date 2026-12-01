@@ -50,6 +50,10 @@ export const TOOL_GROUPS = [
   ['./stonecut-tools.js', 'registerStonecutTools'],
   ['./smeltplan-tools.js', 'registerSmeltplanTools'],
   ['./redstoneplan-tools.js', 'registerRedstoneplanTools'],
+  ['./woodplan-tools.js', 'registerWoodplanTools'],
+  ['./provisionsplan-tools.js', 'registerProvisionsplanTools'],
+  ['./ornamentplan-tools.js', 'registerOrnamentplanTools'],
+  ['./utilityplan-tools.js', 'registerUtilityplanTools'],
 ];
 
 // context holds the CLI helpers the groups use: { view, print }.
