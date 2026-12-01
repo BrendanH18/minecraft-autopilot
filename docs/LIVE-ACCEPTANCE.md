@@ -79,15 +79,19 @@ workflow uploads the candidate ZIP only when both prechecks pass. Download `bot-
 from that run. If you rerun failed jobs, pair each Fabric results artifact with
 the candidate artifact from the same attempt. Extract the downloads under
 `.runtime/release-candidate/` to keep the candidate checkout clean. Keep the
-Bot run's `results.json` and `server/server.out` together. From the candidate
-checkout, run the review with the paths to those artifacts:
+Bot run's `results.json` and `server/server.out` together. Set the suffixes below
+to match the downloaded artifacts (for example, `-attempt-2`). A rerun of only
+failed jobs may reuse the Bot artifact from an earlier attempt. From the
+candidate checkout, run the review with the paths to those artifacts:
 
 ```sh
 evidence=.runtime/release-candidate
-fabric_results="$evidence/fabric-acceptance-release-candidate"
+bot_suffix=''
+fabric_suffix=''
+fabric_results="$evidence/fabric-acceptance-release-candidate$fabric_suffix"
 npm start --silent -- acceptance review-candidate \
-  --candidate-dir "$evidence/fabric-candidate-release-candidate" \
-  --bot-results "$evidence/bot-acceptance"/run-*/results.json \
+  --candidate-dir "$evidence/fabric-candidate-release-candidate$fabric_suffix" \
+  --bot-results "$evidence/bot-acceptance$bot_suffix"/run-*/results.json \
   --fast-results "$fabric_results/fast-results.json" \
   --takeover-results "$fabric_results/takeover-results.json" \
   --recovery-results "$fabric_results/recovery-results.json"
