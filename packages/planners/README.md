@@ -17,7 +17,7 @@ prints the same note after Commander's error.
 - `src/index.js`: the entry point. It exports `TOOL_GROUPS`,
   `registerToolGroups(program, { view, print })` and
   `registerPlanners(program, { print })`.
-- `src/tool-groups.js` and the modules it lists: 48 command groups of 25
+- `src/tool-groups.js` and the modules it lists: 52 command groups of 25
   commands each, such as `supplies`, `survey`, `nav`, `routine`, `bearing` and
   `snapshot-query`. Some read one bridge observation through the `view`
   callback the core passes in; none takes control.
