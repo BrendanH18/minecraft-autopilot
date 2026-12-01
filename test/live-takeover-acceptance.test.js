@@ -207,11 +207,13 @@ test('keyboard preflight verifies X input focus without pressing a key and prese
   const env = { DISPLAY: ':99' };
   const commands = [];
   let focused = '123';
-  const execFileImpl = (_command, args, _options, callback) => {
+  const execFileImpl = (_command, args, options, callback) => {
     commands.push(args);
+    assert.equal(options.timeout, 10_000);
     callback(null, args[0] === 'search' ? '123\n' : focused, '');
   };
   assert.deepEqual(await focusClientWindow({ env, execFileImpl }), { display: ':99', window: '123' });
+  assert.deepEqual(commands[0], ['search', '--sync', '--onlyvisible', '--name', '^Minecraft']);
   assert.deepEqual(commands[1], ['windowfocus', '--sync', '123', 'getwindowfocus', '-f']);
   focused = '456';
   await assert.rejects(

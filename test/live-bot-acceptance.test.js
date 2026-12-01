@@ -699,6 +699,17 @@ function recoveryBehaviors(world, clock, { finishEarly = false } = {}) {
   };
 }
 
+test('pit cleanup puts the player on flat ground before removing the plateau', () => {
+  for (const id of ['recovery-timeout', 'recovery-stop', 'recovery-cancel']) {
+    const scenario = byId(id);
+    const { x } = laneOrigin(scenario.lane);
+    const { cleanup } = scenario.plan({ bot: BOT, lane: scenario.lane });
+    const land = cleanup.indexOf(`tp ${BOT} ${x + 6.5} -60 0.5`);
+    const removePlateau = cleanup.indexOf(`fill ${x - 5} -60 -5 ${x + 5} -46 5 air`);
+    assert.ok(land >= 0 && land < removePlateau, id);
+  }
+});
+
 test('recovery-stop and recovery-cancel interrupt during the return trip and verify a stationary bot', async () => {
   for (const id of ['recovery-stop', 'recovery-cancel']) {
     const clock = { now: 0 };
