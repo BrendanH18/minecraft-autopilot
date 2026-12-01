@@ -46,6 +46,10 @@ export const TOOL_GROUPS = [
   ['./routine-metrics-tools.js', 'registerRoutineMetricsTools'],
   ['./event-query-tools.js', 'registerEventQueryTools'],
   ['./snapshot-query-tools.js', 'registerSnapshotQueryTools'],
+  ['./dyeplan-tools.js', 'registerDyeplanTools'],
+  ['./stonecut-tools.js', 'registerStonecutTools'],
+  ['./smeltplan-tools.js', 'registerSmeltplanTools'],
+  ['./redstoneplan-tools.js', 'registerRedstoneplanTools'],
 ];
 
 // context holds the CLI helpers the groups use: { view, print }.
