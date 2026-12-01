@@ -49,34 +49,28 @@ const run = (execFileImpl, [command, ...args], timeout = 10_000) =>
 /** The client's visible window on $DISPLAY (the first match). */
 async function findWindow(env, execFileImpl) {
   if (!env.DISPLAY)
-    throw new TakeoverSetupError(
+    throw new Error(
       'No X display ($DISPLAY is unset). The takeover scenarios press keys on the headless client under Xvfb; run them through scripts/boat-check.sh.',
     );
-  let found;
-  try {
-    found = await run(execFileImpl, keyPressCommands('f8').search);
-  } catch (error) {
-    throw new TakeoverSetupError(`Display ${env.DISPLAY}: ${error.message}`, { cause: error });
-  }
+  const found = await run(execFileImpl, keyPressCommands('f8').search);
   const window = found.split(/\s+/).find(Boolean);
-  if (!window) throw new TakeoverSetupError(`No visible window titled ${WINDOW_NAME} on display ${env.DISPLAY}.`);
+  if (!window) throw new Error(`No visible window titled ${WINDOW_NAME} on display ${env.DISPLAY}.`);
   return window;
 }
 
 /** Verify the real input focus without sending a key that could change the scenario. */
 export async function focusClientWindow({ env = process.env, execFileImpl = execFile } = {}) {
-  const window = await findWindow(env, execFileImpl);
   try {
+    const window = await findWindow(env, execFileImpl);
     const focused = (
       await run(execFileImpl, ['xdotool', 'windowfocus', '--sync', window, 'getwindowfocus', '-f'])
     ).trim();
-    if (focused !== window) throw new Error(`focus is on window ${focused}`);
+    if (focused !== window) throw new Error(`expected focus on window ${window}, found ${focused}`);
     return { display: env.DISPLAY, window };
   } catch (error) {
-    throw new TakeoverSetupError(
-      `Cannot focus Minecraft window ${window} on display ${env.DISPLAY}: ${error.message}`,
-      { cause: error },
-    );
+    throw new TakeoverSetupError(`Keyboard setup on display ${env.DISPLAY ?? '(unset)'}: ${error.message}`, {
+      cause: error,
+    });
   }
 }
 

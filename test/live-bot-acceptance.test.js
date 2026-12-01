@@ -2100,6 +2100,20 @@ test('a missing keyboard window or persistently paused takeover client stops the
   }
 });
 
+test('a takeover client that paused after joining can fail to settle without aborting the suite', async () => {
+  const world = fakeWorld();
+  const deps = fakeDeps(world);
+  deps.startFabricClient = deps.startBot;
+  deps.focusClientWindow = async () => ({ display: ':99', window: '123' });
+  world.job = { type: 'wait', status: 'running' };
+  world.onObserve = () => ({ paused: deps.now() > 0 });
+  const [scenario] = parseOptions(['--backend', 'fabric', '--scenario', 'f8-idle']).scenarios;
+  const record = await runScenario(scenario, env(world, deps, { backend: 'fabric' }));
+  assert.equal(record.status, 'fail');
+  assert.match(record.reason, /did not settle.*"paused":true/);
+  assert.equal(record.setupError, undefined);
+});
+
 test('the Fabric client starts through Gradle with its own home, clears stale state, and stops its process group', async (t) => {
   await mkdir(RUNTIME, { recursive: true });
   const root = await mkdtemp(join(RUNTIME, 'test-'));

@@ -506,9 +506,11 @@ export function createContext({ record, options, serverConsole, bridge, deps, si
 /** Waits until the bot is at the start and the bridge reflects the fixture's inventory. */
 async function settle(ctx, { points: { start }, marker }, timeoutMs, takeover) {
   const deadline = ctx.now() + timeoutMs;
+  let stayedPaused = true;
   let last;
   while (true) {
     const state = await ctx.bridge.observe();
+    if (!state.paused) stayedPaused = false;
     const server = await ctx.server.position();
     const held = itemTotals(await ctx.server.inventory());
     const bridgeHeld = bridgeItemTotals(state.inventory);
@@ -530,7 +532,7 @@ async function settle(ctx, { points: { start }, marker }, timeoutMs, takeover) {
     )
       return last;
     if (ctx.now() >= deadline) {
-      if (takeover && last.paused)
+      if (takeover && stayedPaused)
         throw new TakeoverSetupError(`The Fabric client stayed paused before takeover: ${JSON.stringify(last)}`);
       throw new Error(`The bot did not settle at the start: ${JSON.stringify(last)}`);
     }
