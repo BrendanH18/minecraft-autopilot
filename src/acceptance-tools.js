@@ -893,38 +893,45 @@ export function registerAcceptanceTools(
     });
   group
     .command('review-fabric <results>')
-    .description('Check headless takeover and optional fast coverage against the packaged Fabric candidate.')
+    .description('Check headless takeover or fast coverage against the packaged Fabric candidate.')
     .option('--candidate-dir <path>', 'directory containing the candidate bundle (default: dist)')
+    .option('--suite <suite>', 'suite for the positional results file: takeover or fast', 'takeover')
     .option('--fast-results <path>', 'also review the packaged fast suite results')
     .action(async (file, options) => {
+      if (!['takeover', 'fast'].includes(options.suite)) throw new Error('Suite must be takeover or fast.');
       if (options.fastResults === '') throw new Error('--fast-results requires a nonempty path.');
+      if (options.fastResults !== undefined && options.suite !== 'takeover')
+        throw new Error('--fast-results requires takeover results as the positional file.');
       const { reviewFabricResults } = await import('../scripts/live-acceptance/review-fabric.js');
       const candidate = await readCandidate(options);
+      const review = (path, suite) =>
+        reviewFabricResults(path, candidate, suite).catch((error) => ({
+          problems: [`Could not review ${path}: ${error.message}`],
+          complete: false,
+        }));
       if (options.fastResults !== undefined) {
-        const review = (path, suite) =>
-          reviewFabricResults(path, candidate, suite).catch((error) => ({
-            problems: [`Could not review ${path}: ${error.message}`],
-            complete: false,
-          }));
         const [takeover, fast] = await Promise.all([review(file, 'takeover'), review(options.fastResults, 'fast')]);
         const complete = takeover.complete && fast.complete;
         print({ takeover, fast, complete });
         if (!complete) throw new Error('Packaged Fabric candidate pre-check did not pass.');
         return;
       }
-      const report = await reviewFabricResults(file, candidate);
+      const report = await review(file, options.suite);
       print(report);
-      if (!report.complete) throw new Error('Packaged Fabric takeover pre-check did not pass.');
+      if (!report.complete) throw new Error(`Packaged Fabric ${options.suite} pre-check did not pass.`);
     });
   group
     .command('review-bot <results...>')
     .description('Review bot runner results grouped by release gate for one clean source commit.')
     .requiredOption('--commit <sha>', 'full source commit SHA of the release candidate')
-    .action(async (files, { commit }) => {
+    .option('--require-offline', 'exit unsuccessfully unless every offline bot scenario passed')
+    .action(async (files, { commit, requireOffline }) => {
       const { reviewBotEvidence } = await import('../scripts/live-acceptance/review.js');
-      const report = await reviewBotEvidence(files, commit);
+      const report = await reviewBotEvidence(files, commit, { requireOffline });
       print(report);
       if (report.rejected.length) throw new Error(`${report.rejected.length} bot result file(s) rejected.`);
+      if (report.offlineCoverage && !report.offlineCoverage.complete)
+        throw new Error(`${report.offlineCoverage.incomplete.length} offline bot scenario(s) lack a passing result.`);
     });
   group
     .command('status')

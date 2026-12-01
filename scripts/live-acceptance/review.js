@@ -1,6 +1,7 @@
 import { readFile, stat } from 'node:fs/promises';
 import { basename, dirname, resolve } from 'node:path';
 import { z } from 'zod';
+import { parseOptions } from '../live-bot-acceptance.js';
 import { MINECRAFT_VERSION, sha256File } from './processes.js';
 import { RELEASE, scenarios } from './scenarios.js';
 
@@ -56,7 +57,7 @@ function countOutcomes(outcomes) {
 }
 
 /** Review candidate provenance and scenario coverage without changing acceptance sessions. */
-export async function reviewBotEvidence(files, commit) {
+export async function reviewBotEvidence(files, commit, { requireOffline = false } = {}) {
   if (!/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(commit)) throw new Error('Use a full git commit SHA with --commit.');
 
   const runs = [];
@@ -145,11 +146,21 @@ export async function reviewBotEvidence(files, commit) {
     return requiresModel ? { id, ...evidence, model } : { id, ...evidence };
   };
 
+  let offlineCoverage;
+  if (requireOffline) {
+    const offline = parseOptions(['--all'], {})
+      .scenarios.filter(({ requiresModel }) => !requiresModel)
+      .map(outcome);
+    const incomplete = offline.filter(({ status }) => status !== 'pass');
+    offlineCoverage = { complete: incomplete.length === 0, summary: countOutcomes(offline), incomplete };
+  }
+
   return {
     commit,
     runs,
     rejected,
     serverJarSha256s: [...serverJarSha256s].sort(),
+    ...(offlineCoverage && { offlineCoverage }),
     gates: gateGroups.map(([gate, release]) => {
       const covered = scenarios.filter((scenario) => scenario.release?.some((entry) => release.includes(entry)));
       const offline = covered.filter((scenario) => !scenario.requiresModel).map(outcome);

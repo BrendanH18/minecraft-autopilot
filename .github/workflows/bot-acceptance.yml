@@ -3,6 +3,11 @@ name: Bot acceptance
 on:
   schedule:
     - cron: '43 6 * * 1'
+  workflow_call:
+    inputs:
+      suite:
+        type: string
+        required: true
   workflow_dispatch:
     inputs:
       suite:
@@ -66,17 +71,25 @@ jobs:
             full) timeout --foreground --signal=INT --kill-after=3m 40m node scripts/live-bot-acceptance.js --accept-eula --all ;;
             *) exit 2 ;;
           esac
-      - name: Group candidate results by release gate
-        if: ${{ !cancelled() && inputs.suite == 'full' && hashFiles('.runtime/live-acceptance/run-*/results.json') != '' }}
+      - name: Verify complete offline candidate coverage
+        if: ${{ !cancelled() && inputs.suite == 'full' && steps.acceptance.outcome != 'skipped' }}
         run: |
-          for result in .runtime/live-acceptance/run-*/results.json; do
-            node src/cli.js acceptance review-bot --commit "$GITHUB_SHA" "$result" > "${result%/*}/review.json"
+          shopt -s nullglob
+          results=(.runtime/live-acceptance/run-*/results.json)
+          if (( ${#results[@]} == 0 )); then
+            echo 'The full Bot acceptance run did not produce results.' >&2
+            exit 1
+          fi
+          status=0
+          for result in "${results[@]}"; do
+            node src/cli.js acceptance review-bot --require-offline --commit "$GITHUB_SHA" "$result" > "${result%/*}/review.json" || status=1
           done
+          exit "$status"
       - name: Upload acceptance evidence
         if: ${{ !cancelled() && steps.acceptance.outcome != 'skipped' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: bot-acceptance
+          name: bot-acceptance${{ github.run_attempt != '1' && format('-attempt-{0}', github.run_attempt) || '' }}
           path: |
             .runtime/live-acceptance/run-*/results.json
             .runtime/live-acceptance/run-*/review.json

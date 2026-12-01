@@ -66,6 +66,19 @@ acceptance** in GitHub Actions and choose **Run workflow**. Download the
 `bot-acceptance` artifact to review `results.json` and `server.out`. The artifact
 is kept for seven days, including when a scenario fails and produces evidence.
 
+## Prechecking a release candidate
+
+In GitHub Actions, open [**Release candidate prechecks**](../.github/workflows/release-candidate-acceptance.yml),
+choose **Run workflow**, and select the branch or tag at the candidate commit.
+The workflow runs the full offline Bot suite, followed by both packaged Fabric
+suites at that commit. Fabric still collects diagnostics if Bot fails. The
+workflow uploads the candidate ZIP only when both prechecks pass. Download `bot-acceptance`,
+`fabric-acceptance-release-candidate`, and `fabric-candidate-release-candidate`
+from that run. If you rerun failed jobs, pair each Fabric results artifact with
+the candidate artifact from the same attempt and check that the Bot results
+match the candidate's `sourceCommit`. The real-model, normal-launcher, and
+authenticated-handoff sessions still follow the [release checklist](RELEASE.md).
+
 ## What a run does
 
 1. Creates a private `.runtime/live-acceptance/run-<id>/` directory, copies the jar into its `server/` subdirectory, and writes `eula.txt` and `server.properties` (offline mode, `127.0.0.1`, fixed seed, superflat world, spawn protection 0, peaceful, the tick watchdog off so a slow or swapping host cannot kill the server mid-run, and `sync-chunk-writes=false` so a disk with slow synchronous writes cannot stall chunk loads behind world saves). The server creates a fresh world in that directory.
@@ -228,8 +241,9 @@ candidate commit that contains the **full** suite option, and select **full**.
 Confirm that the run's commit matches `sourceCommit` in the verified
 candidate's `BUILD.json`. The
 `bot-acceptance` artifact contains `results.json`, `server/server.out`, and
-`review.json`, which groups the results by release gate. Download it within
-seven days. The default manual suite, pull requests, and weekly runs use
+`review.json`, which groups the results by release gate and reports whether
+every offline scenario passed. Download it within seven days. Reruns add an
+`-attempt-N` suffix. The default manual suite, pull requests, and weekly runs use
 `--fast`. The full suite runs `--all` without a model, so the real-model
 scenarios still need a separate run.
 
@@ -250,6 +264,10 @@ shown if no run attempted that scenario.
 Unreadable, malformed, dirty, and different-commit files, Fabric pre-checks
 and [Boat real-model pre-checks](#real-model-pre-checks-on-boat) are listed under
 `rejected`, and the command exits unsuccessfully if any file was rejected.
+Add `--require-offline` to use the same coverage check as the full Bot workflow.
+It reports failed, skipped, and missing offline scenarios in `offlineCoverage`
+and exits unsuccessfully when any is incomplete. Real-model coverage is
+reported separately.
 Passing scenarios must contain passing checks and identify the Minecraft
 server version and jar SHA-256, and their server log must match its recorded
 SHA-256. The reviewer rejects older passing runs without final Git provenance
@@ -465,34 +483,34 @@ For a release candidate on GitHub, manually run the **Fabric acceptance**
 workflow on the candidate ref and select `release-candidate`. It builds one
 release ZIP and runs both packaged suites (`--fast` and `--takeover`) against
 its jars. Download `fabric-acceptance-release-candidate` for each suite's
-`results.json` and server and client logs. The job uploads
-`fabric-candidate-release-candidate` only after both suites pass and both
-results match the ZIP checksum. The candidate artifact contains the tested
-ZIP, `BUILD.json`, and `ARCHIVE_SHA256SUMS`.
+`fast-results.json` and `takeover-results.json`, the server and client logs,
+and the coverage report in `review.json`. The job uploads
+`fabric-candidate-release-candidate` after both suites pass, the review
+verifies their scenario coverage and clean source against the candidate,
+and preflight verifies the bundled jars. The candidate artifact contains the
+tested ZIP, `BUILD.json`, and `ARCHIVE_SHA256SUMS`.
 
 To run just one suite, dispatch `packaged` for fast gameplay or
 `packaged-takeover` for takeover. Each uploads its acceptance results and, on
-success, its tested candidate. For `packaged`, read the scenario statuses in
-the `results.json` from `fabric-acceptance-packaged`. The artifacts are
+success, its tested candidate. For `packaged`, read the fast coverage in
+`review.json` from `fabric-acceptance-packaged`. The artifacts are
 retained for seven days. On a rerun, match the `-attempt-N` suffix on the
 candidate and its results.
 
-For both `release-candidate` and `packaged-takeover`, run the review from a clean
-checkout of the workflow run's commit. This uses the candidate's pinned
-dependencies and expected scenarios. When reviewing `release-candidate`, use
-the `results.json` whose scenarios include `f8-collect` as the takeover result.
-Pass the other file as the fast result.
+To repeat the review locally, use a clean checkout of the workflow run's
+commit. This uses the candidate's pinned dependencies and expected scenarios.
 
 ```sh
-npm start -- acceptance review-fabric path/to/takeover/results.json \
-  --fast-results path/to/fast/results.json --candidate-dir path/to/candidate
+npm start -- acceptance review-fabric path/to/takeover-results.json \
+  --fast-results path/to/fast-results.json --candidate-dir path/to/candidate
 ```
 
 The command verifies the ZIP, compares its checksum and source commit with
 both runs, and reports coverage for each suite. A mismatched candidate,
 interrupted run, or incomplete suite exits unsuccessfully. Skipped, duplicate,
 and unsuccessful scenario records appear under `failed`. For a standalone
-`packaged-takeover` run, omit `--fast-results`.
+`packaged-takeover` run, omit `--fast-results`. For `packaged`, pass
+`fast-results.json` as the positional file with `--suite fast`.
 
 For the normal-launcher keyboard session, keep the candidate files together
 and install the jars from the ZIP. Pass the downloaded bundle directory as `--candidate-dir`

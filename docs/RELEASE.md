@@ -50,6 +50,8 @@ npm run verify:mod
 
 Before live acceptance, commit the candidate source, confirm `git status --short` is empty, and build the bundle. `dist/BUILD.json` must identify that commit with `sourceModified: false`. Keep that archive and its checksums through acceptance and publication.
 
+On GitHub, [Release candidate prechecks](LIVE-ACCEPTANCE.md#prechecking-a-release-candidate) runs the full offline Bot suite and both packaged Fabric suites at the selected commit. Use the verified ZIP from that run for the live sessions.
+
 The installation download is `dist/minecraft-agent-0.1.0.zip`; it includes three mod jars, install instructions, license, jar checksums, and build metadata. The CLI remains source-installed with `npm ci`; `package.json` is private, and this release does not publish an npm package. Provide the source/tag link alongside the mod download.
 
 After the live checks and remote CI pass, confirm the ZIP's SHA-256 matches both `dist/ARCHIVE_SHA256SUMS` and the saved candidate status. Tag the saved candidate commit as `v0.1.0` and publish that exact ZIP and its checksum. Release notes must call it an experimental preview, list the tested launcher/model/server configurations, and retain the documented limitations and known issues.
