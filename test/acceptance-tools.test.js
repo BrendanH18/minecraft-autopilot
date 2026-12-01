@@ -699,3 +699,123 @@ test('review-fabric verifies the downloaded candidate and reports coverage for e
   assert.deepEqual(output.printed.at(-1).failed, takeoverIds.slice(0, 1));
   assert.deepEqual(output.printed.at(-1).missing, takeoverIds.slice(1));
 });
+
+test('review-candidate ties complete Bot and Fabric prechecks to a single verified bundle', archiveTest, async (t) => {
+  const { parseOptions } = await import('../scripts/live-bot-acceptance.js');
+  const root = await distRoot(t);
+  const candidateDir = join(root, 'dist');
+  const archiveSha256 = createHash('sha256')
+    .update(await readFile(join(candidateDir, ARCHIVE_NAME)))
+    .digest('hex');
+  const { run, output } = cli({ root, directory: root, git: cleanGit() });
+  const source = { commit: COMMIT, dirty: false };
+  const environment = { ...source, sourceAtFinish: { ...source } };
+  const finishedAt = '2026-12-01T00:00:00.000Z';
+  const serverOutput = 'Bot acceptance server log';
+  const botPath = join(root, 'results.json');
+  await mkdir(join(root, 'server'));
+  await writeFile(join(root, 'server/server.out'), serverOutput);
+  const bot = {
+    schema: 'minecraft-agent/live-bot-acceptance/1',
+    environment,
+    finishedAt,
+    error: null,
+    minecraft: {
+      serverLog: join(root, 'original/server/server.out'),
+      serverLogSha256: createHash('sha256').update(serverOutput).digest('hex'),
+      serverVersion: '1.21.1',
+      jarSha256: 'b'.repeat(64),
+    },
+    options: { model: null },
+    scenarios: parseOptions(['--all'], {}).scenarios.map(({ id, requiresModel }) => ({
+      id,
+      status: requiresModel ? 'skipped' : 'pass',
+      checks: [{ pass: true }],
+    })),
+  };
+  const suites = ['fast', 'takeover', 'recovery'];
+  const fabric = Object.fromEntries(
+    suites.map((suite) => [
+      suite,
+      {
+        schema: 'minecraft-agent/live-fabric-packaged-acceptance/1',
+        backend: 'fabric',
+        environment: structuredClone(environment),
+        packaged: { archiveSha256, build: { sourceCommit: COMMIT, sourceModified: false } },
+        finishedAt,
+        error: null,
+        scenarios: parseOptions(['--backend', 'fabric', '--packaged', `--${suite}`], {}).scenarios.map(({ id }) => ({
+          id,
+          status: 'pass',
+          observations: { packagedSmoke: { pass: true } },
+          checks: [{ name: 'verified gameplay', pass: true }],
+        })),
+      },
+    ]),
+  );
+  const suitePath = (suite) => join(root, `${suite}-results.json`);
+  const writeReports = () =>
+    Promise.all([
+      writeFile(botPath, JSON.stringify(bot)),
+      ...suites.map((suite) => writeFile(suitePath(suite), JSON.stringify(fabric[suite]))),
+    ]);
+  const review = (fastPath = suitePath('fast')) =>
+    run(
+      'review-candidate',
+      '--candidate-dir',
+      candidateDir,
+      '--bot-results',
+      botPath,
+      '--fast-results',
+      fastPath,
+      '--takeover-results',
+      suitePath('takeover'),
+      '--recovery-results',
+      suitePath('recovery'),
+    );
+  await writeReports();
+  const report = await review();
+  assert.equal(report.complete, true);
+  assert.deepEqual(report.candidate, { commit: COMMIT, archiveSha256, problems: [], warnings: [] });
+  assert.ok(report.bot.complete && report.bot.offlineCoverage.complete);
+  for (const suite of suites) assert.ok(report.fabric[suite].complete, suite);
+
+  bot.environment.commit = 'f'.repeat(40);
+  fabric.recovery.packaged.archiveSha256 = '0'.repeat(64);
+  fabric.takeover.scenarios[0].status = 'fail';
+  await writeReports();
+  await assert.rejects(() => review(join(root, 'missing.json')), /candidate prechecks did not pass/);
+  const mixed = output.printed.at(-1);
+  assert.equal(mixed.complete, false);
+  assert.match(mixed.bot.rejected[0].reason, /does not match the candidate/);
+  assert.match(mixed.fabric.fast.problems[0], /missing\.json/);
+  assert.deepEqual(mixed.fabric.takeover.failed, [fabric.takeover.scenarios[0].id]);
+  assert.match(mixed.fabric.recovery.problems.join(' '), /identity differs/);
+
+  bot.environment.commit = COMMIT;
+  bot.error = 'Run interrupted';
+  fabric.recovery.packaged.archiveSha256 = archiveSha256;
+  fabric.takeover.scenarios[0].status = 'pass';
+  await writeReports();
+  await assert.rejects(review, /candidate prechecks did not pass/);
+  const interrupted = output.printed.at(-1).bot;
+  assert.equal(interrupted.complete, false);
+  assert.equal(interrupted.offlineCoverage.complete, true);
+  assert.deepEqual(interrupted.problems, [{ file: botPath, error: bot.error }]);
+
+  bot.error = null;
+  const missingBotScenario = bot.scenarios.find(({ status }) => status === 'pass');
+  bot.scenarios = bot.scenarios.filter((scenario) => scenario !== missingBotScenario);
+  await writeFile(botPath, JSON.stringify(bot));
+  await assert.rejects(review, /candidate prechecks did not pass/);
+  assert.deepEqual(output.printed.at(-1).bot.offlineCoverage.incomplete, [
+    { id: missingBotScenario.id, status: 'missing' },
+  ]);
+
+  await writeFile(join(candidateDir, 'ARCHIVE_SHA256SUMS'), `${'0'.repeat(64)}  ${ARCHIVE_NAME}\n`);
+  await assert.rejects(review, /Candidate verification failed/);
+  const unverified = output.printed.at(-1);
+  assert.equal(unverified.complete, false);
+  assert.match(unverified.candidate.problems.join(' '), /archive checksum not verified/);
+  assert.deepEqual(await readSessions(acceptanceFile(root)), []);
+});

@@ -739,6 +739,20 @@ export function listGates({ open: onlyOpen = false, backend } = {}) {
   return { gates: gates.map(gateView), note: ACCEPTANCE_NOTE };
 }
 
+async function reviewFabricSuites(files, candidate) {
+  const { reviewFabricResults } = await import('../scripts/live-acceptance/review-fabric.js');
+  const reports = await Promise.all(
+    files.map(async ([suite, path]) => {
+      const report = await reviewFabricResults(path, candidate, suite).catch((error) => ({
+        problems: [`Could not review ${path}: ${error.message}`],
+        complete: false,
+      }));
+      return [suite, report];
+    }),
+  );
+  return Object.fromEntries(reports);
+}
+
 export function registerAcceptanceTools(
   program,
   {
@@ -910,21 +924,14 @@ export function registerAcceptanceTools(
           throw new Error(`--${suite}-results requires takeover results as the positional file.`);
         files.push([suite, path]);
       }
-      const { reviewFabricResults } = await import('../scripts/live-acceptance/review-fabric.js');
-      const candidate = await readCandidate(options);
-      const review = (path, suite) =>
-        reviewFabricResults(path, candidate, suite).catch((error) => ({
-          problems: [`Could not review ${path}: ${error.message}`],
-          complete: false,
-        }));
+      const reports = await reviewFabricSuites(files, await readCandidate(options));
       if (files.length > 1) {
-        const reports = await Promise.all(files.map(async ([suite, path]) => [suite, await review(path, suite)]));
-        const complete = reports.every(([, report]) => report.complete);
-        print({ ...Object.fromEntries(reports), complete });
+        const complete = Object.values(reports).every((report) => report.complete);
+        print({ ...reports, complete });
         if (!complete) throw new Error('Packaged Fabric candidate pre-check did not pass.');
         return;
       }
-      const report = await review(file, options.suite);
+      const report = reports[options.suite];
       print(report);
       if (!report.complete) throw new Error(`Packaged Fabric ${options.suite} pre-check did not pass.`);
     });
@@ -940,6 +947,52 @@ export function registerAcceptanceTools(
       if (report.rejected.length) throw new Error(`${report.rejected.length} bot result file(s) rejected.`);
       if (report.offlineCoverage && !report.offlineCoverage.complete)
         throw new Error(`${report.offlineCoverage.incomplete.length} offline bot scenario(s) lack a passing result.`);
+    });
+  group
+    .command('review-candidate')
+    .description('Verify offline Bot and packaged Fabric prechecks against one release candidate ZIP.')
+    .option('--candidate-dir <path>', 'directory containing the candidate bundle (default: dist)')
+    .requiredOption('--bot-results <path>', 'full offline Bot results.json, with its server log')
+    .requiredOption('--fast-results <path>', 'packaged Fabric fast suite results')
+    .requiredOption('--takeover-results <path>', 'packaged Fabric takeover suite results')
+    .requiredOption('--recovery-results <path>', 'packaged Fabric recovery suite results')
+    .action(async (options) => {
+      const candidate = await readCandidate(options);
+      const { provenance, warnings } = candidate;
+      const problems = provenanceProblems({ provenance });
+      const identity = {
+        commit: provenance.build?.sourceCommit ?? null,
+        archiveSha256: provenance.archive?.sha256 ?? null,
+        problems,
+        warnings,
+      };
+      const note = 'Prechecks only. Record live release acceptance separately.';
+      if (problems.length) {
+        print({ candidate: identity, complete: false, note });
+        throw new Error('Candidate verification failed.');
+      }
+
+      const { reviewBotEvidence } = await import('../scripts/live-acceptance/review.js');
+      const files = [
+        ['fast', options.fastResults],
+        ['takeover', options.takeoverResults],
+        ['recovery', options.recoveryResults],
+      ];
+      const [botReport, fabric] = await Promise.all([
+        reviewBotEvidence([options.botResults], identity.commit, { requireOffline: true }),
+        reviewFabricSuites(files, candidate),
+      ]);
+      const { offlineCoverage, rejected, runs } = botReport;
+      const botProblems = runs.filter(({ error }) => error).map(({ file, error }) => ({ file, error }));
+      const bot = {
+        offlineCoverage,
+        rejected,
+        problems: botProblems,
+        complete: offlineCoverage.complete && !rejected.length && !botProblems.length,
+      };
+      const complete = bot.complete && Object.values(fabric).every((report) => report.complete);
+      print({ candidate: identity, bot, fabric, complete, note });
+      if (!complete) throw new Error('Release candidate prechecks did not pass.');
     });
   group
     .command('status')
