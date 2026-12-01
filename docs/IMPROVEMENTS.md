@@ -567,3 +567,15 @@ Each group adds 25 commands for planning a Minecraft settlement offline.
 | `note-score` | 25 | [Note-block scores](../packages/planners/docs/PLANNING-SCORE.md) |
 | `library-plan` | 25 | [Libraries](../packages/planners/docs/PLANNING-LIBRARY.md) |
 | `mural` | 25 | [Pixel murals](../packages/planners/docs/PLANNING-MURAL.md) |
+
+## Batch 17: 100 material recipe plans
+
+Each command budgets direct ingredients for a requested quantity of one output
+using a specific vanilla Java 1.21.1 recipe.
+
+| Commands | Group | Recipe inventory |
+| --- | --- | --- |
+| 1–25 | `dyeplan` | [Dyes](../packages/planners/docs/DYEPLAN.md) |
+| 26–50 | `stonecut` | [Stonecutting](../packages/planners/docs/STONECUT.md) |
+| 51–75 | `smeltplan` | [Furnace processing](../packages/planners/docs/SMELTPLAN.md) |
+| 76–100 | `redstoneplan` | [Redstone components](../packages/planners/docs/REDSTONEPLAN.md) |
