@@ -628,6 +628,10 @@ test('review-fabric verifies the downloaded candidate and reports coverage for b
   assert.equal(combined.complete, true);
   assert.deepEqual(combined.takeover.passed, takeoverIds);
   assert.deepEqual(combined.fast.passed, fastIds);
+  const reviewFast = () => run('review-fabric', fastFile, '--suite', 'fast', '--candidate-dir', candidateDir);
+  assert.deepEqual((await reviewFast()).passed, fastIds);
+  await assert.rejects(() => review('--suite', 'full'), /Suite must be takeover or fast/);
+  await assert.rejects(() => review('--suite', 'fast', '--fast-results', fastFile), /requires takeover results/);
   await assert.rejects(() => review('--fast-results', ''), /--fast-results requires a nonempty path/);
   await assert.rejects(() => review('--fast-results', join(root, 'missing.json')), /candidate pre-check did not pass/);
   assert.equal(output.printed.at(-1).takeover.complete, true);
@@ -651,6 +655,8 @@ test('review-fabric verifies the downloaded candidate and reports coverage for b
   await assert.rejects(reviewBoth, /candidate pre-check did not pass/);
   assert.deepEqual(output.printed.at(-1).fast.failed, [duplicateFast.id, skippedFast.id]);
   assert.deepEqual(output.printed.at(-1).fast.missing, [missingFast.id]);
+  await assert.rejects(reviewFast, /fast pre-check did not pass/);
+  assert.deepEqual(output.printed.at(-1).missing, [missingFast.id]);
 
   result.scenarios[0].checks = undefined;
   result.scenarios[1].checks = [{ name: 'packaged-smoke', pass: true }];

@@ -1,0 +1,20 @@
+name: Release candidate prechecks
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  bot:
+    uses: ./.github/workflows/bot-acceptance.yml
+    with:
+      suite: full
+  fabric:
+    needs: bot
+    if: ${{ !cancelled() }}
+    uses: ./.github/workflows/fabric-acceptance.yml
+    with:
+      suite: release-candidate
+      skip_candidate_upload: ${{ needs.bot.result != 'success' }}

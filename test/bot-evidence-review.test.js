@@ -4,6 +4,7 @@ import { createHash } from 'node:crypto';
 import { mkdir, rename, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { Command } from 'commander';
+import { parseOptions } from '../scripts/live-bot-acceptance.js';
 import { registerAcceptanceTools } from '../src/acceptance-tools.js';
 import { testDirectory } from './helpers.js';
 
@@ -46,7 +47,8 @@ async function review(t, runs) {
     directory,
     files,
     reports,
-    parse: () => program.parseAsync(['acceptance', 'review-bot', ...files, '--commit', commit], { from: 'user' }),
+    parse: (...options) =>
+      program.parseAsync(['acceptance', 'review-bot', ...files, '--commit', commit, ...options], { from: 'user' }),
   };
 }
 
@@ -71,6 +73,7 @@ test('review-bot groups coverage and prefers the latest attempt over older attem
   await parse();
   const [report] = reports;
   assert.deepEqual(report.rejected, []);
+  assert.equal(report.offlineCoverage, undefined);
   assert.match(report.runs[0].serverLog, /default-server\.out$/);
   assert.deepEqual(report.runs[0].sourceAtFinish, cleanSource);
   const gate = (id) => report.gates.find(({ gate }) => gate === id);
@@ -108,6 +111,43 @@ test('review-bot groups coverage and prefers the latest attempt over older attem
     ],
   );
   assert.ok(report.gates.every(({ offline }) => offline.every(({ id }) => !id.startsWith('eat-'))));
+});
+
+test('review-bot requires complete offline coverage and permits skipped real-model scenarios', async (t) => {
+  const { scenarios } = parseOptions(['--all'], {});
+  const records = scenarios.map(({ id, requiresModel }) => ({ id, status: requiresModel ? 'skipped' : 'pass' }));
+  const { reports, parse } = await review(t, [run(1, records.slice(0, 4)), run(2, records.slice(4))]);
+  await parse('--require-offline');
+  assert.deepEqual(reports[0].offlineCoverage, {
+    complete: true,
+    summary: { pass: records.filter(({ status }) => status === 'pass').length, fail: 0, skipped: 0, missing: 0 },
+    incomplete: [],
+  });
+});
+
+test('review-bot strict coverage reports failed, skipped, and missing offline scenarios', async (t) => {
+  const { scenarios } = parseOptions(['--all'], {});
+  const records = scenarios
+    .filter(({ requiresModel, id }) => !requiresModel && id !== 'criteria-waypoint')
+    .map(({ id }) => ({ id, status: id === 'collect-full-inventory' ? 'skipped' : 'pass' }));
+  const { files, reports, parse } = await review(t, [
+    run(1, records),
+    run(2, [{ id: 'withdraw', status: 'fail', reason: 'No transfer' }]),
+  ]);
+  await assert.rejects(() => parse('--require-offline'), /3 offline bot scenario\(s\) lack a passing result/);
+  const { complete, summary, incomplete } = reports[0].offlineCoverage;
+  assert.equal(complete, false);
+  assert.deepEqual(summary, { pass: records.length - 2, fail: 1, skipped: 1, missing: 1 });
+  assert.deepEqual(
+    incomplete.map(({ id, status }) => ({ id, status })),
+    [
+      { id: 'withdraw', status: 'fail' },
+      { id: 'collect-full-inventory', status: 'skipped' },
+      { id: 'criteria-waypoint', status: 'missing' },
+    ],
+  );
+  assert.equal(incomplete[0].file, files[1]);
+  assert.equal(incomplete[0].reason, 'No transfer');
 });
 
 test('review-bot rejects passes without supported server provenance and runs with changed or unverified source', async (t) => {

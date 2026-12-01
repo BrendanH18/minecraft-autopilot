@@ -6,6 +6,14 @@ name: Fabric acceptance
 on:
   schedule:
     - cron: '13 7 * * 1'
+  workflow_call:
+    inputs:
+      suite:
+        type: string
+        required: true
+      skip_candidate_upload:
+        type: boolean
+        default: false
   workflow_dispatch:
     inputs:
       suite:
@@ -51,8 +59,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # Pull requests run fast; a manual run runs the chosen set; the weekly run runs all three.
-        suite: ${{ fromJSON(github.event_name == 'pull_request' && '["fast"]' || github.event_name == 'workflow_dispatch' && format('["{0}"]', inputs.suite) || '["fast","takeover","packaged"]') }}
+        # Pull requests run fast, explicit suites run alone, and the weekly run runs all three.
+        suite: ${{ fromJSON(github.event_name == 'pull_request' && '["fast"]' || inputs.suite && format('[{0}]', toJSON(inputs.suite)) || '["fast","takeover","packaged"]') }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -102,54 +110,62 @@ jobs:
             xvfb-run -a -s "-screen 0 854x480x24 -nolisten tcp" \
               npm run acceptance:fabric -- --accept-eula "$@"
           }
+          run_packaged_suite() {
+            run_suite --packaged "--$1" --out ".runtime/live-acceptance/$1-results.json"
+          }
           case "$SUITE" in
             fast) run_suite --fast ;;
             takeover) run_suite --takeover ;;
-            packaged) run_suite --packaged --fast ;;
-            packaged-takeover) run_suite --packaged --takeover ;;
+            packaged) run_packaged_suite fast ;;
+            packaged-takeover) run_packaged_suite takeover ;;
             release-candidate)
               status=0
-              run_suite --packaged --fast || status=1
-              run_suite --packaged --takeover || status=1
+              run_packaged_suite fast || status=1
+              run_packaged_suite takeover || status=1
               exit "$status"
               ;;
             *) echo "unknown suite: $SUITE" >&2; exit 2 ;;
           esac
+      - name: Verify the tested release candidate
+        id: candidate
+        if: ${{ !cancelled() && inputs.suite && (startsWith(matrix.suite, 'packaged') || matrix.suite == 'release-candidate') && steps.acceptance.outcome != 'skipped' }}
+        env:
+          SUITE: ${{ matrix.suite }}
+        run: |
+          reports=.runtime/live-acceptance
+          mkdir -p "$reports"
+          case "$SUITE" in
+            packaged) set -- "$reports/fast-results.json" --suite fast ;;
+            packaged-takeover) set -- "$reports/takeover-results.json" ;;
+            release-candidate) set -- "$reports/takeover-results.json" --fast-results "$reports/fast-results.json" ;;
+            *) echo "unknown packaged suite: $SUITE" >&2; exit 2 ;;
+          esac
+          review_status=0
+          node src/cli.js acceptance review-fabric "$@" > "$reports/review.json" || review_status=$?
+          cat "$reports/review.json"
+          if [[ "$review_status" != 0 ]]; then exit "$review_status"; fi
+          if ! provenance=$(node src/cli.js acceptance preflight --backend fabric --mods-dir dist/mods); then
+            printf '%s\n' "$provenance"
+            exit 1
+          fi
+          archive=$(jq -er '.provenance.archive.name' <<< "$provenance")
+          echo "archive=dist/$archive" >> "$GITHUB_OUTPUT"
       - name: Upload acceptance evidence
         if: ${{ !cancelled() && steps.acceptance.outcome != 'skipped' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: fabric-acceptance-${{ matrix.suite }}${{ env.ARTIFACT_SUFFIX }}
           path: |
+            .runtime/live-acceptance/*-results.json
+            .runtime/live-acceptance/review.json
             .runtime/live-acceptance/run-*/results.json
             .runtime/live-acceptance/run-*/server/server.out
             .runtime/live-acceptance/run-*/client/client.out
           include-hidden-files: true
           if-no-files-found: error
           retention-days: 7
-      - name: Verify the tested release candidate
-        id: candidate
-        if: github.event_name == 'workflow_dispatch' && (startsWith(matrix.suite, 'packaged') || matrix.suite == 'release-candidate') && steps.acceptance.outcome == 'success'
-        env:
-          SUITE: ${{ matrix.suite }}
-        run: |
-          if ! provenance=$(node src/cli.js acceptance preflight --backend fabric --mods-dir dist/mods); then
-            printf '%s\n' "$provenance"
-            exit 1
-          fi
-          archive=$(jq -er '.provenance.archive.name' <<< "$provenance")
-          sha256=$(jq -er '.provenance.archive.sha256' <<< "$provenance")
-          expected_runs=1
-          if [[ "$SUITE" == release-candidate ]]; then expected_runs=2; fi
-          if ! jq -es --arg sha256 "$sha256" --argjson expected "$expected_runs" \
-            'length == $expected and all(.[]; .packaged.archiveSha256 == $sha256)' \
-            .runtime/live-acceptance/run-*/results.json > /dev/null; then
-            echo 'Expected one result per suite, each matching the release candidate archive.' >&2
-            exit 1
-          fi
-          echo "archive=dist/$archive" >> "$GITHUB_OUTPUT"
       - name: Upload the tested release candidate
-        if: steps.candidate.outcome == 'success'
+        if: steps.acceptance.outcome == 'success' && steps.candidate.outcome == 'success' && !inputs.skip_candidate_upload
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: fabric-candidate-${{ matrix.suite }}${{ env.ARTIFACT_SUFFIX }}
