@@ -8,6 +8,9 @@ on:
       suite:
         type: string
         required: true
+    outputs:
+      evidence-artifact-id:
+        value: ${{ jobs.bot-acceptance.outputs.evidence-artifact-id }}
   workflow_dispatch:
     inputs:
       suite:
@@ -40,6 +43,8 @@ permissions:
 jobs:
   bot-acceptance:
     runs-on: ubuntu-24.04
+    outputs:
+      evidence-artifact-id: ${{ steps.evidence.outputs.artifact-id }}
     # Full runs budget 15 minutes for Loom, 40 for gameplay, and 3 for shutdown, plus setup and upload.
     timeout-minutes: ${{ inputs.suite == 'full' && 70 || 35 }}
     steps:
@@ -86,6 +91,7 @@ jobs:
           done
           exit "$status"
       - name: Upload acceptance evidence
+        id: evidence
         if: ${{ !cancelled() && steps.acceptance.outcome != 'skipped' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:

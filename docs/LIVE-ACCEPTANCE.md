@@ -74,10 +74,17 @@ The workflow runs the full offline Bot suite, followed by the packaged Fabric
 fast, takeover, and recovery suites at that commit. Recovery covers a mining
 timeout, cancellation, and emergency stop in a pit, plus the eating and
 retreat timeouts. Fabric still collects diagnostics if Bot fails. The
-workflow uploads the candidate ZIP only when both prechecks pass. Download `bot-acceptance`,
+workflow uploads the candidate ZIP only when both prechecks pass. The final
+**Review release candidate** job verifies the ZIP and all four reports together.
+Download `release-candidate-review` for `review.json`, which records the commit,
+archive SHA-256, and coverage. A rerun may reuse artifacts from successful jobs
+in an earlier attempt. Use the review report from the successful review job and
+the candidate ZIP with the SHA-256 it records.
+
+To repeat the review locally, download `bot-acceptance`,
 `fabric-acceptance-release-candidate`, and `fabric-candidate-release-candidate`
-from that run. If you rerun failed jobs, pair each Fabric results artifact with
-the candidate artifact from the same attempt. Extract the downloads under
+from that run. Pair the Fabric evidence and candidate bundle from the same
+attempt. Extract the downloads under
 `.runtime/release-candidate/` to keep the candidate checkout clean. Keep the
 Bot run's `results.json` and `server/server.out` together. Set the suffixes below
 to match the downloaded artifacts (for example, `-attempt-2`). A rerun of only
