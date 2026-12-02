@@ -168,6 +168,8 @@ Run `npm start -- doctor` to check prerequisites without connecting to Minecraft
 
 The CLI also ships offline calculators for routes, resource and storage budgets, routine checks, build and farm estimates, and planning studies. They live in the [`@minecraft-autopilot/planners`](packages/planners/README.md) workspace package, which `npm install` sets up with the rest; the core commands work without it. Browse them with `mc-agent study catalog`, or try one of the 1,000 runnable comparisons listed by `mc-agent study recipes`. [Planning tools index](docs/IMPROVEMENTS.md) · [Recipe usage](packages/planners/docs/PLANNING-STUDIES.md#runnable-comparison-recipes)
 
+Use `mc-agent material-plan list` to find 1,000 vanilla Java 1.21.1 recipe plans. Each plan takes a target quantity and returns whole batches, direct ingredients, and surplus. [Material recipe reference](packages/planners/docs/MATERIAL-PLAN.md)
+
 ## Contributing and license
 
 Issues and pull requests are welcome; start with [CONTRIBUTING.md](CONTRIBUTING.md). The CLI is installed from source and is not on npm.

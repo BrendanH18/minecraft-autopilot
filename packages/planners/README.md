@@ -20,7 +20,8 @@ prints the same note after Commander's error.
 - `src/tool-groups.js` and the modules it lists: 52 command groups of 25
   commands each, such as `supplies`, `survey`, `nav`, `routine`, `bearing` and
   `snapshot-query`. Some read one bridge observation through the `view`
-  callback the core passes in; none takes control.
+  callback the core passes in. The same registry also exposes the
+  [1,000 material recipe plans](docs/MATERIAL-PLAN.md).
 - `src/planning-*.js`: the offline planners, worked examples, recipes and
   study workflows (`mc-agent study`). The CLI loads them only when a command
   is still unknown after the tool groups, so root help and unknown-command

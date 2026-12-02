@@ -18,6 +18,8 @@ Changes being prepared for the initial experimental release. Acceptance is track
 
 ### Added
 
+- `mc-agent material-plan` lists and runs 1,000 offline material plans for vanilla Java 1.21.1. Each plan budgets whole batches, direct ingredients, and surplus. [Material recipe reference](packages/planners/docs/MATERIAL-PLAN.md)
+
 - `mc-agent craft ITEM COUNT --dry-run` previews whole batches, output, ingredient shortages, and the crafting-table requirement from the player's inventory while they keep control.
 
 - Three more `mc-agent agent` criteria, brought forward from the roadmap's month 4: `--verify-total item:count` (held plus stored, with storage counted only after every opened container is reopened), `--verify-waypoint name[,radius]` (the final position near a saved waypoint) and `--verify-within seconds` (a time budget; once it is spent the task stops between actions with status `time_budget` and exit code 2). Four new runner scenarios check them against independent server reads on both backends.
