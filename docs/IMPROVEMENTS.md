@@ -591,3 +591,12 @@ for a requested output quantity in vanilla Java 1.21.1.
 | 26–50 | `provisionsplan` | [Food and farming](../packages/planners/docs/PROVISIONSPLAN.md) |
 | 51–75 | `ornamentplan` | [Decorative blocks](../packages/planners/docs/ORNAMENTPLAN.md) |
 | 76–100 | `utilityplan` | [Equipment and workstations](../packages/planners/docs/UTILITYPLAN.md) |
+
+## Batch 19: 1,000 vanilla material recipe plans
+
+`material-plan list` lists 1,000 new recipe IDs with their processing methods
+and outputs. Each ID can be run with `material-plan plan` to calculate the
+whole batches, direct materials, and surplus for a given quantity. The count
+is one per distinct processing method, output, yield, and ingredient
+combination, excluding the material recipes from batches 17 and 18.
+[Material recipe reference](../packages/planners/docs/MATERIAL-PLAN.md)
