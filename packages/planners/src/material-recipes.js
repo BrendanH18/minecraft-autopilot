@@ -7,6 +7,23 @@ export function planMaterialRecipe(requested, output, yieldPerBatch, inputs) {
   return { requested, batches, output, produced, surplus: produced - requested, ingredients };
 }
 
+export function planMaterialStock({ batches, ingredients }, yieldPerBatch, inventory) {
+  let stockedBatches = batches;
+  const shortages = [];
+  for (const [id, required] of Object.entries(ingredients)) {
+    const onHand = Object.hasOwn(inventory, id) ? inventory[id] : 0;
+    if (onHand >= required) continue;
+    shortages.push([id, required - onHand]);
+    const perBatch = required / batches;
+    stockedBatches = Math.min(stockedBatches, Math.floor(onHand / perBatch));
+  }
+  return {
+    stockedBatches,
+    stockedOutput: stockedBatches * yieldPerBatch,
+    missingIngredients: Object.fromEntries(shortages),
+  };
+}
+
 export function registerMaterialRecipes(program, context, { name, note, recipes }) {
   const commands = recipes.map(([command, output, yieldPerBatch, inputs]) => ({
     signature: `${command} <quantity>`,

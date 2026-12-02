@@ -600,3 +600,12 @@ whole batches, direct materials, and surplus for a given quantity. The count
 is one per distinct processing method, output, yield, and ingredient
 combination, excluding the material recipes from batches 17 and 18.
 [Material recipe reference](../packages/planners/docs/MATERIAL-PLAN.md)
+
+## Batch 20 — 1,000 recipe inventory checks
+
+Each distinct recipe ID from batch 19 now accepts an inventory file and
+reports how many of its requested batches the stock covers, the resulting
+output, and the ingredient quantities still needed to meet the target.
+The count is one inventory check per recipe ID, for a total of **1,000**.
+The catalog test runs all 1,000 checks through the CLI command.
+[Inventory file and example](../packages/planners/docs/MATERIAL-PLAN.md#check-your-inventory)

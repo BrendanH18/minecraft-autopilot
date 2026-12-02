@@ -1,8 +1,11 @@
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
+import { writeFile } from 'node:fs/promises';
+import { join } from 'node:path';
 import test from 'node:test';
 import { Command } from 'commander';
+import { testDirectory } from '../../../test/helpers.js';
 import { registerMaterialPlanTools } from '../src/material-plan-tools.js';
 import { registerToolGroups } from '../src/tool-groups.js';
 import { CLI_PATH } from './cli-path.js';
@@ -86,6 +89,45 @@ test('all 1,000 catalog entries are distinct, discoverable and runnable', async 
   }
 });
 
+test('inventory planning covers exactly 1,000 recipes with a shared stock file', async (t) => {
+  const directory = await testDirectory(t, 'material-plan-');
+  const file = join(directory, 'inventory.json');
+  const stockPerItem = 20;
+  const items = new Set(catalog.flatMap(([, , , , ingredients]) => Object.keys(ingredients)));
+  const inventory = Object.fromEntries([...items].map((item) => [item, stockPerItem]));
+  await writeFile(file, JSON.stringify(inventory));
+
+  const { program, context, run } = createRunner();
+  registerMaterialPlanTools(program, context);
+  for (const [id, method, output, yieldCount, ingredients] of catalog) {
+    // With uniform stock, the ingredient with the largest requirement runs out first.
+    const stockedBatches = Math.floor(stockPerItem / Math.max(...Object.values(ingredients)));
+    const requested = stockedBatches * yieldCount + 1;
+    const batches = stockedBatches + 1;
+    const directInputs = Object.entries(ingredients).map(([item, perBatch]) => [item, perBatch * batches]);
+    const missingIngredients = Object.fromEntries(
+      directInputs.filter(([, needed]) => needed > stockPerItem).map(([item, needed]) => [item, needed - stockPerItem]),
+    );
+    assert.deepEqual(
+      await run('material-plan', 'plan', id, String(requested), '--inventory', file),
+      {
+        id,
+        method,
+        requested,
+        batches,
+        output,
+        produced: batches * yieldCount,
+        surplus: yieldCount - 1,
+        ingredients: Object.fromEntries(directInputs),
+        stockedBatches,
+        stockedOutput: stockedBatches * yieldCount,
+        missingIngredients,
+      },
+      id,
+    );
+  }
+});
+
 test('catalog does not duplicate the 200 existing material plans', async () => {
   const { program, context, run } = createRunner();
   await registerToolGroups(program, context);
@@ -139,4 +181,81 @@ test('core CLI budgets two batches for nine cyan stained glass blocks', () => {
     surplus: 7,
     ingredients: { glass: 16, cyan_dye: 2 },
   });
+});
+
+test('inventory planning caps stocked batches and reports absent ingredients', async (t) => {
+  const directory = await testDirectory(t, 'material-plan-');
+  const file = join(directory, 'inventory.json');
+  const { program, context, run } = createRunner();
+  registerMaterialPlanTools(program, context);
+  const plan = (quantity) => run('material-plan', 'plan', 'cyan-stained-glass', quantity, '--inventory', file);
+
+  await writeFile(file, JSON.stringify({ glass: 128, cyan_dye: 30, dirt: 10 }));
+  const covered = await plan('9');
+  assert.equal(covered.stockedBatches, 2);
+  assert.equal(covered.stockedOutput, 16);
+  assert.deepEqual(covered.missingIngredients, {});
+
+  const zero = await plan('0');
+  assert.equal(zero.stockedBatches, 0);
+  assert.equal(zero.stockedOutput, 0);
+  assert.deepEqual(zero.missingIngredients, {});
+
+  await writeFile(file, '{}');
+  const empty = await plan('9');
+  assert.equal(empty.stockedBatches, 0);
+  assert.equal(empty.stockedOutput, 0);
+  assert.deepEqual(empty.missingIngredients, { cyan_dye: 2, glass: 16 });
+});
+
+test('inventory planning rejects a missing file and invalid inventory values', async (t) => {
+  const directory = await testDirectory(t, 'material-plan-');
+  const file = join(directory, 'inventory.json');
+  const { program, context, run } = createRunner();
+  registerMaterialPlanTools(program, context);
+  const plan = () => run('material-plan', 'plan', 'cyan-stained-glass', '9', '--inventory', file);
+
+  await assert.rejects(plan(), { code: 'ENOENT' });
+  for (const [invalid, diagnostic] of [
+    [null, /JSON object/i],
+    [[], /JSON object/i],
+    [{ 'minecraft:glass': 2 }, /item ID/i],
+    [{ Glass: 2 }, /item ID/i],
+    [{ glass: -1 }, /nonnegative/i],
+    [{ glass: 1.5 }, /integer/i],
+    [{ glass: '2' }, /integer/i],
+    [{ glass: Number.MAX_SAFE_INTEGER + 1 }, /safe integer/i],
+  ]) {
+    await writeFile(file, JSON.stringify(invalid));
+    await assert.rejects(plan(), diagnostic);
+  }
+});
+
+test('core CLI checks upfront stock for a recipe that consumes its own output', async (t) => {
+  const directory = await testDirectory(t, 'material-plan-');
+  const file = join(directory, 'inventory with spaces.json');
+  const recipe = 'netherite-upgrade-smithing-template';
+  await writeFile(file, JSON.stringify({ diamond: 14, netherite_upgrade_smithing_template: 1, netherrack: 2 }));
+
+  const args = [CLI_PATH, 'material-plan', 'plan', recipe, '3', '--inventory', file];
+  const { result } = JSON.parse(execFileSync(process.execPath, args, { encoding: 'utf8' }));
+  assert.deepEqual(result, {
+    id: recipe,
+    method: 'crafting',
+    requested: 3,
+    batches: 2,
+    output: 'netherite_upgrade_smithing_template',
+    produced: 4,
+    surplus: 1,
+    ingredients: { diamond: 14, netherite_upgrade_smithing_template: 2, netherrack: 2 },
+    stockedBatches: 1,
+    stockedOutput: 2,
+    missingIngredients: { netherite_upgrade_smithing_template: 1 },
+  });
+
+  await writeFile(file, '{');
+  const invalid = spawnSync(process.execPath, args, { encoding: 'utf8' });
+  assert.equal(invalid.status, 1);
+  assert.equal(invalid.stdout, '');
+  assert.match(invalid.stderr, /valid JSON/i);
 });
