@@ -18,6 +18,8 @@ Changes being prepared for the initial experimental release. Acceptance is track
 
 ### Added
 
+- `mc-agent material-plan capacity RECIPE --inventory <file>` shows the maximum production from starting stock for all 1,000 catalog recipe IDs, including leftover inputs and which ingredients limit further production. [Capacity command](packages/planners/docs/MATERIAL-PLAN.md#find-your-production-capacity)
+
 - All 1,000 `mc-agent material-plan plan` recipes accept `--inventory <file>` to report the whole batches your stock covers, their output, and the remaining ingredient shortages. [Material recipe reference](packages/planners/docs/MATERIAL-PLAN.md#check-your-inventory)
 
 - `mc-agent material-plan` lists and runs 1,000 offline material plans for vanilla Java 1.21.1. Each plan budgets whole batches, direct ingredients, and surplus. [Material recipe reference](packages/planners/docs/MATERIAL-PLAN.md)

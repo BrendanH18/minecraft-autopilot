@@ -1,4 +1,8 @@
-import { registerOfflineGroups } from './offline-kit.js';
+import { demand, registerOfflineGroups } from './offline-kit.js';
+
+function inventoryCount(inventory, id) {
+  return Object.hasOwn(inventory, id) ? inventory[id] : 0;
+}
 
 export function planMaterialRecipe(requested, output, yieldPerBatch, inputs) {
   const batches = Math.ceil(requested / yieldPerBatch);
@@ -11,7 +15,7 @@ export function planMaterialStock({ batches, ingredients }, yieldPerBatch, inven
   let stockedBatches = batches;
   const shortages = [];
   for (const [id, required] of Object.entries(ingredients)) {
-    const onHand = Object.hasOwn(inventory, id) ? inventory[id] : 0;
+    const onHand = inventoryCount(inventory, id);
     if (onHand >= required) continue;
     shortages.push([id, required - onHand]);
     const perBatch = required / batches;
@@ -21,6 +25,32 @@ export function planMaterialStock({ batches, ingredients }, yieldPerBatch, inven
     stockedBatches,
     stockedOutput: stockedBatches * yieldPerBatch,
     missingIngredients: Object.fromEntries(shortages),
+  };
+}
+
+export function planMaterialCapacity(output, yieldPerBatch, inputs, inventory) {
+  const stock = Object.entries(inputs).map(([id, perBatch]) => [id, perBatch, inventoryCount(inventory, id)]);
+  const batches = Math.min(...stock.map(([, perBatch, onHand]) => Math.floor(onHand / perBatch)));
+  const produced = batches * yieldPerBatch;
+  demand(Number.isSafeInteger(produced), 'Recipe capacity output exceeds the safe integer limit.');
+
+  const consumed = [];
+  const remaining = [];
+  const limitingIngredients = [];
+  for (const [id, perBatch, onHand] of stock) {
+    const used = perBatch * batches;
+    const left = onHand - used;
+    consumed.push([id, used]);
+    remaining.push([id, left]);
+    if (left < perBatch) limitingIngredients.push(id);
+  }
+  return {
+    output,
+    batches,
+    produced,
+    ingredients: Object.fromEntries(consumed),
+    remainingIngredients: Object.fromEntries(remaining),
+    limitingIngredients,
   };
 }
 

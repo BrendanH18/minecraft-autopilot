@@ -609,3 +609,12 @@ output, and the ingredient quantities still needed to meet the target.
 The count is one inventory check per recipe ID, for a total of **1,000**.
 The catalog test runs all 1,000 checks through the CLI command.
 [Inventory file and example](../packages/planners/docs/MATERIAL-PLAN.md#check-your-inventory)
+
+## Batch 21 — 1,000 recipe capacity plans
+
+`material-plan capacity` calculates the maximum number of whole batches the
+starting inventory supports for one recipe. It reports gross output, consumed
+and remaining inputs, and which ingredients prevent one more batch. The count
+is one new capacity plan per distinct catalog recipe ID, for a total of
+**1,000**. The catalog test exercises every capacity plan through Commander.
+[Capacity command and example](../packages/planners/docs/MATERIAL-PLAN.md#find-your-production-capacity)

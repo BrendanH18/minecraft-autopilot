@@ -89,7 +89,7 @@ test('all 1,000 catalog entries are distinct, discoverable and runnable', async 
   }
 });
 
-test('inventory planning covers exactly 1,000 recipes with a shared stock file', async (t) => {
+test('requested inventory plans and capacity checks cover all 1,000 distinct recipes', async (t) => {
   const directory = await testDirectory(t, 'material-plan-');
   const file = join(directory, 'inventory.json');
   const stockPerItem = 20;
@@ -99,6 +99,7 @@ test('inventory planning covers exactly 1,000 recipes with a shared stock file',
 
   const { program, context, run } = createRunner();
   registerMaterialPlanTools(program, context);
+  assert.equal(new Set(catalog.map(([id]) => id)).size, 1000);
   for (const [id, method, output, yieldCount, ingredients] of catalog) {
     // With uniform stock, the ingredient with the largest requirement runs out first.
     const stockedBatches = Math.floor(stockPerItem / Math.max(...Object.values(ingredients)));
@@ -122,6 +123,22 @@ test('inventory planning covers exactly 1,000 recipes with a shared stock file',
         stockedBatches,
         stockedOutput: stockedBatches * yieldCount,
         missingIngredients,
+      },
+      id,
+    );
+
+    const consumed = Object.entries(ingredients).map(([item, count]) => [item, count * stockedBatches]);
+    assert.deepEqual(
+      await run('material-plan', 'capacity', id, '--inventory', file),
+      {
+        id,
+        method,
+        output,
+        batches: stockedBatches,
+        produced: stockedBatches * yieldCount,
+        ingredients: Object.fromEntries(consumed),
+        remainingIngredients: Object.fromEntries(consumed.map(([item, count]) => [item, stockPerItem - count])),
+        limitingIngredients: Object.keys(missingIngredients),
       },
       id,
     );
@@ -160,6 +177,7 @@ test('method filters reject unknown methods and recipe lookup rejects invalid in
   );
   await assert.rejects(run('material-plan', 'list', 'constructor'), /method/i);
   await assert.rejects(run('material-plan', 'plan', 'constructor', '1'), /recipe/i);
+  await assert.rejects(run('material-plan', 'capacity', 'constructor', '--inventory', 'inventory.json'), /recipe/i);
   const [id] = catalog[0];
   await assert.rejects(run('material-plan', 'plan', id, '1.5'), /whole|integer/i);
   await assert.rejects(run('material-plan', 'plan', id, '1000001'), /1[,.]?000[,.]?000|range/i);
@@ -214,8 +232,12 @@ test('inventory planning rejects a missing file and invalid inventory values', a
   const { program, context, run } = createRunner();
   registerMaterialPlanTools(program, context);
   const plan = () => run('material-plan', 'plan', 'cyan-stained-glass', '9', '--inventory', file);
+  const capacity = () => run('material-plan', 'capacity', 'cyan-stained-glass', '--inventory', file);
 
   await assert.rejects(plan(), { code: 'ENOENT' });
+  await assert.rejects(capacity(), { code: 'ENOENT' });
+  await writeFile(file, '{');
+  await assert.rejects(capacity(), /valid JSON/i);
   for (const [invalid, diagnostic] of [
     [null, /JSON object/i],
     [[], /JSON object/i],
@@ -228,7 +250,46 @@ test('inventory planning rejects a missing file and invalid inventory values', a
   ]) {
     await writeFile(file, JSON.stringify(invalid));
     await assert.rejects(plan(), diagnostic);
+    await assert.rejects(capacity(), diagnostic);
   }
+});
+
+test('capacity reports every limiting ingredient, including missing stock', async (t) => {
+  const directory = await testDirectory(t, 'material-capacity-');
+  const file = join(directory, 'inventory.json');
+  const { program, context, run } = createRunner();
+  registerMaterialPlanTools(program, context);
+  const capacity = () => run('material-plan', 'capacity', 'cyan-stained-glass', '--inventory', file);
+
+  await writeFile(file, JSON.stringify({ glass: 22, cyan_dye: 2, dirt: 10 }));
+  const tied = await capacity();
+  assert.equal(tied.batches, 2);
+  assert.equal(tied.produced, 16);
+  assert.deepEqual(tied.ingredients, { cyan_dye: 2, glass: 16 });
+  assert.deepEqual(tied.remainingIngredients, { cyan_dye: 0, glass: 6 });
+  assert.deepEqual(tied.limitingIngredients, ['cyan_dye', 'glass']);
+
+  await writeFile(file, JSON.stringify({ glass: 8, dirt: 10 }));
+  const insufficient = await capacity();
+  assert.equal(insufficient.batches, 0);
+  assert.equal(insufficient.produced, 0);
+  assert.deepEqual(insufficient.ingredients, { cyan_dye: 0, glass: 0 });
+  assert.deepEqual(insufficient.remainingIngredients, { cyan_dye: 0, glass: 8 });
+  assert.deepEqual(insufficient.limitingIngredients, ['cyan_dye']);
+});
+
+test('capacity accepts a safe integer output and rejects overflow from valid stock', async (t) => {
+  const directory = await testDirectory(t, 'material-capacity-');
+  const file = join(directory, 'inventory.json');
+  const { program, context, run } = createRunner();
+  registerMaterialPlanTools(program, context);
+  const largestCount = Number.MAX_SAFE_INTEGER;
+  await writeFile(file, JSON.stringify({ orange_tulip: largestCount, oak_log: largestCount }));
+
+  const safe = await run('material-plan', 'capacity', 'orange-dye-from-orange-tulip', '--inventory', file);
+  assert.equal(safe.batches, largestCount);
+  assert.equal(safe.produced, largestCount);
+  await assert.rejects(run('material-plan', 'capacity', 'oak-planks', '--inventory', file), /safe integer/i);
 });
 
 test('core CLI checks upfront stock for a recipe that consumes its own output', async (t) => {
@@ -258,4 +319,29 @@ test('core CLI checks upfront stock for a recipe that consumes its own output', 
   assert.equal(invalid.status, 1);
   assert.equal(invalid.stdout, '');
   assert.match(invalid.stderr, /valid JSON/i);
+});
+
+test('core CLI capacity requires stock and budgets templates from starting inventory', async (t) => {
+  const directory = await testDirectory(t, 'material-capacity-');
+  const file = join(directory, 'inventory with spaces.json');
+  const recipe = 'netherite-upgrade-smithing-template';
+  await writeFile(file, JSON.stringify({ diamond: 14, netherite_upgrade_smithing_template: 1, netherrack: 2 }));
+
+  const args = [CLI_PATH, 'material-plan', 'capacity', recipe];
+  const { result } = JSON.parse(execFileSync(process.execPath, [...args, '--inventory', file], { encoding: 'utf8' }));
+  assert.deepEqual(result, {
+    id: recipe,
+    method: 'crafting',
+    output: 'netherite_upgrade_smithing_template',
+    batches: 1,
+    produced: 2,
+    ingredients: { diamond: 7, netherite_upgrade_smithing_template: 1, netherrack: 1 },
+    remainingIngredients: { diamond: 7, netherite_upgrade_smithing_template: 0, netherrack: 1 },
+    limitingIngredients: ['netherite_upgrade_smithing_template'],
+  });
+
+  const missing = spawnSync(process.execPath, args, { encoding: 'utf8' });
+  assert.equal(missing.status, 1);
+  assert.equal(missing.stdout, '');
+  assert.match(missing.stderr, /--inventory/i);
 });
