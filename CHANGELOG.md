@@ -6,6 +6,8 @@ Changes being prepared for the initial experimental release. Acceptance is track
 
 ### Changed
 
+- The release-candidate workflow now verifies the full offline Bot run and three packaged Fabric suites against one ZIP and uploads a combined review report with the commit and archive SHA-256.
+
 - Fabric takeover checks share the development client's display in CI and stop with a setup error if the runner cannot focus the window or the client stays paused. Release-candidate prechecks now verify five pit and eating recovery scenarios against the packaged ZIP alongside the fast and takeover suites.
 
 - The offline planners, planning studies and the 44 report and tool groups moved into the `@minecraft-autopilot/planners` npm workspace package in `packages/planners/`, with their tests and reference docs. `npm install` in the repository root still installs them, and the commands are unchanged. The core CLI runs without the package: core commands never load it, and other commands then report that the package isn't installed.
