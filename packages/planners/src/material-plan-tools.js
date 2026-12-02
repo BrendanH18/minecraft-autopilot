@@ -1,5 +1,5 @@
 import { readFile } from 'node:fs/promises';
-import { planMaterialRecipe, planMaterialStock } from './material-recipes.js';
+import { planMaterialCapacity, planMaterialRecipe, planMaterialStock } from './material-recipes.js';
 import { demand, readInput } from './offline-kit.js';
 
 const NOTE = 'Vanilla Java 1.21.1 direct ingredients. Fuel and workstations are separate.';
@@ -7,6 +7,13 @@ const NOTE = 'Vanilla Java 1.21.1 direct ingredients. Fuel and workstations are 
 async function loadCatalog() {
   const { default: recipes } = await import('./material-catalog.json', { with: { type: 'json' } });
   return recipes;
+}
+
+async function findRecipe(recipe) {
+  const recipes = await loadCatalog();
+  const entry = recipes.find(([id]) => id === recipe);
+  demand(entry, `Unknown recipe: ${recipe}. Run material-plan list to find recipe IDs.`);
+  return entry;
 }
 
 async function readInventory(file) {
@@ -52,15 +59,21 @@ export function registerMaterialPlanTools(program, { print }) {
     .option('--inventory <file>', 'Report batches covered and shortages using item counts from a JSON file.')
     .action(async (recipe, quantity, { inventory }) => {
       const requested = readInput(quantity, 'c');
-      const recipes = await loadCatalog();
-      const entry = recipes.find(([id]) => id === recipe);
-      demand(entry, `Unknown recipe: ${recipe}. Run material-plan list to find recipe IDs.`);
-      const [id, method, output, yieldPerBatch, ingredients] = entry;
+      const [id, method, output, yieldPerBatch, ingredients] = await findRecipe(recipe);
       const plan = planMaterialRecipe(requested, output, yieldPerBatch, ingredients);
       const result = { id, method, ...plan };
       if (inventory !== undefined) {
         Object.assign(result, planMaterialStock(plan, yieldPerBatch, await readInventory(inventory)));
       }
       print({ result, note: NOTE });
+    });
+  group
+    .command('capacity <recipe>')
+    .description('Calculate the maximum whole batches the starting inventory supports for one recipe ID.')
+    .requiredOption('--inventory <file>', 'Read item counts from a JSON file.')
+    .action(async (recipe, { inventory }) => {
+      const [id, method, output, yieldPerBatch, ingredients] = await findRecipe(recipe);
+      const capacity = planMaterialCapacity(output, yieldPerBatch, ingredients, await readInventory(inventory));
+      print({ result: { id, method, ...capacity }, note: NOTE });
     });
 }

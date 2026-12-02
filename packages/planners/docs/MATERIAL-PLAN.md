@@ -52,6 +52,29 @@ for the requested batches are budgeted up front, including the existing
 template required for smithing template duplication. The calculation runs
 offline using the counts in the file.
 
+## Find your production capacity
+
+Use `capacity` when you have an inventory and want to find how much one recipe
+can produce. It accepts the same inventory file for every one of the 1,000
+recipe IDs from `list`. This command uses the example inventory above.
+
+```sh
+mc-agent material-plan capacity cyan-stained-glass --inventory inventory.json
+```
+
+The result shows one whole batch (`batches`) and eight blocks of
+`cyan_stained_glass` (`produced`). It uses eight glass and one cyan dye
+(`ingredients`), leaving two glass and zero dye (`remainingIngredients`).
+`limitingIngredients` includes both glass and cyan dye because each falls
+short of another batch. The ingredient maps cover the recipe's inputs and
+include zero counts.
+
+Capacity is based on starting ingredients. If an ingredient is missing, the
+report shows zero batches and identifies every ingredient that prevents the
+first batch. For recipes that also use their output as an ingredient, each
+batch needs its seed from starting stock. `produced` is gross output. A result
+that would exceed the safe integer range fails with an error.
+
 ## Catalog maintenance
 
 The catalog is derived from the vanilla recipe and item tag data in Mojang's
