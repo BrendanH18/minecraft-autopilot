@@ -112,7 +112,7 @@ jobs:
         shell: bash
         run: |
           if [[ ! -f scripts/release-candidate-summary.js ]]; then
-            printf '## Release candidate prechecks\n\n**Candidate ZIP unverified.** Checkout unavailable for `%s`. Bot job: %s. Fabric job: %s.\n' \
+            printf '## Release candidate prechecks\n\n**Candidate ZIP unverified.** Checkout unavailable for %s. Bot job: %s. Fabric job: %s.\n' \
               "$GITHUB_SHA" "$BOT_JOB" "$FABRIC_JOB" >> "$GITHUB_STEP_SUMMARY"
             exit 1
           fi
