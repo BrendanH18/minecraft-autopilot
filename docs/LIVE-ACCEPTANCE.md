@@ -76,10 +76,12 @@ timeout, cancellation, and emergency stop in a pit, plus the eating and
 retreat timeouts. Fabric still collects diagnostics if Bot fails. The
 workflow uploads the candidate ZIP only when both prechecks pass. The final
 **Review release candidate** job verifies the ZIP and all four reports together.
-Download `release-candidate-review` for `review.json`, which records the commit,
-archive SHA-256, and coverage. A rerun may reuse artifacts from successful jobs
-in an earlier attempt. Use the review report from the successful review job and
-the candidate ZIP with the SHA-256 it records.
+Open the workflow run summary for the candidate commit, the outcome of each
+suite, and links to the available evidence. After a successful review, download
+**Candidate bundle** there and compare the ZIP's SHA-256 with the one shown.
+**Combined review** contains the full `review.json`. These links identify the
+artifacts used by that review, including any reused from an earlier attempt.
+An incomplete review shows which jobs ran and which artifacts are available.
 
 To repeat the review locally, download `bot-acceptance`,
 `fabric-acceptance-release-candidate`, and `fabric-candidate-release-candidate`
