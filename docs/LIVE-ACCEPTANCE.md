@@ -165,6 +165,8 @@ Ctrl+C stops the current scenario, cleans up its fixture even with `--keep-serve
 | `eat-retreat-timeout` | As `eat-timeout`, plus `set_home`, `goto` 24 blocks east, and a bedrock shell around home (`fill … minecraft:bedrock hollow`). `wait 120`; `damage` while it runs; once the retreat starts, food is lowered to 12 or less. Long-running: not in `--fast`. | Fabric: automatic eating attempts keep failing during the retreat, and the job fails with "Survival retreat timed out." 60 s (± 2 s) after the retreat started. Bot: its retreat runs without the eating reflex and fails with "Action interrupted for survival" within 60 s; the reported failure's distance agrees with server `Pos`. Both: server `Pos` outside the shell, the shell intact, 8 bread and food not raised. | Pre-check for the Fabric eating gate (retreat deadline while eating fails). |
 | `collect-full-inventory` | An iron axe, 34 full cobblestone stacks and 58 oak logs fill every main slot, leaving room for six logs; an 18-log patch five blocks west. `collect oak_log 8`, then `wait 1` with the same bridge client. | The job fails on its own with "Inventory full; collected 6 of 8 oak_log. Inventory: 64/66." long before the 180 s mining deadline; the reported return agrees with server `Pos`; the server shows exactly 64 logs, the axe and every cobblestone; the bridge agrees; mode stays `agent` and the same lease runs `wait 1`. | Both backends of the [`inventory-full-collect`](LIFECYCLE-SCENARIOS.md) row. |
 | `collect-tool-loss` | Five cobblestone blocks in a row seven blocks west, out of reach from the start; the player holds only a wooden pickaxe with two uses left (`minecraft:wooden_pickaxe[minecraft:damage=57]`). `collect cobblestone 5`, then `wait 1` with the same bridge client. | The pickaxe breaks on the second block, which still drops. The job fails on its own with "Collection stopped because no pickaxe remains. Inventory: N/5." long before the 180 s mining deadline; the reported return agrees with server `Pos`; the server shows no pickaxe, the reported cobblestone count, and 3 of the 5 row blocks; on Fabric it holds both drops and none is left on the ground, and on the bot held plus dropped is 2; the bridge agrees; inventory, row and `Pos` are unchanged 5 s later; mode stays `agent` and the same lease runs `wait 1`. | Both backends of the [`tool-loss-collect`](LIFECYCLE-SCENARIOS.md) row. |
+| `stuck-water` | A 1×1 water well three blocks deep in a 3×3 stone plug; the player starts submerged at its bottom. `goto` eight blocks east. | The goto completes within 60 s; server `Pos` is within 2 blocks of the target, on the ground; the bridge agrees. Any escape ("Stuck at X Y Z; trying to get free.") is recorded. | None: month 4 [terrain recovery](#terrain-recovery), supplemental. |
+| `stuck-enclosure` | A bedrock box with a 1×1×2 interior around the player. `goto` eight blocks east. | The job reports one escape, then fails with "Stuck at X Y Z." naming the block of the server-read `Pos`, within the 10 s stall and 5 s escape budgets (+10 s); the player is still in the intact box and hasn't moved 1.5 s later; the bridge agrees and mode stays `agent`. | None: month 4 [terrain recovery](#terrain-recovery), supplemental. |
 
 ### Eating, retreat, full inventory and tool loss
 
@@ -211,6 +213,28 @@ Neither result is evidence for the gate: Fabric runs use the development
 client, and `acceptance review-bot` lists the bot runs as supplemental. The
 interruption half of the gate (F8 and stop while eating or retreating) is in the
 [takeover scenarios](#takeover-scenarios).
+
+### Terrain recovery
+
+`stuck-water` and `stuck-enclosure` check the roadmap's month 4 terrain
+recovery ([getting unstuck](USAGE.md#getting-unstuck)) on both backends, with
+independent `Pos` reads. Both are in `--fast`. They aren't a v0.1 gate, and
+`acceptance review-bot` lists them as supplemental. The stall and escape
+budgets come from [`src/stuck-watch.js`](../src/stuck-watch.js), which the
+Fabric mod mirrors in `StuckWatch.java`.
+
+In the well, neither pathfinder plans a way out from the bottom, so each gives
+up at once. Before the walk has made progress, that is the trigger for the one
+escape: the player faces the target, holds jump and swims forward until it
+climbs out over the rim, and the walk then completes. In the box the escape
+can't help, so the job fails with the shared message at the player's block.
+The [takeover scenario](#takeover-scenarios) `f8-goto-stuck` presses F8 during
+that escape and checks that the player stops at once.
+
+A stall (the pathfinder keeps trying, but the player doesn't move 2 blocks in
+10 s) gets the same escape. No fixture forces one reliably, so unit tests cover
+it on both backends (`test/stuck-watch.test.js`, `test/mineflayer-driver.test.js`
+and `StuckWatchTest`).
 
 ### Totals, waypoints and time budgets
 

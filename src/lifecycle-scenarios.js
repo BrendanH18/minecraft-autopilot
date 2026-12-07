@@ -655,6 +655,22 @@ const SCENARIOS = [
         'The `minecraft_action` result and `mc-agent job` (still `agent`); `data get entity <player> Inventory` shows no pickaxe and the reported cobblestone count; the next `minecraft_action` is accepted without taking control again.',
     },
   },
+  {
+    id: 'f8-goto-stuck',
+    title: 'F8 while a stuck walk tries to get free',
+    transition: 'f8',
+    interrupts: 'goto',
+    ...FABRIC_ONLY(NO_INPUT),
+    expect: released(M.f8, ['movement']),
+    fabric: {
+      setup:
+        'Seal the player in a bedrock box with a 1×1×2 interior (`/fill <x-1> <y-1> <z-1> <x+1> <y+2> <z+1> minecraft:bedrock hollow` around their feet) and run `mc-agent goto` to a point 40 blocks away.',
+      action:
+        'Press F8 while `mc-agent job` reports "Stuck at X Y Z; trying to get free." (the escape: the player jumps and pushes toward the target for up to 5 s).',
+      expected: 'The escape stops at once: the player stops jumping and pushing, and the walk does not resume.',
+      observe: 'Position reads 5 s apart.',
+    },
+  },
 ];
 
 export const LIFECYCLE_SCENARIOS = deep(SCENARIOS);

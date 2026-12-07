@@ -7,6 +7,7 @@ import {
   sameTotals,
   toPosition,
 } from './nbt-parse.js';
+import { ESCAPE_MS, STALL_MS } from '../../src/stuck-watch.js';
 
 // Superflat 1.21.1: bedrock -64, dirt -63..-62, grass -61; players stand at y = -60.
 export const STAND = -60;
@@ -42,6 +43,8 @@ export const RELEASE = {
   toolLoss:
     'docs/LIFECYCLE-SCENARIOS.md: tool-loss-collect (the last pickaxe breaks, the job fails on its own and the session keeps control; Fabric checklist item, the "tool loss" case of docs/ROADMAP.md v0.1 critical path item 3)',
   // Not a v0.1 gate: the month 4 roadmap item, checked against independent server reads.
+  terrain:
+    'docs/ROADMAP.md: month 4 terrain recovery (stuck in water or a sealed space: one bounded escape, or fail with the position); supplemental, not a v0.1 release gate',
   criteria:
     'docs/ROADMAP.md: month 4 richer criteria (item totals across inventory and storage, a waypoint radius, a time budget); supplemental, not a v0.1 release gate',
 };
@@ -1551,6 +1554,142 @@ function vitalsPlan({ bot, lane }, { bread = 0, away = 0, enclose = false } = {}
   };
 }
 
+// Terrain recovery (docs/ROADMAP.md month 4): the stall and escape budgets both backends share (src/stuck-watch.js).
+const STUCK_BUDGET_MS = STALL_MS + ESCAPE_MS;
+const ESCAPING = /^Stuck at -?\d+ -?\d+ -?\d+; trying to get free\.$/;
+const GROUND = STAND - 1;
+
+/**
+ * Terrain fixtures on open ground, with a walk target eight blocks east. `water`: a 1×1 well three blocks deep in a
+ * 3×3 stone plug, the player at its bottom, submerged. `enclose`: a bedrock box with a 1×1×2 interior around the
+ * player, which neither backend may break out of.
+ */
+function terrainPlan({ bot, lane }, { water = false, enclose = false } = {}) {
+  const o = laneOrigin(lane);
+  const target = point(o, 8, STAND, 0);
+  const start = center(point(o, 0, water ? GROUND - 2 : STAND, 0));
+  const area = `${at(o, -3, STAND, -3)} ${at(o, 12, STAND + 3, 3)}`;
+  const loaded = (verb) => `forceload ${verb} ${o.x - 16} ${o.z - 16} ${o.x + 28} ${o.z + 16}`;
+  const wall = point(o, 1, STAND, 0);
+  return {
+    origin: o,
+    points: { start, target, ...(enclose && { wall }) },
+    ...(enclose && { reads: [`execute if block ${wall.x} ${wall.y} ${wall.z} minecraft:bedrock`] }),
+    fixture: [
+      loaded('add'),
+      `fill ${area} air`,
+      ...(water
+        ? [
+            `fill ${at(o, -1, GROUND - 2, -1)} ${at(o, 1, GROUND, 1)} minecraft:stone`,
+            `fill ${at(o, 0, GROUND - 2, 0)} ${at(o, 0, GROUND, 0)} minecraft:water`,
+          ]
+        : []),
+      ...(enclose ? [`fill ${at(o, -1, GROUND, -1)} ${at(o, 1, STAND + 2, 1)} minecraft:bedrock hollow`] : []),
+    ],
+    prepare: [...resetPlayer(bot), teleport(bot, start)],
+    cleanup: [
+      // Out of the well or the box before its blocks change.
+      teleport(bot, center(point(o, 4, STAND, 0))),
+      ...resetPlayer(bot),
+      `fill ${area} air`,
+      `fill ${at(o, -1, GROUND - 2, -1)} ${at(o, 1, GROUND - 1, 1)} minecraft:dirt`,
+      `fill ${at(o, -1, GROUND, -1)} ${at(o, 1, GROUND, 1)} minecraft:grass_block`,
+      killDrops(o),
+      loaded('remove'),
+    ],
+  };
+}
+
+/** Starts `action` under the scenario's lease and watches the bridge until that job ends. */
+async function watchedJob(ctx, action) {
+  const previous = (await ctx.bridge.observe()).job?.id ?? null;
+  const origin = ctx.now();
+  const job = settledAction(ctx, action);
+  const ours = (state) => state.job?.type === action.type && state.job.id !== previous;
+  const watched = watchBridge(ctx, {
+    origin,
+    timeoutMs: STUCK_BUDGET_MS + 60_000,
+    until: (state) => ours(state) && state.job.status !== 'running',
+  });
+  watched.done.catch(() => {});
+  const { timedOut, state } = await ctx.step(`bridge: ${action.type} until the job ends`, () => watched.done);
+  const outcome = await job;
+  const endedMs = watched.changes.findLast(({ job }) => job && job.status !== 'running')?.atMs ?? null;
+  return { outcome, state, timedOut, endedMs, changes: watched.changes };
+}
+
+const escapes = (changes) => changes.filter(({ job }) => job?.status === 'running' && ESCAPING.test(job.message ?? ''));
+
+async function runStuckWater(ctx, plan) {
+  const { target } = plan.points;
+  const before = await ctx.step('independent Pos before the goto', () => ctx.server.position());
+  ctx.check('the player starts submerged at the bottom of the well', before.y <= GROUND - 1, { before });
+  const { outcome, state, timedOut, endedMs, changes } = await watchedJob(ctx, { type: 'goto', ...target });
+  const after = await ctx.step('independent Pos after the goto', () => ctx.server.position());
+  const gap = distance(after, center(target));
+  ctx.note('goto', { outcome, changes, escapes: escapes(changes).length, endedMs, after });
+  ctx.check('the goto completed', outcome.settled === 'completed' && state.job?.status === 'completed', {
+    outcome,
+    job: state.job,
+  });
+  ctx.check('it ended within the stall and escape budgets plus the walk (60 s)', !timedOut && endedMs <= 60_000, {
+    endedMs,
+  });
+  ctx.check(
+    'server Pos is within 2 blocks of the target, out of the water on the ground',
+    gap <= 2 && after.y >= STAND,
+    {
+      distance: gap,
+      after,
+    },
+  );
+  ctx.check('bridge and server positions agree', distance(state.player?.position ?? {}, after) <= 0.5, {
+    bridge: state.player?.position,
+    server: after,
+  });
+}
+
+async function runStuckEnclosure(ctx, plan) {
+  const { start, target, wall } = plan.points;
+  const before = await ctx.step('independent Pos before the goto', () => ctx.server.position());
+  ctx.check('the player starts inside the box', distance(before, start) <= 0.5, { before });
+  const { outcome, state, timedOut, endedMs, changes } = await watchedJob(ctx, { type: 'goto', ...target });
+  const after = await ctx.step('independent Pos when the job ended', () => ctx.server.position());
+  // Released controls: no jumping or walking once the job has failed.
+  await ctx.sleep(1500);
+  const later = await ctx.step('independent Pos 1.5 s later', () => ctx.server.position());
+  const enclosed = await ctx.step('the bedrock walls are intact', () =>
+    ctx.server.testBlock(wall, 'minecraft:bedrock'),
+  );
+  const block = `${Math.floor(after.x)} ${Math.floor(after.y)} ${Math.floor(after.z)}`;
+  const seen = escapes(changes);
+  ctx.note('goto', { outcome, changes, endedMs, after, later });
+  ctx.check(
+    `the goto failed with the shared stuck message naming the server-read block ("Stuck at ${block}.")`,
+    outcome.settled === 'rejected' && outcome.message === `Stuck at ${block}.` && state.job?.status === 'failed',
+    { outcome, job: state.job, block },
+  );
+  ctx.check('one escape attempt was reported before the failure', seen.length >= 1, { escapes: seen });
+  ctx.check(
+    `it failed within the ${STALL_MS / 1000} s stall and ${ESCAPE_MS / 1000} s escape budgets (+ 10 s)`,
+    !timedOut && endedMs <= STUCK_BUDGET_MS + 10_000,
+    { endedMs },
+  );
+  ctx.check('the player is still in the box, which is intact', distance(after, start) <= 1 && enclosed, {
+    distance: distance(after, start),
+    enclosed,
+  });
+  ctx.check('the player stays still after the failure (≤ 0.05 blocks in 1.5 s)', distance(after, later) <= 0.05, {
+    after,
+    later,
+  });
+  ctx.check('bridge and server positions agree', distance(state.player?.position ?? {}, after) <= 0.5, {
+    bridge: state.player?.position,
+    server: after,
+  });
+  ctx.check('the session kept control (mode agent)', state.mode === 'agent', { mode: state.mode });
+}
+
 /** An oak-log patch five blocks west; the player holds an axe, 34 cobblestone stacks, and 58 logs in the last slot. */
 function fullInventoryPlan({ bot, lane }) {
   const o = laneOrigin(lane);
@@ -2681,6 +2820,39 @@ export const scenarios = [
       'the reported return agrees with server Pos',
       `server inventory holds no pickaxe and the reported cobblestone count; Fabric holds both ${PICKAXE_USES} drops with none on the ground, the bot holds or left beside the row ${PICKAXE_USES} in all; ${TOOL_LOSS_COUNT - PICKAXE_USES} row blocks remain; the bridge agrees`,
       'Inventory, the row, and Pos are unchanged 5 s later; mode stays agent and the same lease runs wait 1',
+    ],
+  },
+  {
+    id: 'stuck-water',
+    lane: 96,
+    title: 'Goto from the bottom of a water well: swim up and out, then finish the walk',
+    release: [RELEASE.terrain],
+    plan: (args) => terrainPlan(args, { water: true }),
+    run: runStuckWater,
+    actions: (plan) => [
+      `bridge: goto ${plan.points.target.x} ${STAND} ${plan.points.target.z} (eight blocks east) from the bottom of a 1×1 well three blocks deep`,
+      'watch the bridge until the job ends; record any escape ("Stuck at X Y Z; trying to get free.")',
+    ],
+    expect: [
+      'goto completes within 60 s',
+      'server Pos within 2 blocks of the target, on the ground; the bridge agrees',
+    ],
+  },
+  {
+    id: 'stuck-enclosure',
+    lane: 97,
+    title: 'Goto from inside a sealed bedrock box: one bounded escape, then "Stuck at X Y Z." at the server-read block',
+    release: [RELEASE.terrain],
+    plan: (args) => terrainPlan(args, { enclose: true }),
+    run: runStuckEnclosure,
+    actions: (plan) => [
+      `bridge: goto ${plan.points.target.x} ${STAND} ${plan.points.target.z} (eight blocks east) from inside a bedrock box with a 1×1×2 interior`,
+      'watch the bridge until the job ends; read Pos then and 1.5 s later',
+    ],
+    expect: [
+      'the job reports one escape ("Stuck at X Y Z; trying to get free."), then fails with "Stuck at X Y Z." naming the block of the server-read Pos',
+      `the failure comes within ${STALL_MS / 1000} s + ${ESCAPE_MS / 1000} s (+ 10 s), long before the 180 s action timeout`,
+      'the player stays still inside the intact box; the bridge agrees and the session keeps control',
     ],
   },
   {

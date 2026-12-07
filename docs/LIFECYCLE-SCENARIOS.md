@@ -223,6 +223,11 @@ On 26 November 2026, 32 of the 34 scripted items passed on the development clien
     - Action: Call `minecraft_action` with `{"type":"collect","block":"cobblestone","count":5}` and let the pickaxe break on the second block.
     - Expected: mode stays `agent`; the job ends `failed` with a message matching `/Collection stopped because no pickaxe remains\. Inventory: \d+/\d+\./i`; no further blocks broken; no further movement; the same session can start its next action once `stopping` is `false`. The job fails as soon as the pickaxe breaks, not at the 180 s mining deadline, after the bounded return to where collection started. The player picks up the drop of the block that broke the pickaxe before it returns: the reported count matches the server, and no cobblestone is left on the ground.
     - Observe: The `minecraft_action` result and `mc-agent job` (still `agent`); `data get entity <player> Inventory` shows no pickaxe and the reported cobblestone count; the next `minecraft_action` is accepted without taking control again. Independently: `data get entity <player> Inventory` item counts stay the same 5 s apart; two `data get entity <player> Pos` reads 5 s apart match.
+36. **F8 while a stuck walk tries to get free** (`f8-goto-stuck`; f8 during goto)
+    - Setup: Seal the player in a bedrock box with a 1×1×2 interior (`/fill <x-1> <y-1> <z-1> <x+1> <y+2> <z+1> minecraft:bedrock hollow` around their feet) and run `mc-agent goto` to a point 40 blocks away.
+    - Action: Press F8 while `mc-agent job` reports "Stuck at X Y Z; trying to get free." (the escape: the player jumps and pushes toward the target for up to 5 s).
+    - Expected: mode becomes `manual`; the job ends `cancelled` with a message matching `/Control returned to the player with (F8|the takeover binding)/i`; no further movement; the old session cannot heartbeat or act; a new session starts only when explicitly requested and is then accepted. The escape stops at once: the player stops jumping and pushing, and the walk does not resume.
+    - Observe: Position reads 5 s apart. Independently: two `data get entity <player> Pos` reads 5 s apart match.
 
 Not run on Fabric:
 

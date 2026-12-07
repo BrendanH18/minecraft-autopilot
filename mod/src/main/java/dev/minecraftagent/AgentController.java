@@ -102,6 +102,11 @@ public final class AgentController {
     private boolean recovering;
     private boolean resumeAfterEating;
     private String survivalMessage = "Idle";
+    /** Terrain stuck detection for the current walk, and where that walk is headed. */
+    private StuckWatch stuckWatch;
+
+    private BlockPos watchedTarget;
+    private String messageBeforeEscape;
 
     public AgentController(MinecraftClient client) {
         this.client = client;
@@ -263,6 +268,7 @@ public final class AgentController {
         returning = false;
         collectionReturn = null;
         settling = false;
+        stuckWatch = null;
         try {
             switch (type) {
                 case "set_home": {
@@ -436,6 +442,7 @@ public final class AgentController {
         }
         if (!running()) return;
         String type = string(action, "type");
+        if (watchNavigation(now, type)) return;
         switch (type) {
             case "goto":
             case "home": {
@@ -456,7 +463,14 @@ public final class AgentController {
                         nearDestination(),
                         now - jobStarted > 3_000_000_000L)) {
                     case ARRIVED -> finish("completed", "Reached destination.");
-                    case STOPPED -> finish("failed", "No path to destination.");
+                    case STOPPED -> {
+                        // Baritone gave up. Before the walk made any progress the player is likely trapped (a sealed
+                        // space, the bottom of a well): one escape attempt first.
+                        if (stuckWatch != null
+                                && stuckWatch.gaveUp(now, position.x, position.y, position.z)
+                                        == StuckWatch.Verdict.ESCAPE) beginEscape(position, destination);
+                        else finish("failed", "No path to destination.");
+                    }
                     case WALKING -> {}
                 }
                 break;
@@ -513,6 +527,109 @@ public final class AgentController {
         }
     }
 
+    /**
+     * Terrain stuck detection ({@link StuckWatch}) for goto, home, the collection return and storage walks; a survival
+     * retreat has its own budget. Returns true when this tick belongs to the escape.
+     */
+    private boolean watchNavigation(long now, String type) {
+        BlockPos target = navigationTarget(type);
+        if (target == null) {
+            stuckWatch = null;
+            watchedTarget = null;
+            return false;
+        }
+        Vec3d position = client.player.getPos();
+        if (stuckWatch == null || !target.equals(watchedTarget)) {
+            stuckWatch = new StuckWatch(now, position.x, position.y, position.z);
+            watchedTarget = target;
+        }
+        if (stuckWatch.escaping()) {
+            switch (stuckWatch.sample(
+                    now, position.x, position.y, position.z, false, client.player.isTouchingWater())) {
+                case FREE -> endEscape(type);
+                case STUCK -> failStuck(type, position);
+                default -> pressEscapeKeys(target);
+            }
+            return true;
+        }
+        // Breaking a block (the collection return may dig out) and a stopped Baritone are not stalls.
+        boolean busy = !baritoneWalking() || client.interactionManager.isBreakingBlock();
+        if (stuckWatch.sample(now, position.x, position.y, position.z, busy) != StuckWatch.Verdict.ESCAPE) return false;
+        beginEscape(position, target);
+        return true;
+    }
+
+    private BlockPos navigationTarget(String type) {
+        return switch (type) {
+            case "goto", "home" -> destination;
+            case "collect" -> returning ? collectStart : null;
+            case "deposit", "withdraw", "craft", "inspect_storage" -> storage.navigationTarget();
+            default -> null;
+        };
+    }
+
+    private boolean baritoneWalking() {
+        return baritone().getCustomGoalProcess().isActive()
+                || baritone().getPathingBehavior().isPathing();
+    }
+
+    private void beginEscape(Vec3d position, BlockPos target) {
+        messageBeforeEscape = job.get("message").getAsString();
+        stopMotion();
+        job.addProperty("message", StuckWatch.escapingMessage(position.x, position.y, position.z));
+        AgentClient.LOGGER.info("Not making progress toward {}; trying to get free.", target.toShortString());
+        pressEscapeKeys(target);
+    }
+
+    /** Faces the target and holds jump; forward only in water or onto safe footing. Never breaks or places blocks. */
+    private void pressEscapeKeys(BlockPos target) {
+        ClientPlayerEntity player = client.player;
+        double dx = target.getX() + 0.5 - player.getX();
+        double dz = target.getZ() + 0.5 - player.getZ();
+        float yaw = (float) (Math.toDegrees(Math.atan2(dz, dx)) - 90);
+        player.setYaw(yaw);
+        BlockPos ahead = BlockPos.ofFloored(
+                player.getX() - Math.sin(Math.toRadians(yaw)),
+                player.getY(),
+                player.getZ() + Math.cos(Math.toRadians(yaw)));
+        boolean forward = player.isTouchingWater()
+                || StuckWatch.safeStep(
+                        hasCollision(ahead), client.world.getBlockState(ahead).isAir(), hasCollision(ahead.down()));
+        client.options.sprintKey.setPressed(false);
+        client.options.jumpKey.setPressed(true);
+        client.options.forwardKey.setPressed(forward);
+    }
+
+    private boolean hasCollision(BlockPos pos) {
+        return !client.world
+                .getBlockState(pos)
+                .getCollisionShape(client.world, pos)
+                .isEmpty();
+    }
+
+    private void endEscape(String type) {
+        stopMotion();
+        job.addProperty("message", messageBeforeEscape);
+        AgentClient.LOGGER.info("Free again; continuing.");
+        switch (type) {
+            case "goto", "home" -> {
+                BaritoneAPI.getSettings().allowBreak.value = false;
+                baritone().getCustomGoalProcess().setGoalAndPath(travelGoal());
+            }
+            case "collect" -> {
+                BaritoneAPI.getSettings().allowBreak.value = true;
+                baritone().getCustomGoalProcess().setGoalAndPath(new GoalNear(collectStart, 1));
+            }
+            default -> storage.resumeNavigation();
+        }
+    }
+
+    private void failStuck(String type, Vec3d position) {
+        if (type.equals("collect"))
+            finishCollectionReturn(false, StuckWatch.returnStuck(position.x, position.y, position.z));
+        else finish("failed", StuckWatch.stuck(position.x, position.y, position.z));
+    }
+
     private boolean beginEating() {
         if (client.currentScreen != null || !client.player.getHungerManager().isNotFull()) return false;
         for (int slot = 0; slot < 36; slot++) {
@@ -522,6 +639,8 @@ public final class AgentController {
                     || !SAFE_FOOD.contains(
                             Registries.ITEM.getId(stack.getItem()).getPath())) continue;
             stopMotion();
+            // Eating interrupts any escape; the walk starts a fresh watch once it resumes.
+            stuckWatch = null;
             previousSlot = client.player.getInventory().selectedSlot;
             foodSlot = slot < 9 ? slot : previousSlot;
             if (slot >= 9)
