@@ -12,8 +12,8 @@ export const modBundleFiles = [
     sha256: 'f9a9b17a41d7d7ad22c759058b14fd01e3319663282e66f99e18153237fa6767',
   },
   {
-    name: 'fabric-api-0.116.18+1.21.1.jar',
-    sha256: '1cb46442dda6d3be9979a2619610eb1c1f6641cd7ed7cb3eec058589ce9eed46',
+    name: 'fabric-api-0.116.19+1.21.1.jar',
+    sha256: '45eaea339da225d036151f1781566fd57359679f565e4677e040e448617db86d',
   },
 ];
 

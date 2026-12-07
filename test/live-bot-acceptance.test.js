@@ -2485,7 +2485,7 @@ test('the packaged dry run names the production client, the archive and the smok
   assert.deepEqual(plan.packaged.jars, [
     'minecraft-agent-0.1.0.jar',
     'baritone-api-fabric-1.11.3.jar',
-    'fabric-api-0.116.18+1.21.1.jar',
+    'fabric-api-0.116.19+1.21.1.jar',
   ]);
   for (const text of plan.scenarios[0].release)
     assert.match(text, /^pre-check only \(Fabric packaged jars, development launcher\): RELEASE\.md/);
@@ -2557,7 +2557,7 @@ function packagedDeps(world, { smoke } = {}) {
         production: true,
         remappedJars: ['minecraft-1.21.1-0.20.1'],
         loaderVersion: '0.20.1',
-        mods: { minecraft_agent: '0.1.0', 'fabric-api': '0.116.18+1.21.1', baritone: '1.11.3' },
+        mods: { minecraft_agent: '0.1.0', 'fabric-api': '0.116.19+1.21.1', baritone: '1.11.3' },
         problems: [],
       }
     );
@@ -2614,7 +2614,7 @@ test('a packaged run verifies the archive jars first, launches the production cl
   assert.match(summary, /Packaged archive: \S+minecraft-agent-0\.1\.0\.zip \(sha256 c{64}\)/);
   assert.match(
     summary,
-    /Packaged smoke: Fabric Loader 0\.20\.1, minecraft_agent 0\.1\.0, fabric-api 0\.116\.18\+1\.21\.1/,
+    /Packaged smoke: Fabric Loader 0\.20\.1, minecraft_agent 0\.1\.0, fabric-api 0\.116\.19\+1\.21\.1/,
   );
 });
 
