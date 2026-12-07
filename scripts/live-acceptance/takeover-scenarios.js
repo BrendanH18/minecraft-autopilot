@@ -5,7 +5,7 @@
 import { randomUUID } from 'node:crypto';
 import { HALTS, LIFECYCLE_SCENARIOS, describeExpectation } from '../../src/lifecycle-scenarios.js';
 import { bridgeItemTotals, distance, itemTotals, parseDataReply, sameTotals } from './nbt-parse.js';
-import { LOG, laneOrigin, STAND, scriptedPlanner, WORN_PICKAXE } from './scenarios.js';
+import { groundCobblestone, LOG, laneOrigin, STAND, scriptedPlanner, WORN_PICKAXE } from './scenarios.js';
 
 // Lanes 40 and up, clear of the shared scenario table's lanes.
 export const FIRST_LANE = 40;
@@ -118,7 +118,10 @@ export function takeoverPlan({ bot, lane }, fixture) {
       // uses left: it breaks on the second block, and the job fails after a real return trip.
       plan.points.row = Array.from({ length: 5 }, (_, index) => point(o, -7, STAND, index - 2));
       plan.fixture.push(`fill ${at(o, -7, STAND, -2)} ${at(o, -7, STAND, 2)} ${COBBLESTONE}`);
-      plan.reads.push(...plan.points.row.map(({ x, y, z }) => `execute if block ${x} ${y} ${z} ${COBBLESTONE}`));
+      plan.reads.push(
+        ...plan.points.row.map(({ x, y, z }) => `execute if block ${x} ${y} ${z} ${COBBLESTONE}`),
+        `execute if entity ${groundCobblestone(o)}`,
+      );
       plan.prepare.push(`give ${bot} ${WORN_PICKAXE} 1`);
       break;
     case 'sand':
@@ -1138,16 +1141,25 @@ export async function runTakeover(ctx, plan, spec, lifecycle) {
     if (spec.trigger === 'wear') {
       let blocks = 0;
       for (const cell of plan.points.row) if (await ctx.server.testBlock(cell, COBBLESTONE)) blocks++;
+      // `execute if entity` answers "Test passed, count: N" or "Test failed".
+      const ground = /count: (\d+)/.exec(
+        await ctx.server.command(`execute if entity ${groundCobblestone(plan.origin)}`),
+      );
+      const groundDrops = ground ? Number(ground[1]) : 0;
       // The read 1 s after the job ended is the one its reported count must match.
       const reported = /Inventory: (\d+)\//.exec(state.job?.message ?? '');
       const pickaxes = Object.keys(first.inventory).filter((id) => /_pickaxe$/.test(id));
+      const server = first.inventory[COBBLESTONE] ?? 0;
+      // The drop of the block that broke the pickaxe is picked up before the return (#112).
       ctx.check(
-        'independently: no pickaxe is left, it mined exactly two of the five row blocks, and the reported count is the server cobblestone',
+        'independently: no pickaxe is left, it mined exactly two of the five row blocks, the server holds both drops and none is left on the ground, and the reported count is the server cobblestone',
         pickaxes.length === 0 &&
           blocks === plan.points.row.length - 2 &&
+          server === 2 &&
+          groundDrops === 0 &&
           !!reported &&
-          Number(reported[1]) === (first.inventory[COBBLESTONE] ?? 0),
-        { pickaxes, blocks, reported: reported?.[1] ?? null, server: first.inventory },
+          Number(reported[1]) === server,
+        { pickaxes, blocks, groundDrops, reported: reported?.[1] ?? null, server: first.inventory },
       );
       const ending = /Inventory: \d+\/\d+\. (.+)\.$/.exec(state.job?.message ?? '')?.[1] ?? '';
       const gap = distance(first.position, plan.points.start);

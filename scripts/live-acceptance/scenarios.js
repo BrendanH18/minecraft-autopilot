@@ -1585,7 +1585,7 @@ const PICKAXE_USES = 2;
 const TOOL_LOSS_COUNT = 5;
 
 // Cobblestone item entities near the lane: a drop the player did not pick up.
-const groundCobblestone = (o) =>
+export const groundCobblestone = (o) =>
   `@e[type=item,x=${o.x},y=${STAND},z=${o.z},distance=..32,nbt={Item:{id:"${COBBLESTONE}"}}]`;
 /**
  * Five cobblestone blocks in a north-south row seven blocks west (beyond reach from the start, so the bounded return is
@@ -2107,13 +2107,21 @@ async function runToolLossCollect(ctx, plan) {
     after.blocks === row.length - PICKAXE_USES,
     { blocks: after.blocks },
   );
-  // Either backend can leave before the last drop is picked up (a new item can't be picked up for 10 ticks, and the
-  // bot gives up on a drop after a short wait), so the reported count must be the server's and no drop may vanish.
-  ctx.check(
-    `the reported count agrees with the server, and the ${PICKAXE_USES} drops are held or left beside the row`,
-    reported === held && held >= 1 && held + after.groundDrops === PICKAXE_USES,
-    { reported, server: held, groundDrops: after.groundDrops },
-  );
+  // Fabric picks up the drop of the block that broke the pickaxe before returning (#112); this reads only the final
+  // state, so it checks that the drop was collected, not when. The bot gives up on a drop after a short wait, so it
+  // can leave that drop beside the row; its report must still match the server and no drop may vanish.
+  if (ctx.options.backend === 'fabric')
+    ctx.check(
+      `the reported count agrees with the server, which holds both ${PICKAXE_USES} drops, and none is left on the ground`,
+      reported === held && held === PICKAXE_USES && after.groundDrops === 0,
+      { reported, server: held, groundDrops: after.groundDrops },
+    );
+  else
+    ctx.check(
+      `the reported count agrees with the server, and the ${PICKAXE_USES} drops are held or left beside the row`,
+      reported === held && held >= 1 && held + after.groundDrops === PICKAXE_USES,
+      { reported, server: held, groundDrops: after.groundDrops },
+    );
   ctx.check(
     'server inventory holds no pickaxe and nothing but the cobblestone',
     after.pickaxes.length === 0 && sameTotals(after.totals, { [COBBLESTONE]: held }),
@@ -2671,7 +2679,7 @@ export const scenarios = [
     expect: [
       `job fails with "Collection stopped because no pickaxe remains. Inventory: N/${TOOL_LOSS_COUNT}." well before the 180 s mining deadline`,
       'the reported return agrees with server Pos',
-      `server inventory holds no pickaxe; the reported cobblestone count matches the server, and held plus dropped is ${PICKAXE_USES}; ${TOOL_LOSS_COUNT - PICKAXE_USES} row blocks remain; the bridge agrees`,
+      `server inventory holds no pickaxe and the reported cobblestone count; Fabric holds both ${PICKAXE_USES} drops with none on the ground, the bot holds or left beside the row ${PICKAXE_USES} in all; ${TOOL_LOSS_COUNT - PICKAXE_USES} row blocks remain; the bridge agrees`,
       'Inventory, the row, and Pos are unchanged 5 s later; mode stays agent and the same lease runs wait 1',
     ],
   },
