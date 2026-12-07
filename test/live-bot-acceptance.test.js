@@ -1273,6 +1273,11 @@ test('collect-tool-loss passes on the no-pickaxe failure the server confirms, un
   // Fabric can walk away before the last drop can be picked up; the report must still match the server.
   const fabricDrop = 'the reported count agrees with the server, and the 2 drops are held or left beside the row';
   assert.equal((await run({ backend: 'fabric' })).status, 'pass');
+  // Fabric reports no return trip when collection ended within reach of the start.
+  assert.equal(
+    (await run({ backend: 'fabric', message: MESSAGE.replace('Returned to', 'At') })).status,
+    'pass',
+  );
   assert.equal(
     (await run({ backend: 'fabric', held: 1, ground: 1, message: MESSAGE.replace('2/5', '1/5') })).status,
     'pass',

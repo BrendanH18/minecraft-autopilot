@@ -2041,7 +2041,7 @@ async function runCollectFullInventory(ctx, plan) {
 }
 
 const TOOL_LOSS = new RegExp(
-  `^Collection stopped because no pickaxe remains\\. Inventory: (\\d+)/${TOOL_LOSS_COUNT}\\. (Returned to the starting point|Could not return to the starting point(?: in time)?)\\.$`,
+  `^Collection stopped because no pickaxe remains\\. Inventory: (\\d+)/${TOOL_LOSS_COUNT}\\. (Returned to the starting point|At the starting point|Could not return to the starting point(?: in time)?)\\.$`,
 );
 
 async function runToolLossCollect(ctx, plan) {
@@ -2127,7 +2127,7 @@ async function runToolLossCollect(ctx, plan) {
     { after: after.totals, pickaxes: after.pickaxes },
   );
   const gap = distance(after.position, start);
-  if (message?.[2] === 'Returned to the starting point')
+  if (message?.[2] === 'Returned to the starting point' || message?.[2] === 'At the starting point')
     ctx.check('reported return agrees with server Pos (≤ 2.5 blocks)', gap <= 2.5, { distance: gap });
   else
     ctx.check(
