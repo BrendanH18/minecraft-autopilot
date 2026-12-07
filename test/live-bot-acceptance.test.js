@@ -1262,28 +1262,17 @@ test('collect-tool-loss passes on the no-pickaxe failure the server confirms, un
   });
   assert.equal(oldMessage.status, 'fail');
   assert.match(oldMessage.reason, /no pickaxe remains/);
-  const leftDrop = await run({
-    held: 1,
-    ground: 1,
-    message: MESSAGE.replace('2/5', '1/5'),
-  });
-  assert.deepEqual(failed(leftDrop), [
-    'both drops are held, the reported count agrees (Inventory: 2/5), and none is left on the ground',
-  ]);
-  // Fabric can walk away before the last drop can be picked up; the report must still match the server.
-  const fabricDrop = 'the reported count agrees with the server, and the 2 drops are held or left beside the row';
+  // Either backend can walk away before the last drop can be picked up; the report must still match the server.
+  const dropCheck = 'the reported count agrees with the server, and the 2 drops are held or left beside the row';
+  const oneHeld = { held: 1, ground: 1, message: MESSAGE.replace('2/5', '1/5') };
+  for (const backend of [undefined, 'fabric']) {
+    assert.equal((await run({ backend, ...oneHeld })).status, 'pass', String(backend));
+    assert.deepEqual(failed(await run({ backend, held: 1, ground: 1 })), [dropCheck], String(backend));
+    assert.deepEqual(failed(await run({ backend, ...oneHeld, ground: 0 })), [dropCheck], String(backend));
+  }
   assert.equal((await run({ backend: 'fabric' })).status, 'pass');
   // Fabric reports no return trip when collection ended within reach of the start.
   assert.equal((await run({ backend: 'fabric', message: MESSAGE.replace('Returned to', 'At') })).status, 'pass');
-  assert.equal(
-    (await run({ backend: 'fabric', held: 1, ground: 1, message: MESSAGE.replace('2/5', '1/5') })).status,
-    'pass',
-  );
-  assert.deepEqual(failed(await run({ backend: 'fabric', held: 1, ground: 1 })), [fabricDrop]);
-  assert.deepEqual(
-    failed(await run({ backend: 'fabric', held: 1, ground: 0, message: MESSAGE.replace('2/5', '1/5') })),
-    [fabricDrop],
-  );
   const minedMore = await run({ mined: 3 });
   assert.deepEqual(failed(minedMore), [
     'the pickaxe mined exactly 2 blocks: 3 of the 5 row blocks are still cobblestone',

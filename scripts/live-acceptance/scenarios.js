@@ -2107,20 +2107,13 @@ async function runToolLossCollect(ctx, plan) {
     after.blocks === row.length - PICKAXE_USES,
     { blocks: after.blocks },
   );
-  // Fabric starts its return on the first tick without a pickaxe, so it can leave before the last drop's pickup delay
-  // ends; the bot waits for each drop. Either way the reported count must be the server's.
-  if (ctx.options.backend === 'fabric')
-    ctx.check(
-      `the reported count agrees with the server, and the ${PICKAXE_USES} drops are held or left beside the row`,
-      reported === held && held >= 1 && held + after.groundDrops === PICKAXE_USES,
-      { reported, server: held, groundDrops: after.groundDrops },
-    );
-  else
-    ctx.check(
-      `both drops are held, the reported count agrees (Inventory: ${PICKAXE_USES}/${TOOL_LOSS_COUNT}), and none is left on the ground`,
-      reported === PICKAXE_USES && held === PICKAXE_USES && after.groundDrops === 0,
-      { reported, server: held, groundDrops: after.groundDrops },
-    );
+  // Either backend can leave before the last drop is picked up (a new item can't be picked up for 10 ticks, and the
+  // bot gives up on a drop after a short wait), so the reported count must be the server's and no drop may vanish.
+  ctx.check(
+    `the reported count agrees with the server, and the ${PICKAXE_USES} drops are held or left beside the row`,
+    reported === held && held >= 1 && held + after.groundDrops === PICKAXE_USES,
+    { reported, server: held, groundDrops: after.groundDrops },
+  );
   ctx.check(
     'server inventory holds no pickaxe and nothing but the cobblestone',
     after.pickaxes.length === 0 && sameTotals(after.totals, { [COBBLESTONE]: held }),
@@ -2676,9 +2669,9 @@ export const scenarios = [
       'bridge: wait 1 under the same lease',
     ],
     expect: [
-      `job fails with "Collection stopped because no pickaxe remains. Inventory: ${PICKAXE_USES}/${TOOL_LOSS_COUNT}." well before the 180 s mining deadline`,
+      `job fails with "Collection stopped because no pickaxe remains. Inventory: N/${TOOL_LOSS_COUNT}." well before the 180 s mining deadline`,
       'the reported return agrees with server Pos',
-      `server inventory holds no pickaxe and exactly ${PICKAXE_USES} cobblestone, none left on the ground (Fabric: the reported count matches the server, and held plus dropped is ${PICKAXE_USES}); ${TOOL_LOSS_COUNT - PICKAXE_USES} row blocks remain; the bridge agrees`,
+      `server inventory holds no pickaxe; the reported cobblestone count matches the server, and held plus dropped is ${PICKAXE_USES}; ${TOOL_LOSS_COUNT - PICKAXE_USES} row blocks remain; the bridge agrees`,
       'Inventory, the row, and Pos are unchanged 5 s later; mode stays agent and the same lease runs wait 1',
     ],
   },
