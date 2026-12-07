@@ -263,7 +263,8 @@ const RIGS = {
         },
         pathfinder: {
           thinkTimeout: 5000,
-          bestHarvestTool: () => null,
+          bestHarvestTool: () =>
+            held.wooden_pickaxe ? { type: registry.itemsByName.wooden_pickaxe.id, slot: 36, durabilityUsed: 57 } : null,
           goto: walk,
           setMovements(value) {
             movements = value;
@@ -301,10 +302,11 @@ const RIGS = {
           digging?.(new Error('Digging aborted'));
           digging = null;
         },
+        // Equipping food stays pending like a real server reply; equipping the pickaxe answers at once.
         equip: () => {
           log.equips++;
           reached.emit('equip');
-          return later();
+          return activity === 'eat' ? later() : Promise.resolve();
         },
         consume: async () => {
           log.consumed++;
