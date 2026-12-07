@@ -7,6 +7,7 @@ import {
   sameTotals,
   toPosition,
 } from './nbt-parse.js';
+import { recoveryScenarios } from './recovery-scenarios.js';
 
 // Superflat 1.21.1: bedrock -64, dirt -63..-62, grass -61; players stand at y = -60.
 export const STAND = -60;
@@ -2683,6 +2684,7 @@ export const scenarios = [
       'Inventory, the row, and Pos are unchanged 5 s later; mode stays agent and the same lease runs wait 1',
     ],
   },
+  ...recoveryScenarios,
   {
     id: 'criteria-total',
     lane: 34,
