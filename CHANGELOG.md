@@ -6,6 +6,8 @@ Changes being prepared for the initial experimental release. Acceptance is track
 
 ### Changed
 
+- When the last pickaxe breaks during a cobblestone collection, the server bot now fails with Fabric's message, "Collection stopped because no pickaxe remains.", after the same bounded return. It no longer breaks another block by hand when the inventory still lists the pickaxe its last dig broke. A new `tool-loss-collect` lifecycle scenario checks this on the bot and adds it to the Fabric checklist.
+
 - The release-candidate workflow now verifies the full offline Bot run and three packaged Fabric suites against one ZIP and uploads a combined review report with the commit and archive SHA-256.
 
 - Fabric takeover checks share the development client's display in CI and stop with a setup error if the runner cannot focus the window or the client stays paused. Release-candidate prechecks now verify five pit and eating recovery scenarios against the packaged ZIP alongside the fast and takeover suites.

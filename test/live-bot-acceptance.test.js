@@ -22,6 +22,7 @@ import {
   eatingAttempts,
   eatingGaps,
   SLOW_BREAD,
+  WORN_PICKAXE,
 } from '../scripts/live-acceptance/scenarios.js';
 import {
   createRunDirectory,
@@ -452,7 +453,7 @@ function fakeWorld({ start = { x: 0.5, y: -60, z: 0.5 } } = {}) {
     if (verb === 'data' && rest[0] === 'get' && rest[1] === 'block')
       return `${rest[2]}, ${rest[3]}, ${rest[4]} has the following block data: [${world.chest.map((item, slot) => `{count: ${item.count}, Slot: ${slot}b, id: "${item.id}"}`).join(', ')}]`;
     if (verb === 'data' && rest[0] === 'get' && rest.at(-1) === 'Inventory')
-      return `${BOT} has the following entity data: [${world.inventory.map((item, slot) => `{count: ${item.count}, Slot: ${slot}b, id: "${item.id}"}`).join(', ')}]`;
+      return `${BOT} has the following entity data: [${world.inventory.map((item, slot) => `{count: ${item.count}, Slot: ${slot}b, id: "${item.id}"${item.damage === undefined ? '' : `, components: {"minecraft:damage": ${item.damage}}`}}`).join(', ')}]`;
     if (verb === 'data' && rest[0] === 'get' && rest.at(-1) === 'UUID')
       return `${BOT} has the following entity data: [I; ${world.uuid?.join(', ') ?? '1, -2, 3, 4'}]`;
     if (verb === 'list')
@@ -482,8 +483,13 @@ function fakeWorld({ start = { x: 0.5, y: -60, z: 0.5 } } = {}) {
     }
     if (verb === 'give') {
       // Like the server, a large give fills stacks of 64.
+      const damage = /\[minecraft:damage=(\d+)\]/.exec(rest[1]);
       for (let left = Number(rest[2]); left > 0; left -= 64)
-        world.inventory.push({ id: rest[1].replace(/\[.*$/, ''), count: Math.min(64, left) });
+        world.inventory.push({
+          id: rest[1].replace(/\[.*$/, ''),
+          count: Math.min(64, left),
+          ...(damage && { damage: Number(damage[1]) }),
+        });
       return `Gave ${rest[2]} [Item] to ${BOT}`;
     }
     if (verb === 'clear') {
@@ -501,6 +507,8 @@ function fakeWorld({ start = { x: 0.5, y: -60, z: 0.5 } } = {}) {
     }
     if (verb === 'execute' && rest[0] === 'if' && rest[1] === 'block')
       return world.blocks[`${rest[2]} ${rest[3]} ${rest[4]}`] === rest[5] ? 'Test passed' : 'Test failed';
+    if (verb === 'execute' && rest[0] === 'if' && rest[1] === 'entity')
+      return world.groundDrops ? `Test passed, count: ${world.groundDrops}` : 'Test failed';
     return {
       fill: 'Successfully filled 9 block(s)',
       setblock: 'Changed the block at 1, 2, 3',
@@ -1182,6 +1190,97 @@ test('collect-full-inventory passes on an inventory-full failure the server conf
   assert.match(released.reason, /the session kept control/);
 });
 
+test('collect-tool-loss lists a worn pickaxe and the row reads, and runs in --fast on both backends', () => {
+  for (const backend of ['bot', 'fabric'])
+    assert.ok(
+      parseOptions(['--fast', '--backend', backend])
+        .scenarios.map(({ id }) => id)
+        .includes('collect-tool-loss'),
+      backend,
+    );
+  const [planned] = buildPlan(parseOptions(['--dry-run', '--scenario', 'collect-tool-loss'])).scenarios;
+  const { x } = laneOrigin(byId('collect-tool-loss').lane);
+  assert.equal(WORN_PICKAXE, 'minecraft:wooden_pickaxe[minecraft:damage=57]');
+  assert.deepEqual(planned.prepare.slice(-1), [`give ${BOT} ${WORN_PICKAXE} 1`]);
+  assert.ok(planned.fixture.includes(`fill ${x - 7} -60 -2 ${x - 7} -60 2 minecraft:cobblestone`));
+  for (let z = -2; z <= 2; z++)
+    assert.ok(planned.verify.includes(`execute if block ${x - 7} -60 ${z} minecraft:cobblestone`), String(z));
+  assert.ok(planned.verify.some((command) => command.startsWith('execute if entity @e[type=item,')));
+  assert.match(
+    formatPlan(buildPlan(parseOptions(['--dry-run', '--scenario', 'collect-tool-loss']))),
+    /\[collect-tool-loss\][\s\S]*two uses left/,
+  );
+});
+
+test('collect-tool-loss passes on the no-pickaxe failure the server confirms, under the same lease', async () => {
+  const scenario = byId('collect-tool-loss');
+  const { x } = laneOrigin(scenario.lane);
+  const start = { x: x + 0.5, y: -60, z: 0.5 };
+  const MESSAGE = 'Collection stopped because no pickaxe remains. Inventory: 2/5. Returned to the starting point.';
+  const run = async ({
+    held = 2,
+    ground = 0,
+    mined = 2,
+    message = MESSAGE,
+    mode = 'agent',
+    keepPickaxe = false,
+    backend,
+  } = {}) => {
+    const world = fakeWorld({ start });
+    for (let z = -2; z <= 2; z++) world.blocks[`${x - 7} -60 ${z}`] = 'minecraft:cobblestone';
+    const behaviors = {
+      collect: async (action) => {
+        assert.deepEqual(action, { type: 'collect', block: 'cobblestone', count: 5 });
+        assert.deepEqual(
+          world.inventory.map(({ id, damage }) => ({ id, damage })),
+          [{ id: 'minecraft:wooden_pickaxe', damage: 57 }],
+        );
+        world.inventory = [
+          ...(keepPickaxe ? world.inventory : []),
+          ...(held ? [{ id: 'minecraft:cobblestone', count: held }] : []),
+        ];
+        for (let z = -2; z < -2 + mined; z++) delete world.blocks[`${x - 7} -60 ${z}`];
+        world.groundDrops = ground;
+        world.mode = mode;
+        world.job = { status: 'failed', message };
+        throw new Error(message);
+      },
+      wait: async () => ({ status: 'completed', message: 'Wait finished.' }),
+    };
+    const deps = fakeDeps(world, { behaviors });
+    deps.connect = async () => Object.assign(world.adapter(behaviors), { leaseId: 'lease-1' });
+    deps.startFabricClient = deps.startBot;
+    return runScenario(scenario, env(world, deps, backend ? { backend } : {}));
+  };
+  const failed = (result) => result.checks.filter((check) => !check.pass).map(({ name }) => name);
+  const passed = await run();
+  assert.equal(passed.status, 'pass', JSON.stringify(failed(passed)));
+  // The bot before the fix: the tool check's own message, not Fabric's.
+  const oldMessage = await run({
+    message:
+      'A suitable harvesting tool is required to collect cobblestone; cobblestone needs a pickaxe. Inventory: 2/5. Returned to the starting point.',
+  });
+  assert.equal(oldMessage.status, 'fail');
+  assert.match(oldMessage.reason, /no pickaxe remains/);
+  // Either backend can walk away before the last drop can be picked up; the report must still match the server.
+  const dropCheck = 'the reported count agrees with the server, and the 2 drops are held or left beside the row';
+  const oneHeld = { held: 1, ground: 1, message: MESSAGE.replace('2/5', '1/5') };
+  for (const backend of [undefined, 'fabric']) {
+    assert.equal((await run({ backend, ...oneHeld })).status, 'pass', String(backend));
+    assert.deepEqual(failed(await run({ backend, held: 1, ground: 1 })), [dropCheck], String(backend));
+    assert.deepEqual(failed(await run({ backend, ...oneHeld, ground: 0 })), [dropCheck], String(backend));
+  }
+  assert.equal((await run({ backend: 'fabric' })).status, 'pass');
+  // Fabric reports no return trip when collection ended within reach of the start.
+  assert.equal((await run({ backend: 'fabric', message: MESSAGE.replace('Returned to', 'At') })).status, 'pass');
+  const minedMore = await run({ mined: 3 });
+  assert.deepEqual(failed(minedMore), [
+    'the pickaxe mined exactly 2 blocks: 3 of the 5 row blocks are still cobblestone',
+  ]);
+  assert.match((await run({ keepPickaxe: true })).reason, /no pickaxe/);
+  assert.match((await run({ mode: 'manual' })).reason, /the session kept control/);
+});
+
 test('low-health-retreat passes when the server confirms the retreat home and fails when the player stays away', async () => {
   const scenario = byId('low-health-retreat');
   const { x } = laneOrigin(scenario.lane);
@@ -1678,6 +1777,7 @@ test('--fast dry-run includes short offline scenarios and excludes pits and mode
       'cobblestone-hostiles-dimension',
       'low-health-retreat',
       'collect-full-inventory',
+      'collect-tool-loss',
       'criteria-total',
       'criteria-total-stale',
       'criteria-waypoint',

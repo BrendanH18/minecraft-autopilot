@@ -761,11 +761,26 @@ export class MineflayerDriver {
         const blockId = this.bot.registry.blocksByName[name]?.id;
         if (blockId === undefined) throw new Error(`Block ${name} is unavailable in this Minecraft version.`);
         const harvestTools = this.bot.registry.blocksByName[name].harvestTools;
-        const requireTool = () => {
-          if (harvestTools && !this.bot.inventory.items().some((item) => harvestTools[item.type]))
-            throw new Error(`A suitable harvesting tool is required to collect ${name}; cobblestone needs a pickaxe.`);
+        // A tool whose last use a dig spent. The server removes it, but the inventory can still list it when the next
+        // dig starts, which would then break a block by hand and lose its drop.
+        let spent = null;
+        const isSpent = (item) =>
+          !!spent &&
+          item.slot === spent.slot &&
+          item.type === spent.type &&
+          item.durabilityUsed === spent.durabilityUsed;
+        const usable = (item) => !!item && !!harvestTools[item.type] && !isSpent(item);
+        // Once the inventory shows the tool gone, a spare later moved into its slot is not the spent one.
+        const forgetSpent = () => {
+          if (spent && !this.bot.inventory.items().some(isSpent)) spent = null;
         };
-        requireTool();
+        const hasTool = () => {
+          if (!harvestTools) return true;
+          forgetSpent();
+          return this.bot.inventory.items().some(usable);
+        };
+        if (!hasTool())
+          throw new Error(`A suitable harvesting tool is required to collect ${name}; cobblestone needs a pickaxe.`);
         const count = () =>
           this.bot.inventory
             .items()
@@ -799,7 +814,9 @@ export class MineflayerDriver {
         try {
           while (count() < target) {
             miningSignal.throwIfAborted();
-            requireTool();
+            // The same message as Fabric when the last pickaxe breaks mid-collection (cobblestone is the only target
+            // that needs a tool).
+            if (!hasTool()) throw new Error('Collection stopped because no pickaxe remains.');
             if (!hasRoom()) throw inventoryFull();
             const positions = this.bot.findBlocks({ matching: blockId, maxDistance: 48, count: 64 });
             positions.sort((a, b) => a.distanceTo(this.bot.entity.position) - b.distanceTo(this.bot.entity.position));
@@ -813,8 +830,16 @@ export class MineflayerDriver {
               await this.approach(position, step, patient);
               const block = this.bot.blockAt(position);
               if (!block || block.type !== blockId) continue;
-              const tool = this.bot.pathfinder.bestHarvestTool(block);
+              forgetSpent();
+              let tool = this.bot.pathfinder.bestHarvestTool(block);
+              // The pathfinder can pick the spent tool; use a spare instead. Never break a block that needs a tool by
+              // hand: with none usable, the next pass reports the missing tool.
+              if (harvestTools && !usable(tool)) tool = this.bot.inventory.items().find(usable);
+              if (harvestTools && !tool) continue;
               if (tool) await this.abortable(() => this.bot.equip(tool, 'hand'), step);
+              // Judge the item actually in hand: equipping can move the tool to another slot, or it can break meanwhile.
+              const held = harvestTools && this.bot.heldItem !== undefined ? this.bot.heldItem : tool;
+              if (harvestTools && !usable(held)) continue;
               if (!this.bot.canDigBlock(block)) {
                 failed.add(position.toString());
                 continue;
@@ -822,7 +847,15 @@ export class MineflayerDriver {
               // Items picked up on the way can take the last slot; never break a block whose drop cannot be kept.
               if (!hasRoom()) continue;
               const before = count();
+              const lastUse =
+                harvestTools &&
+                (held.maxDurability ?? this.bot.registry.items[held.type]?.maxDurability ?? Infinity) -
+                  (held.durabilityUsed ?? 0) <=
+                  1 &&
+                !held.enchants?.some((enchant) => enchant.name === 'unbreaking') &&
+                !held.componentMap?.has('unbreakable');
               await this.abortable(() => this.bot.dig(block), step);
+              if (lastUse) spent = { slot: held.slot, type: held.type, durabilityUsed: held.durabilityUsed };
               // A drop the inventory cannot take is not worth walking to; the next pass reports the full inventory.
               if (hasRoom()) await this.pickUpDrop(position, () => count() > before, step);
               onProgress(`Inventory: ${count()}/${target}`);

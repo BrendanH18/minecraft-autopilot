@@ -29,6 +29,7 @@ const registry = minecraftData('1.21.1');
 const { Recipe } = recipeLoader(registry);
 const ids = {
   sand: registry.blocksByName.sand.id,
+  cobblestone: registry.blocksByName.cobblestone.id,
   chest: registry.blocksByName.chest.id,
   log: registry.itemsByName.oak_log.id,
 };
@@ -130,12 +131,15 @@ const RIGS = {
       'dimension',
       'takeover-while-stopping',
       'inventory-full',
+      'tool-loss',
     ]),
     create(t, scenario) {
       let clock = 0;
       const activity = scenario.interrupts;
       const bot = new EventEmitter();
-      const held = { bread: 4, oak_log: 130, sand: 0 };
+      // Tool loss mines cobblestone with the only pickaxe; every other collection mines sand by hand.
+      const mined = scenario.transition === 'tool-loss' ? 'cobblestone' : 'sand';
+      const held = { bread: 4, oak_log: 130, [mined]: 0, ...(mined === 'cobblestone' && { wooden_pickaxe: 1 }) };
       const stored = { oak_log: activity === 'withdraw' ? 200 : 0 };
       const sand = new Vec3(3, 64, 0);
       const chest = new Vec3(2, 64, 2);
@@ -259,7 +263,8 @@ const RIGS = {
         },
         pathfinder: {
           thinkTimeout: 5000,
-          bestHarvestTool: () => null,
+          bestHarvestTool: () =>
+            held.wooden_pickaxe ? { type: registry.itemsByName.wooden_pickaxe.id, slot: 36, durabilityUsed: 57 } : null,
           goto: walk,
           setMovements(value) {
             movements = value;
@@ -269,12 +274,12 @@ const RIGS = {
           },
         },
         findBlocks: ({ matching }) => [
-          ...([matching].flat().includes(ids.sand) ? [sand] : []),
+          ...([matching].flat().includes(ids[mined]) ? [sand] : []),
           ...([matching].flat().includes(ids.chest) ? [chest] : []),
         ],
         blockAt: (position) =>
           position.equals(sand)
-            ? { type: ids.sand, name: 'sand', position, boundingBox: 'block' }
+            ? { type: ids[mined], name: mined, position, boundingBox: 'block' }
             : position.equals(chest)
               ? {
                   type: ids.chest,
@@ -297,10 +302,11 @@ const RIGS = {
           digging?.(new Error('Digging aborted'));
           digging = null;
         },
+        // Equipping food stays pending like a real server reply; equipping the pickaxe answers at once.
         equip: () => {
           log.equips++;
           reached.emit('equip');
-          return later();
+          return activity === 'eat' ? later() : Promise.resolve();
         },
         consume: async () => {
           log.consumed++;
@@ -385,7 +391,7 @@ const RIGS = {
           const point = at && milestone(at);
           if (name === 'goto') harness.start(owner, { type: 'goto', x: 50, y: 64, z: 0 });
           if (name === 'collect' || name === 'collect-recovery')
-            harness.start(owner, { type: 'collect', block: 'sand', count: 2 });
+            harness.start(owner, { type: 'collect', block: mined, count: 2 });
           if (name === 'eat') harness.start(owner, { type: 'eat' });
           if (name === 'deposit') harness.start(owner, { type: 'deposit', item: 'oak_log' });
           if (name === 'withdraw') harness.start(owner, { type: 'withdraw', item: 'oak_log' });
@@ -415,10 +421,17 @@ const RIGS = {
             dug?.();
             digging = dug = null;
           },
+          // The pickaxe breaks on the block it finishes, whose drop is still picked up.
+          toolLoss() {
+            held.wooden_pickaxe = 0;
+            held.cobblestone++;
+            dug?.();
+            digging = dug = null;
+          },
         },
         observables: () => ({
           movement: `${bot.entity.position}/${log.steps}/${log.trips.length}`,
-          mining: `${log.digs}/${held.sand}/${log.trips.filter((trip) => trip.canDig).length}`,
+          mining: `${log.digs}/${held[mined]}/${log.trips.filter((trip) => trip.canDig).length}`,
           consumption: `${log.consumed}/${held.bread}`,
           deposit: `${log.batches}/${stored.oak_log}`,
           withdraw: `${log.batches}/${stored.oak_log}`,
@@ -467,6 +480,10 @@ const TRIGGERS = {
   'inventory-full': (rig) => {
     rig.trigger.inventoryFull();
     return until(() => rig.harness.job?.status !== 'running', 'collection to stop on the full inventory');
+  },
+  'tool-loss': (rig) => {
+    rig.trigger.toolLoss();
+    return until(() => rig.harness.job?.status !== 'running', 'collection to stop once no pickaxe remains');
   },
 };
 

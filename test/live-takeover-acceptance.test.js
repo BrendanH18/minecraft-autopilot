@@ -138,6 +138,13 @@ test('the takeover dry run lists each scenario with known console replies, its o
   assert.ok(byId['f8-deposit'].prepare.includes('give LiveFabric minecraft:oak_log 320'));
   assert.equal(byId['f8-deposit'].verify.filter((command) => command.startsWith('data get block')).length, 2);
   assert.deepEqual(byId['inventory-full-collect'].during, ['give LiveFabric minecraft:dirt 64']);
+  assert.deepEqual(byId['tool-loss-collect'].during, []);
+  assert.ok(
+    byId['tool-loss-collect'].prepare.includes('give LiveFabric minecraft:wooden_pickaxe[minecraft:damage=57] 1'),
+  );
+  assert.equal(byId['tool-loss-collect'].verify.filter((command) => /minecraft:cobblestone$/.test(command)).length, 5);
+  assert.match(byId['tool-loss-collect'].actions[1], /first cobblestone is held.*nothing is sent: the pickaxe breaks/);
+  assert.match(byId['tool-loss-collect'].actions.at(-1), /the same lease then runs wait 1/);
   const text = formatPlan(plan);
   for (const id of takeoverIds) assert.ok(text.includes(`[${id}]`), id);
   assert.match(text, /never evidence for a RELEASE\.md box/);
@@ -364,6 +371,90 @@ test('a scripted F8 takeover passes on matching bridge and server evidence and f
       'independently: no further blocks broken (`data get entity <player> Inventory` item counts stay the same 5 s apart)',
     ],
   );
+});
+
+test('tool-loss-collect passes when the worn pickaxe breaks and the server agrees, and fails if mining goes on', async () => {
+  const scenario = takeoverScenarios.find(({ id }) => id === 'tool-loss-collect');
+  const plan = scenario.plan({ bot: 'LiveFabric', lane: scenario.lane });
+  const { x } = plan.origin;
+  const MESSAGE = 'Collection stopped because no pickaxe remains. Inventory: 2/5. Returned to the starting point.';
+  const run = async ({ breaks = true, keepsMining = false, east = 0, message = MESSAGE } = {}) => {
+    let clock = 0;
+    const world = { mode: 'manual', job: null, cobblestone: 0, pickaxe: true, rowLeft: 5 };
+    const checks = [];
+    let pending = null;
+    const adapter = () => {
+      const self = {
+        leaseId: null,
+        async execute(action) {
+          self.leaseId ??= 'lease-1';
+          world.mode = 'agent';
+          if (action.type === 'wait') return { status: 'completed', message: 'Wait finished.' };
+          assert.deepEqual(action, { type: 'collect', block: 'cobblestone', count: 5 });
+          world.job = { id: 'job-1', type: 'collect', status: 'running', message: 'Inventory: 1/5' };
+          world.cobblestone = 1;
+          world.rowLeft = 4;
+          return new Promise((resolve, reject) => {
+            pending = { resolve, reject };
+          });
+        },
+        async close() {},
+      };
+      return self;
+    };
+    const ctx = {
+      bot: 'LiveFabric',
+      now: () => clock,
+      sleep: async (ms) => {
+        clock += ms;
+        if (world.job?.status === 'running' && breaks) {
+          world.cobblestone = 2;
+          world.rowLeft = 3;
+          world.pickaxe = false;
+          world.job = { ...world.job, status: 'failed', message };
+          pending.reject(new Error(message));
+          // Mining that goes on after the failure shows between the reads 1 s and 5 s after it.
+        } else if (keepsMining && ms === 5000) world.cobblestone++;
+      },
+      step: async (_name, fn) => fn(),
+      note() {},
+      check: (name, pass, detail) => checks.push({ name, pass: !!pass, detail }),
+      connect: async () => adapter(),
+      bridge: {
+        observe: async () => ({
+          mode: world.mode,
+          stopping: false,
+          paused: false,
+          job: world.job,
+          inventory: [{ name: 'minecraft:cobblestone', count: world.cobblestone }],
+        }),
+      },
+      server: {
+        position: async () => ({ x: x + 0.5 - east, y: -60, z: 0.5 }),
+        inventory: async () => [
+          ...(world.pickaxe ? [{ id: 'minecraft:wooden_pickaxe', count: 1 }] : []),
+          ...(world.cobblestone ? [{ id: 'minecraft:cobblestone', count: world.cobblestone }] : []),
+        ],
+        testBlock: async (cell, block) => block === 'minecraft:cobblestone' && cell.z + 2 >= 5 - world.rowLeft,
+        command: async () => 'ok',
+      },
+    };
+    await scenario.run(ctx, plan);
+    return checks.filter((check) => !check.pass).map(({ name }) => name);
+  };
+  assert.deepEqual(await run(), []);
+  const failed = await run({ breaks: false });
+  assert.ok(failed.some((name) => /bridge shows the transition/.test(name)));
+  assert.deepEqual(await run({ keepsMining: true }), [
+    'independently: no further blocks broken (`data get entity <player> Inventory` item counts stay the same 5 s apart)',
+  ]);
+  // The reported return must agree with server Pos: a claimed return far from the start fails, an honest failure passes.
+  const returnCheck =
+    'the reported return agrees with server Pos (≤ 2.5 blocks from the start, or > 2 for a failed return)';
+  assert.deepEqual(await run({ east: 6 }), [returnCheck]);
+  const stranded = MESSAGE.replace('Returned to the starting point', 'Could not return to the starting point');
+  assert.deepEqual(await run({ east: 6, message: stranded }), []);
+  assert.deepEqual(await run({ message: stranded }), [returnCheck]);
 });
 
 test('storage screen-close and emergency-stop scenarios hold the screen open via a client property', () => {

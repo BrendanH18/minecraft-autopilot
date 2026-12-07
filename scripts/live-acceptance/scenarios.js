@@ -39,6 +39,8 @@ export const RELEASE = {
     'RELEASE.md: "With the packaged Fabric mod, force failed food consumption while hungry and low on health. Verify eating backoff, retreat, and action/retreat deadlines ..." (Fabric gate; the interruption cases are the takeover scenarios)',
   fullInventory:
     'docs/LIFECYCLE-SCENARIOS.md: inventory-full-collect (the job fails on its own and the session keeps control; Fabric checklist item)',
+  toolLoss:
+    'docs/LIFECYCLE-SCENARIOS.md: tool-loss-collect (the last pickaxe breaks, the job fails on its own and the session keeps control; Fabric checklist item, the "tool loss" case of docs/ROADMAP.md v0.1 critical path item 3)',
   // Not a v0.1 gate: the month 4 roadmap item, checked against independent server reads.
   criteria:
     'docs/ROADMAP.md: month 4 richer criteria (item totals across inventory and storage, a waypoint radius, a time budget); supplemental, not a v0.1 release gate',
@@ -1575,6 +1577,43 @@ function fullInventoryPlan({ bot, lane }) {
   };
 }
 
+// A wooden pickaxe lasts 59 uses; at damage 57 it breaks on the second block it mines, and that block still drops.
+const WOODEN_PICKAXE = 'minecraft:wooden_pickaxe';
+const WORN_PICKAXE_DAMAGE = 57;
+export const WORN_PICKAXE = `${WOODEN_PICKAXE}[minecraft:damage=${WORN_PICKAXE_DAMAGE}]`;
+const PICKAXE_USES = 2;
+const TOOL_LOSS_COUNT = 5;
+
+// Cobblestone item entities near the lane: a drop the player did not pick up.
+const groundCobblestone = (o) =>
+  `@e[type=item,x=${o.x},y=${STAND},z=${o.z},distance=..32,nbt={Item:{id:"${COBBLESTONE}"}}]`;
+/**
+ * Five cobblestone blocks in a north-south row seven blocks west (beyond reach from the start, so the bounded return is
+ * a real trip); the player holds nothing but a wooden pickaxe with two uses left.
+ */
+function toolLossPlan({ bot, lane }) {
+  const o = laneOrigin(lane);
+  const start = center(point(o, 0, STAND, 0));
+  const row = Array.from({ length: TOOL_LOSS_COUNT }, (_, index) => point(o, -7, STAND, index - 2));
+  const area = `${at(o, -9, STAND, -4)} ${at(o, 3, STAND + 3, 4)}`;
+  return {
+    origin: o,
+    points: { start, row },
+    held: { [WOODEN_PICKAXE]: 1 },
+    reads: [
+      ...row.map(({ x, y, z }) => `execute if block ${x} ${y} ${z} ${COBBLESTONE}`),
+      `execute if entity ${groundCobblestone(o)}`,
+    ],
+    fixture: [
+      forceload(o, 'add'),
+      `fill ${area} air`,
+      `fill ${at(o, -7, STAND, -2)} ${at(o, -7, STAND, 2)} ${COBBLESTONE}`,
+    ],
+    prepare: [...resetPlayer(bot), teleport(bot, start), `give ${bot} ${WORN_PICKAXE} 1`],
+    cleanup: [...resetPlayer(bot), `fill ${area} air`, killDrops(o), forceload(o, 'remove')],
+  };
+}
+
 const serverValue = async (ctx, command) => parseDataReply(await ctx.server.command(command))?.value;
 
 /** Server reads of the player's bread, vitals, and position. */
@@ -1987,6 +2026,122 @@ async function runCollectFullInventory(ctx, plan) {
     server: after.totals,
   });
   ctx.check('the session kept control (mode agent)', state.mode === 'agent' && !!leaseId, { mode: state.mode });
+  const next = await ctx.step('bridge: wait 1 under the same lease', async () => {
+    try {
+      const job = await adapter.execute({ type: 'wait', seconds: 1 });
+      return { settled: 'completed', message: job.message, leaseId: adapter.leaseId };
+    } catch (error) {
+      return { settled: 'rejected', message: error.message, leaseId: adapter.leaseId };
+    }
+  });
+  ctx.check('the same lease runs the next action', next.settled === 'completed' && next.leaseId === leaseId, {
+    next,
+    leaseId,
+  });
+}
+
+const TOOL_LOSS = new RegExp(
+  `^Collection stopped because no pickaxe remains\\. Inventory: (\\d+)/${TOOL_LOSS_COUNT}\\. (Returned to the starting point|At the starting point|Could not return to the starting point(?: in time)?)\\.$`,
+);
+
+async function runToolLossCollect(ctx, plan) {
+  const { start, row } = plan.points;
+  const read = async () => {
+    const inventory = await ctx.server.inventory();
+    let blocks = 0;
+    for (const cell of row) if (await ctx.server.testBlock(cell, COBBLESTONE)) blocks++;
+    // `execute if entity` answers "Test passed, count: N" or "Test failed".
+    const ground = /count: (\d+)/.exec(await ctx.server.command(`execute if entity ${groundCobblestone(plan.origin)}`));
+    return {
+      totals: itemTotals(inventory),
+      pickaxes: inventory
+        .filter((item) => /_pickaxe$/.test(item.id))
+        .map((item) => ({ id: item.id, damage: item.components?.['minecraft:damage'] ?? 0 })),
+      blocks,
+      groundDrops: ground ? Number(ground[1]) : 0,
+      position: await ctx.server.position(),
+    };
+  };
+  const before = await ctx.step('independent baseline (Inventory, the cobblestone row, Pos)', read);
+  ctx.check(
+    `server inventory holds only a wooden pickaxe at damage ${WORN_PICKAXE_DAMAGE} (two uses left), and all ${row.length} row blocks are cobblestone`,
+    sameTotals(before.totals, plan.held) &&
+      before.pickaxes.length === 1 &&
+      before.pickaxes[0].damage === WORN_PICKAXE_DAMAGE &&
+      before.blocks === row.length &&
+      before.groundDrops === 0,
+    before,
+  );
+  // One bridge client throughout, so the follow-up action shows the same lease goes on.
+  const adapter = await ctx.connect();
+  const progress = [];
+  const started = ctx.now();
+  const outcome = await ctx.step(`bridge: collect cobblestone ${TOOL_LOSS_COUNT}`, async () => {
+    try {
+      const job = await adapter.execute(
+        { type: 'collect', block: 'cobblestone', count: TOOL_LOSS_COUNT },
+        { onProgress: (job) => progress.push({ atMs: ctx.now() - started, message: job.message }) },
+      );
+      return { settled: 'completed', message: job.message };
+    } catch (error) {
+      return { settled: 'rejected', message: error.message };
+    }
+  });
+  const durationMs = ctx.now() - started;
+  const leaseId = adapter.leaseId;
+  const state = await ctx.bridge.observe();
+  const after = await ctx.step('independent final state (Inventory, the cobblestone row, Pos)', read);
+  ctx.note('progress', progress);
+  ctx.note('outcome', { ...outcome, durationMs, job: state.job, mode: state.mode });
+  const message = TOOL_LOSS.exec(outcome.message ?? '');
+  const reported = message ? Number(message[1]) : null;
+  const held = after.totals[COBBLESTONE] ?? 0;
+  ctx.check(
+    'job failed on its own with "Collection stopped because no pickaxe remains. Inventory: N/5." and a return outcome',
+    outcome.settled === 'rejected' && state.job?.status === 'failed' && !!message,
+    { outcome, job: state.job },
+  );
+  ctx.check('the job ended long before the 180 s mining deadline', durationMs <= 90_000, { durationMs });
+  ctx.check(
+    `the pickaxe mined exactly ${PICKAXE_USES} blocks: ${row.length - PICKAXE_USES} of the ${row.length} row blocks are still cobblestone`,
+    after.blocks === row.length - PICKAXE_USES,
+    { blocks: after.blocks },
+  );
+  // Either backend can leave before the last drop is picked up (a new item can't be picked up for 10 ticks, and the
+  // bot gives up on a drop after a short wait), so the reported count must be the server's and no drop may vanish.
+  ctx.check(
+    `the reported count agrees with the server, and the ${PICKAXE_USES} drops are held or left beside the row`,
+    reported === held && held >= 1 && held + after.groundDrops === PICKAXE_USES,
+    { reported, server: held, groundDrops: after.groundDrops },
+  );
+  ctx.check(
+    'server inventory holds no pickaxe and nothing but the cobblestone',
+    after.pickaxes.length === 0 && sameTotals(after.totals, { [COBBLESTONE]: held }),
+    { after: after.totals, pickaxes: after.pickaxes },
+  );
+  const gap = distance(after.position, start);
+  if (message?.[2] === 'Returned to the starting point' || message?.[2] === 'At the starting point')
+    ctx.check('reported return agrees with server Pos (≤ 2.5 blocks)', gap <= 2.5, { distance: gap });
+  else
+    ctx.check(
+      'reported failed return agrees with server Pos (> 2 blocks)',
+      message?.[2]?.startsWith('Could not return to the starting point') && gap > 2,
+      { message: outcome.message, distance: gap },
+    );
+  ctx.check('bridge inventory agrees with the server', sameTotals(bridgeItemTotals(state.inventory), after.totals), {
+    bridge: bridgeItemTotals(state.inventory),
+    server: after.totals,
+  });
+  ctx.check('the session kept control (mode agent)', state.mode === 'agent' && !!leaseId, { mode: state.mode });
+  await ctx.sleep(5000);
+  const later = await ctx.step('independent reads 5 s later', read);
+  ctx.check(
+    'no further mining or movement: Inventory, the cobblestone row, and Pos match 5 s apart',
+    sameTotals(later.totals, after.totals) &&
+      later.blocks === after.blocks &&
+      distance(later.position, after.position) <= 0.2,
+    { after, later },
+  );
   const next = await ctx.step('bridge: wait 1 under the same lease', async () => {
     try {
       const job = await adapter.execute({ type: 'wait', seconds: 1 });
@@ -2498,6 +2653,26 @@ export const scenarios = [
       'the reported return agrees with server Pos',
       'server inventory holds exactly 64 logs, the axe, and all cobblestone; the bridge agrees',
       'mode stays agent and the same lease runs wait 1',
+    ],
+  },
+  {
+    id: 'collect-tool-loss',
+    lane: 39,
+    title:
+      'The last pickaxe breaks while mining for a cobblestone quota: the job fails on its own and the session keeps control',
+    release: [RELEASE.toolLoss],
+    plan: toolLossPlan,
+    run: runToolLossCollect,
+    actions: [
+      `bridge: collect cobblestone ${TOOL_LOSS_COUNT} holding only a wooden pickaxe with two uses left, beside a row of ${TOOL_LOSS_COUNT} cobblestone blocks seven blocks west`,
+      'read Inventory, the row, and Pos when the job ends and 5 s later',
+      'bridge: wait 1 under the same lease',
+    ],
+    expect: [
+      `job fails with "Collection stopped because no pickaxe remains. Inventory: N/${TOOL_LOSS_COUNT}." well before the 180 s mining deadline`,
+      'the reported return agrees with server Pos',
+      `server inventory holds no pickaxe; the reported cobblestone count matches the server, and held plus dropped is ${PICKAXE_USES}; ${TOOL_LOSS_COUNT - PICKAXE_USES} row blocks remain; the bridge agrees`,
+      'Inventory, the row, and Pos are unchanged 5 s later; mode stays agent and the same lease runs wait 1',
     ],
   },
   {

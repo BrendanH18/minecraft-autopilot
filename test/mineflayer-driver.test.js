@@ -597,6 +597,77 @@ test('a broken pickaxe stops partial cobblestone collection and returns from the
   assert.equal(bot.inventory.items().find((item) => item.name === 'cobblestone').count, 1);
 });
 
+test('the dig that spends the last pickaxe use ends cobblestone collection even if the inventory still lists it', async (t) => {
+  const { driver, bot, controller, digs } = collectionFixture(t, { material: 'cobblestone' });
+  const { registry } = bot;
+  // One use left, and the server's update removing it has not arrived: the inventory keeps listing it.
+  const pickaxe = { name: 'stone_pickaxe', type: registry.itemsByName.stone_pickaxe.id, count: 1, slot: 37 };
+  Object.assign(pickaxe, { durabilityUsed: registry.itemsByName.stone_pickaxe.maxDurability - 1 });
+  let mined = 0;
+  bot.inventory.items = () => [pickaxe, ...(mined ? [{ name: 'cobblestone', count: mined, slot: 36 }] : [])];
+  bot.pathfinder.bestHarvestTool = () => pickaxe;
+  bot.findBlocks = () => [new Vec3(3, 63, 0)];
+  bot.dig = async () => {
+    digs.push(bot.entity.position.clone());
+    mined++;
+  };
+  await assert.rejects(
+    driver.execute({ type: 'collect', block: 'cobblestone', count: 2 }, { signal: controller.signal, onProgress() {} }),
+    /^Error: Collection stopped because no pickaxe remains\. Inventory: 1\/2\. Returned to the starting point\.$/,
+  );
+  assert.equal(digs.length, 1, 'no block is broken by hand after the pickaxe breaks');
+});
+
+test('an unbreakable pickaxe with one use left keeps cobblestone collection going', async (t) => {
+  const { driver, bot, controller } = collectionFixture(t, { material: 'cobblestone' });
+  const { registry } = bot;
+  const pickaxe = { name: 'stone_pickaxe', type: registry.itemsByName.stone_pickaxe.id, count: 1, slot: 37 };
+  Object.assign(pickaxe, {
+    durabilityUsed: registry.itemsByName.stone_pickaxe.maxDurability - 1,
+    componentMap: new Map([['unbreakable', {}]]),
+  });
+  let mined = 0;
+  bot.inventory.items = () => [pickaxe, ...(mined ? [{ name: 'cobblestone', count: mined, slot: 36 }] : [])];
+  bot.pathfinder.bestHarvestTool = () => pickaxe;
+  bot.findBlocks = () => [new Vec3(3, 63, 0)];
+  bot.dig = async () => {
+    mined++;
+  };
+  const result = await driver.execute(
+    { type: 'collect', block: 'cobblestone', count: 2 },
+    { signal: controller.signal, onProgress() {} },
+  );
+  assert.match(result.message, /Collected requested items/);
+});
+
+test('a spare pickaxe keeps cobblestone collection going after the listed one spends its last use', async (t) => {
+  const { driver, bot, controller, digs } = collectionFixture(t, { material: 'cobblestone' });
+  const { registry } = bot;
+  const type = registry.itemsByName.stone_pickaxe.id;
+  const worn = { name: 'stone_pickaxe', type, count: 1, slot: 36 };
+  Object.assign(worn, { durabilityUsed: registry.itemsByName.stone_pickaxe.maxDurability - 1 });
+  const spare = { name: 'stone_pickaxe', type, count: 1, slot: 37, durabilityUsed: 0 };
+  let mined = 0;
+  const equipped = [];
+  // The broken pickaxe stays listed, and the pathfinder keeps preferring it.
+  bot.inventory.items = () => [worn, spare, ...(mined ? [{ name: 'cobblestone', count: mined, slot: 38 }] : [])];
+  bot.pathfinder.bestHarvestTool = () => worn;
+  bot.equip = async (item) => {
+    equipped.push(item.slot);
+  };
+  bot.findBlocks = () => [new Vec3(3, 63, 0)];
+  bot.dig = async () => {
+    digs.push(bot.entity.position.clone());
+    mined++;
+  };
+  const result = await driver.execute(
+    { type: 'collect', block: 'cobblestone', count: 2 },
+    { signal: controller.signal, onProgress() {} },
+  );
+  assert.match(result.message, /Collected requested items/);
+  assert.deepEqual(equipped, [36, 37]);
+});
+
 // The 180 s mining deadline is left in place: these must end on their own, well inside the test timeout.
 test('a collection that fills the inventory stops mining promptly and still returns from the pit', {
   timeout: 5000,
