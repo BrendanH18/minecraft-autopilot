@@ -186,7 +186,8 @@ report `Inventory: 2/5`, and a third block mined fails the scenario. The bot
 waits for each drop, so a drop left on the ground fails it too. Fabric starts
 its return on the first tick without a pickaxe and can leave before the last
 drop's pickup delay ends, so on Fabric the scenario requires only that the
-reported count matches the server and that held plus dropped is 2. The row is out of reach from the start, so the bounded
+reported count matches the server and that held plus dropped is 2
+([#112](https://github.com/BrendanH18/minecraft-autopilot/issues/112)). The row is out of reach from the start, so the bounded
 return is a real trip and the message ends "Returned to the starting point."
 (or "Could not return to the starting point." when server `Pos` agrees).
 
