@@ -1149,6 +1149,15 @@ export async function runTakeover(ctx, plan, spec, lifecycle) {
           Number(reported[1]) === (first.inventory[COBBLESTONE] ?? 0),
         { pickaxes, blocks, reported: reported?.[1] ?? null, server: first.inventory },
       );
+      const ending = /Inventory: \d+\/\d+\. (.+)\.$/.exec(state.job?.message ?? '')?.[1] ?? '';
+      const gap = distance(first.position, plan.points.start);
+      ctx.check(
+        'the reported return agrees with server Pos (≤ 2.5 blocks from the start, or > 2 for a failed return)',
+        /^(Returned to|At) the starting point$/.test(ending)
+          ? gap <= 2.5
+          : ending.startsWith('Could not return to the starting point') && gap > 2,
+        { ending, distance: gap },
+      );
       ctx.check(
         'the job failed within 30 s of the first cobblestone, not at the 180 s mining deadline',
         transitionAt - triggeredAt <= 30_000,

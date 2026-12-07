@@ -378,7 +378,7 @@ test('tool-loss-collect passes when the worn pickaxe breaks and the server agree
   const plan = scenario.plan({ bot: 'LiveFabric', lane: scenario.lane });
   const { x } = plan.origin;
   const MESSAGE = 'Collection stopped because no pickaxe remains. Inventory: 2/5. Returned to the starting point.';
-  const run = async ({ breaks = true, keepsMining = false } = {}) => {
+  const run = async ({ breaks = true, keepsMining = false, east = 0, message = MESSAGE } = {}) => {
     let clock = 0;
     const world = { mode: 'manual', job: null, cobblestone: 0, pickaxe: true, rowLeft: 5 };
     const checks = [];
@@ -411,8 +411,8 @@ test('tool-loss-collect passes when the worn pickaxe breaks and the server agree
           world.cobblestone = 2;
           world.rowLeft = 3;
           world.pickaxe = false;
-          world.job = { ...world.job, status: 'failed', message: MESSAGE };
-          pending.reject(new Error(MESSAGE));
+          world.job = { ...world.job, status: 'failed', message };
+          pending.reject(new Error(message));
           // Mining that goes on after the failure shows between the reads 1 s and 5 s after it.
         } else if (keepsMining && ms === 5000) world.cobblestone++;
       },
@@ -430,7 +430,7 @@ test('tool-loss-collect passes when the worn pickaxe breaks and the server agree
         }),
       },
       server: {
-        position: async () => ({ x: x + 0.5, y: -60, z: 0.5 }),
+        position: async () => ({ x: x + 0.5 - east, y: -60, z: 0.5 }),
         inventory: async () => [
           ...(world.pickaxe ? [{ id: 'minecraft:wooden_pickaxe', count: 1 }] : []),
           ...(world.cobblestone ? [{ id: 'minecraft:cobblestone', count: world.cobblestone }] : []),
@@ -448,6 +448,13 @@ test('tool-loss-collect passes when the worn pickaxe breaks and the server agree
   assert.deepEqual(await run({ keepsMining: true }), [
     'independently: no further blocks broken (`data get entity <player> Inventory` item counts stay the same 5 s apart)',
   ]);
+  // The reported return must agree with server Pos: a claimed return far from the start fails, an honest failure passes.
+  const returnCheck =
+    'the reported return agrees with server Pos (≤ 2.5 blocks from the start, or > 2 for a failed return)';
+  assert.deepEqual(await run({ east: 6 }), [returnCheck]);
+  const stranded = MESSAGE.replace('Returned to the starting point', 'Could not return to the starting point');
+  assert.deepEqual(await run({ east: 6, message: stranded }), []);
+  assert.deepEqual(await run({ message: stranded }), [returnCheck]);
 });
 
 test('storage screen-close and emergency-stop scenarios hold the screen open via a client property', () => {
