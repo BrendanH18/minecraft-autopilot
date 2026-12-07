@@ -191,6 +191,8 @@ Changes being prepared for the initial experimental release. Acceptance is track
 
 ### Fixed
 
+- When the last pickaxe breaks during a cobblestone collection, Fabric now picks up the drop of the block that broke it before returning. It used to start the return at once and could leave that cobblestone on the ground. The server bot now walks to a drop that landed out of reach, too. The `collect-tool-loss` scenario and the `tool-loss-collect` takeover item now require both drops held and none on the ground. ([#112](https://github.com/BrendanH18/minecraft-autopilot/issues/112))
+
 - Fabric `home` now walks into the saved home block, and an inventory inspection walks back into the block it started in. Both used to stop as soon as the player was within 1.75 blocks, which could be half way up a step. The planner's final inspection then counted the step below as "returned", and each retried inspection started where the last stopped, so `inspect-preserves-home` ended five blocks from home ([#78](https://github.com/BrendanH18/minecraft-autopilot/issues/78)). If Baritone can't enter the home block, `home` still finishes beside it.
 - Fabric: F8, or opening the pause menu or inventory, between storage stacks no longer gets lost. Each container screen the agent opened cleared the pending key press before the end of the tick, or replaced the player's menu, so the deposit or withdrawal went on. The takeover binding now acts when the key arrives, and the player's menu returns control as it opens.
 - A new session at the death screen is refused with "Your character is dead. Respawn manually", not "Minecraft is paused", because Fabric's death screen also reports paused.

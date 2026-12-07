@@ -143,6 +143,7 @@ test('the takeover dry run lists each scenario with known console replies, its o
     byId['tool-loss-collect'].prepare.includes('give LiveFabric minecraft:wooden_pickaxe[minecraft:damage=57] 1'),
   );
   assert.equal(byId['tool-loss-collect'].verify.filter((command) => /minecraft:cobblestone$/.test(command)).length, 5);
+  assert.ok(byId['tool-loss-collect'].verify.some((command) => command.startsWith('execute if entity @e[type=item,')));
   assert.match(byId['tool-loss-collect'].actions[1], /first cobblestone is held.*nothing is sent: the pickaxe breaks/);
   assert.match(byId['tool-loss-collect'].actions.at(-1), /the same lease then runs wait 1/);
   const text = formatPlan(plan);
@@ -378,9 +379,9 @@ test('tool-loss-collect passes when the worn pickaxe breaks and the server agree
   const plan = scenario.plan({ bot: 'LiveFabric', lane: scenario.lane });
   const { x } = plan.origin;
   const MESSAGE = 'Collection stopped because no pickaxe remains. Inventory: 2/5. Returned to the starting point.';
-  const run = async ({ breaks = true, keepsMining = false, east = 0, message = MESSAGE } = {}) => {
+  const run = async ({ breaks = true, keepsMining = false, east = 0, left = 0, message = MESSAGE } = {}) => {
     let clock = 0;
-    const world = { mode: 'manual', job: null, cobblestone: 0, pickaxe: true, rowLeft: 5 };
+    const world = { mode: 'manual', job: null, cobblestone: 0, pickaxe: true, rowLeft: 5, ground: 0 };
     const checks = [];
     let pending = null;
     const adapter = () => {
@@ -408,7 +409,8 @@ test('tool-loss-collect passes when the worn pickaxe breaks and the server agree
       sleep: async (ms) => {
         clock += ms;
         if (world.job?.status === 'running' && breaks) {
-          world.cobblestone = 2;
+          world.cobblestone = 2 - left;
+          world.ground = left;
           world.rowLeft = 3;
           world.pickaxe = false;
           world.job = { ...world.job, status: 'failed', message };
@@ -436,7 +438,10 @@ test('tool-loss-collect passes when the worn pickaxe breaks and the server agree
           ...(world.cobblestone ? [{ id: 'minecraft:cobblestone', count: world.cobblestone }] : []),
         ],
         testBlock: async (cell, block) => block === 'minecraft:cobblestone' && cell.z + 2 >= 5 - world.rowLeft,
-        command: async () => 'ok',
+        command: async (command) =>
+          command.startsWith('execute if entity @e[type=item,') && world.ground
+            ? `Test passed, count: ${world.ground}`
+            : 'ok',
       },
     };
     await scenario.run(ctx, plan);
@@ -455,6 +460,10 @@ test('tool-loss-collect passes when the worn pickaxe breaks and the server agree
   const stranded = MESSAGE.replace('Returned to the starting point', 'Could not return to the starting point');
   assert.deepEqual(await run({ east: 6, message: stranded }), []);
   assert.deepEqual(await run({ message: stranded }), [returnCheck]);
+  // A drop left on the ground fails (#112), even when the reported count matches the server.
+  const dropCheck =
+    'independently: no pickaxe is left, it mined exactly two of the five row blocks, the server holds both drops and none is left on the ground, and the reported count is the server cobblestone';
+  assert.deepEqual(await run({ left: 1, message: MESSAGE.replace('2/5', '1/5') }), [dropCheck]);
 });
 
 test('storage screen-close and emergency-stop scenarios hold the screen open via a client property', () => {

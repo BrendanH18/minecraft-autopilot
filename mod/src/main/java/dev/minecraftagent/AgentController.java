@@ -27,6 +27,7 @@ import net.minecraft.client.network.ClientPlayerEntity;
 import net.minecraft.client.option.KeyBinding;
 import net.minecraft.client.world.ClientWorld;
 import net.minecraft.component.DataComponentTypes;
+import net.minecraft.entity.ItemEntity;
 import net.minecraft.entity.mob.HostileEntity;
 import net.minecraft.item.Item;
 import net.minecraft.item.ItemStack;
@@ -86,6 +87,10 @@ public final class AgentController {
     private boolean returning;
     private CollectionReturn collectionReturn;
     private long returnStarted;
+    private boolean settling;
+    private long settleStarted;
+    private int settleCount;
+    private BlockPos settleGoal;
     private ClientWorld controlledWorld;
     private ClientPlayerEntity controlledPlayer;
     private boolean previousPauseOnLostFocus;
@@ -257,6 +262,7 @@ public final class AgentController {
         destination = goal;
         returning = false;
         collectionReturn = null;
+        settling = false;
         try {
             switch (type) {
                 case "set_home": {
@@ -468,8 +474,17 @@ public final class AgentController {
                 int have = inventoryCount(drop);
                 job.addProperty("message", "Inventory: " + have + "/" + targetCount);
                 if (have >= targetCount) beginReturn(now, CollectionReturn.quotaReached());
-                else if (string(action, "block").equals("cobblestone") && !hasPickaxe())
-                    beginReturn(now, CollectionReturn.failed("Collection stopped because no pickaxe remains."));
+                else if (settling) settleDrop(now, drop, have);
+                else if (string(action, "block").equals("cobblestone") && !hasPickaxe()) {
+                    // Stop mining at once, but pick up the drop of the block that broke the pickaxe before returning.
+                    stopMotion();
+                    BaritoneAPI.getSettings().allowBreak.value = false;
+                    settling = true;
+                    settleStarted = now;
+                    settleCount = have;
+                    settleGoal = null;
+                    settleDrop(now, drop, have);
+                }
                 // Checked every tick: mining stops as soon as no drop could be picked up, not at the 180 s deadline.
                 else if (!hasRoomFor(drop))
                     beginReturn(
@@ -549,10 +564,37 @@ public final class AgentController {
         if (recovering || (running() && Set.of("goto", "home").contains(string(action, "type")))) {
             BaritoneAPI.getSettings().allowBreak.value = recovering && collecting();
             baritone().getCustomGoalProcess().setGoalAndPath(travelGoal());
+        } else if (collecting() && settling) {
+            settleGoal = null; // The next tick walks to the drop again.
         } else if (collecting()) {
             BaritoneAPI.getSettings().allowBreak.value = true;
             if (returning) baritone().getCustomGoalProcess().setGoalAndPath(new GoalNear(collectStart, 1));
             else baritone().getMineProcess().mineByName(targetCount, "minecraft:" + string(action, "block"));
+        }
+    }
+
+    /** Bounded by {@link DropSettle}; takeover, stop, expiry, death and the collection deadline still end it at once. */
+    private void settleDrop(long now, String drop, int have) {
+        Item target = Registries.ITEM.get(Identifier.of("minecraft", drop));
+        ItemEntity nearest = null;
+        for (ItemEntity item : client.world.getEntitiesByClass(
+                ItemEntity.class,
+                client.player.getBoundingBox().expand(DropSettle.REACH),
+                entity -> entity.isAlive() && entity.getStack().isOf(target)))
+            if (nearest == null || item.squaredDistanceTo(client.player) < nearest.squaredDistanceTo(client.player))
+                nearest = item;
+        double distance = nearest == null ? Double.POSITIVE_INFINITY : nearest.distanceTo(client.player);
+        switch (DropSettle.step(now - settleStarted, have > settleCount, distance)) {
+            case DONE -> beginReturn(now, CollectionReturn.failed("Collection stopped because no pickaxe remains."));
+            case WALK -> {
+                // Never breaks a block: no pickaxe remains, and the drop lies in the space its block left.
+                BlockPos at = nearest.getBlockPos();
+                if (!at.equals(settleGoal)) {
+                    settleGoal = at;
+                    baritone().getCustomGoalProcess().setGoalAndPath(new GoalBlock(at));
+                }
+            }
+            case WAIT -> {}
         }
     }
 
@@ -561,6 +603,7 @@ public final class AgentController {
         stopMotion();
         endEating();
         resumeAfterEating = false;
+        settling = false;
         collectionReturn = reason;
         returning = true;
         returnStarted = now;

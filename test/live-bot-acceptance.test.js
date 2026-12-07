@@ -1262,13 +1262,16 @@ test('collect-tool-loss passes on the no-pickaxe failure the server confirms, un
   });
   assert.equal(oldMessage.status, 'fail');
   assert.match(oldMessage.reason, /no pickaxe remains/);
-  // Either backend can walk away before the last drop can be picked up; the report must still match the server.
-  const dropCheck = 'the reported count agrees with the server, and the 2 drops are held or left beside the row';
+  // Both backends pick up the drop of the block that broke the pickaxe (#112): a drop left on the ground fails, even
+  // when the reported count matches the server.
+  const dropCheck =
+    'the reported count agrees with the server, which holds both 2 drops, and none is left on the ground';
   const oneHeld = { held: 1, ground: 1, message: MESSAGE.replace('2/5', '1/5') };
   for (const backend of [undefined, 'fabric']) {
-    assert.equal((await run({ backend, ...oneHeld })).status, 'pass', String(backend));
+    assert.deepEqual(failed(await run({ backend, ...oneHeld })), [dropCheck], String(backend));
     assert.deepEqual(failed(await run({ backend, held: 1, ground: 1 })), [dropCheck], String(backend));
     assert.deepEqual(failed(await run({ backend, ...oneHeld, ground: 0 })), [dropCheck], String(backend));
+    assert.deepEqual(failed(await run({ backend, ground: 1 })), [dropCheck], String(backend));
   }
   assert.equal((await run({ backend: 'fabric' })).status, 'pass');
   // Fabric reports no return trip when collection ended within reach of the start.

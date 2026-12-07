@@ -650,7 +650,7 @@ const SCENARIOS = [
       action:
         'Call `minecraft_action` with `{"type":"collect","block":"cobblestone","count":5}` and let the pickaxe break on the second block.',
       expected:
-        'The job fails as soon as the pickaxe breaks, not at the 180 s mining deadline, after the bounded return to where collection started. The reported count matches the server; the second drop can stay on the ground if the player walks away before it can be picked up.',
+        'The job fails as soon as the pickaxe breaks, not at the 180 s mining deadline, after the bounded return to where collection started. The player picks up the drop of the block that broke the pickaxe before it returns: the reported count matches the server, and no cobblestone is left on the ground.',
       observe:
         'The `minecraft_action` result and `mc-agent job` (still `agent`); `data get entity <player> Inventory` shows no pickaxe and the reported cobblestone count; the next `minecraft_action` is accepted without taking control again.',
     },

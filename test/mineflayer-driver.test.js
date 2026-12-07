@@ -597,6 +597,38 @@ test('a broken pickaxe stops partial cobblestone collection and returns from the
   assert.equal(bot.inventory.items().find((item) => item.name === 'cobblestone').count, 1);
 });
 
+test('the drop of the block that broke the last pickaxe is walked to when it lands out of reach (#112)', async (t) => {
+  const { driver, bot, controller } = collectionFixture(t, { material: 'cobblestone' });
+  const pickaxe = { name: 'stone_pickaxe', type: bot.registry.itemsByName.stone_pickaxe.id, count: 1, slot: 37 };
+  let broken = false;
+  let held = 0;
+  bot.inventory.items = () => [
+    ...(broken ? [] : [pickaxe]),
+    ...(held ? [{ name: 'cobblestone', count: held, slot: 36 }] : []),
+  ];
+  bot.pathfinder.bestHarvestTool = () => (broken ? null : pickaxe);
+  bot.findBlocks = () => [new Vec3(3, 63, 0)];
+  // The drop scatters into the next block, beyond pickup range of the bot beside the mined one.
+  const scattered = new Vec3(4.8, 63, 1.3);
+  bot.dig = async () => {
+    broken = true;
+    bot.entities[7] = { name: 'item', position: scattered, getDroppedItem: () => ({ name: 'cobblestone' }) };
+  };
+  const goto = bot.pathfinder.goto;
+  bot.pathfinder.goto = async (goal) => {
+    await goto(goal);
+    if (bot.entities[7] && bot.entity.position.floored().equals(scattered.floored())) {
+      delete bot.entities[7];
+      held++;
+    }
+  };
+  await assert.rejects(
+    driver.execute({ type: 'collect', block: 'cobblestone', count: 5 }, { signal: controller.signal, onProgress() {} }),
+    /^Error: Collection stopped because no pickaxe remains\. Inventory: 1\/5\. Returned to the starting point\.$/,
+  );
+  assert.deepEqual(bot.entities, {}, 'the drop was picked up');
+});
+
 test('the dig that spends the last pickaxe use ends cobblestone collection even if the inventory still lists it', async (t) => {
   const { driver, bot, controller, digs } = collectionFixture(t, { material: 'cobblestone' });
   const { registry } = bot;

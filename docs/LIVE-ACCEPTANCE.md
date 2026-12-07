@@ -164,7 +164,7 @@ Ctrl+C stops the current scenario, cleans up its fixture even with `--keep-serve
 | `low-health-retreat` | Easy difficulty, natural regeneration off, full health and food. `set_home`, `goto` 16 blocks east, `wait 60`, then `damage <player> 13` while it runs. | Server `Health` ≤ 8 and never regenerates; the wait job reports "Low health: retreating home" and fails with "Action interrupted for survival" within 60 s; server `Pos` within 2 blocks of home; mode stays `agent`. | Pre-check for the Fabric eating gate (retreat). |
 | `eat-retreat-timeout` | As `eat-timeout`, plus `set_home`, `goto` 24 blocks east, and a bedrock shell around home (`fill … minecraft:bedrock hollow`). `wait 120`; `damage` while it runs; once the retreat starts, food is lowered to 12 or less. Long-running: not in `--fast`. | Fabric: automatic eating attempts keep failing during the retreat, and the job fails with "Survival retreat timed out." 60 s (± 2 s) after the retreat started. Bot: its retreat runs without the eating reflex and fails with "Action interrupted for survival" within 60 s; the reported failure's distance agrees with server `Pos`. Both: server `Pos` outside the shell, the shell intact, 8 bread and food not raised. | Pre-check for the Fabric eating gate (retreat deadline while eating fails). |
 | `collect-full-inventory` | An iron axe, 34 full cobblestone stacks and 58 oak logs fill every main slot, leaving room for six logs; an 18-log patch five blocks west. `collect oak_log 8`, then `wait 1` with the same bridge client. | The job fails on its own with "Inventory full; collected 6 of 8 oak_log. Inventory: 64/66." long before the 180 s mining deadline; the reported return agrees with server `Pos`; the server shows exactly 64 logs, the axe and every cobblestone; the bridge agrees; mode stays `agent` and the same lease runs `wait 1`. | Both backends of the [`inventory-full-collect`](LIFECYCLE-SCENARIOS.md) row. |
-| `collect-tool-loss` | Five cobblestone blocks in a row seven blocks west, out of reach from the start; the player holds only a wooden pickaxe with two uses left (`minecraft:wooden_pickaxe[minecraft:damage=57]`). `collect cobblestone 5`, then `wait 1` with the same bridge client. | The pickaxe breaks on the second block, which still drops. The job fails on its own with "Collection stopped because no pickaxe remains. Inventory: N/5." long before the 180 s mining deadline; the reported return agrees with server `Pos`; the server shows no pickaxe, the reported cobblestone count, held plus dropped is 2, and 3 of the 5 row blocks; the bridge agrees; inventory, row and `Pos` are unchanged 5 s later; mode stays `agent` and the same lease runs `wait 1`. | Both backends of the [`tool-loss-collect`](LIFECYCLE-SCENARIOS.md) row. |
+| `collect-tool-loss` | Five cobblestone blocks in a row seven blocks west, out of reach from the start; the player holds only a wooden pickaxe with two uses left (`minecraft:wooden_pickaxe[minecraft:damage=57]`). `collect cobblestone 5`, then `wait 1` with the same bridge client. | The pickaxe breaks on the second block, which still drops. The job fails on its own with "Collection stopped because no pickaxe remains. Inventory: N/5." long before the 180 s mining deadline; the reported return agrees with server `Pos`; the server shows no pickaxe, the reported 2 cobblestone, none left on the ground, and 3 of the 5 row blocks; the bridge agrees; inventory, row and `Pos` are unchanged 5 s later; mode stays `agent` and the same lease runs `wait 1`. | Both backends of the [`tool-loss-collect`](LIFECYCLE-SCENARIOS.md) row. |
 
 ### Eating, retreat, full inventory and tool loss
 
@@ -182,12 +182,14 @@ eating attempt and the retreat.
 `collect-tool-loss` checks the `tool-loss-collect` checklist row on both
 backends the same way. A wooden pickaxe lasts 59 uses, so at damage 57 it
 breaks on the second block it mines and that block still drops; a third block
-mined fails the scenario. Either backend can leave before the last drop is
-picked up (a new item can't be picked up for 10 ticks; Fabric starts its return
-on the first tick without a pickaxe, and the bot gives up on a drop after a
-short wait), so the scenario requires that the reported count matches the
-server and that held plus dropped is 2
-([#112](https://github.com/BrendanH18/minecraft-autopilot/issues/112)). The row is out of reach from the start, so the bounded
+mined fails the scenario. A new item can't be picked up for 10 ticks and can
+land out of reach, so both backends pick up the drop of the block that broke
+the pickaxe before they return: Fabric stops mining and walks to matching drops
+near the player for up to 1.5 s, and the bot walks into the block where a
+scattered drop lies
+([#112](https://github.com/BrendanH18/minecraft-autopilot/issues/112)). The
+scenario requires both drops held, none left on the ground, and a reported
+count that matches the server. The row is out of reach from the start, so the bounded
 return is a real trip and the message ends "Returned to the starting point."
 (or "Could not return to the starting point." when server `Pos` agrees).
 
