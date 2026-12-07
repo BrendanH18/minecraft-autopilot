@@ -88,3 +88,24 @@ export function describeMissing(missing) {
     })
     .join(' and ');
 }
+
+/**
+ * The `craft --dry-run` preview: whole crafts for at least `count` of `item` and the ingredients held items cover or
+ * lack. `item` is a namespaced craftable output; `inventory` lists held stacks ({ name, count }).
+ */
+export function previewCraft(item, count, inventory) {
+  const recipe = RECIPES[item];
+  if (!recipe) throw new Error(`${item} is not a supported crafting output.`);
+  const batches = craftsFor(recipe, count);
+  const plan = planCraft(recipe, batches, inventory);
+  return {
+    item,
+    requested: count,
+    batches,
+    yieldPerBatch: recipe.yield,
+    plannedOutput: batches * recipe.yield,
+    requiresCraftingTable: recipe.table,
+    ingredientsFromInventory: plan.consume,
+    missingIngredients: plan.missing,
+  };
+}

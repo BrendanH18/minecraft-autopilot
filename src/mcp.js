@@ -2,6 +2,7 @@ import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import { z } from 'zod';
 import { actionSchema, positionSchema } from './protocol.js';
+import { collectWithRecovery, recoveryOptions } from './collect-recovery.js';
 import {
   inventoryView,
   nearbyView,
@@ -125,11 +126,21 @@ export async function serveMcp(adapter) {
     'minecraft_action',
     {
       description:
-        'Execute one bounded gameplay action and wait for its result. Requires prior minecraft_take_control. collect adds items to current inventory. deposit stores an item in the nearest chest or barrel within 16 blocks; its result names that container (x, y, z) and its contents just before the deposit (before). withdraw takes an item from the chest or barrel within 16 blocks last seen holding it, else one not yet opened; its result names the container and its contents before the transfer. craft makes at least count of one allowlisted item (planks, stick, crafting_table, torch, chest, furnace, wooden and stone pickaxe, axe, shovel); chests, furnaces, and tools need a crafting table within 16 blocks, and a held one is placed automatically. inspect_storage reopens previously observed storage and returns to its starting position; pass containers (1 to 16 block positions opened this session) to reopen only those, for example the ones a task deposited into. Home is scoped to the world, account, and dimension.',
-      inputSchema: { action: actionSchema },
+        'Execute one bounded gameplay action and wait for its result. Requires prior minecraft_take_control. collect adds items to current inventory. deposit stores an item in the nearest chest or barrel within 16 blocks; its result names that container (x, y, z) and its contents just before the deposit (before). withdraw takes an item from the chest or barrel within 16 blocks last seen holding it, else one not yet opened; its result names the container and its contents before the transfer. craft makes at least count of one allowlisted item (planks, stick, crafting_table, torch, chest, furnace, wooden and stone pickaxe, axe, shovel); chests, furnaces, and tools need a crafting table within 16 blocks, and a held one is placed automatically. inspect_storage reopens previously observed storage and returns to its starting position; pass containers (1 to 16 block positions opened this session) to reopen only those, for example the ones a task deposited into. Home is scoped to the world, account, and dimension. Optional recovery (collect only, off by default): storeWhenFull stores every held stack of the collected item in the nearest chest or barrel within 16 blocks when the inventory fills and continues, at most 3 trips; replaceTool withdraws a pickaxe from storage within 16 blocks, else crafts a stone or wooden one from held items, when the last pickaxe breaks, then continues, once. The recovered result reports collected, stored, each container used (x, y, z, before), and any replacement; a failure keeps the progress in its message.',
+      inputSchema: {
+        action: actionSchema,
+        recovery: z
+          .object({ storeWhenFull: z.boolean().optional(), replaceTool: z.boolean().optional() })
+          .strict()
+          .optional()
+          .describe('collect only: opt-in recovery from a full inventory or a broken last pickaxe'),
+      },
     },
-    wrap(async ({ action }, extra) => {
+    wrap(async ({ action, recovery }, extra) => {
       if (!adapter.leaseId || adapter.leaseError) throw new Error('Use minecraft_take_control first.');
+      const options = recoveryOptions(recovery);
+      if (options && action.type !== 'collect') throw new Error('recovery applies to collect actions only.');
+      if (options) return collectWithRecovery(adapter, action, { ...options, signal: extra.signal });
       return adapter.execute(action, { signal: extra.signal });
     }),
   );
