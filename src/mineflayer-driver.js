@@ -694,30 +694,13 @@ export class MineflayerDriver {
 
   // A drop falls straight down from the mined block; walk to where it lands rather than to the block, which may be in the air.
   // An uncollected drop is not a failure, so give up after a few seconds and keep collecting.
-  async pickUpDrop(position, name, collected, signal) {
+  async pickUpDrop(position, collected, signal) {
     let landing = position;
     while (landing.y > position.y - 16 && this.bot.blockAt(landing.offset(0, -1, 0))?.boundingBox === 'empty')
       landing = landing.offset(0, -1, 0);
     const bounded = AbortSignal.any([signal, AbortSignal.timeout(5000)]);
     await this.goTo(landing, bounded).catch(() => signal.throwIfAborted());
-    const wait = async () => {
-      for (let waited = 0; !collected() && waited < 750; waited += 250) await delay(250, undefined, { signal });
-    };
-    await wait();
-    // The drop can scatter out of pickup range of a bot that stood beside the block; walk into the block it lies in.
-    // Without this, the drop of the block that broke the last pickaxe stayed on the ground (#112).
-    const drop =
-      !collected() &&
-      Object.values(this.bot.entities ?? {}).find(
-        (entity) =>
-          entity.name === 'item' &&
-          entity.position?.distanceTo(position) <= 4 &&
-          entity.getDroppedItem?.()?.name === name,
-      );
-    if (!drop) return;
-    const at = drop.position.floored();
-    await this.goTo(at, bounded, this.movements, { exactNode: at }).catch(() => signal.throwIfAborted());
-    await wait();
+    for (let waited = 0; !collected() && waited < 750; waited += 250) await delay(250, undefined, { signal });
   }
 
   async returnFromCollection(start, signal) {
@@ -874,7 +857,7 @@ export class MineflayerDriver {
               await this.abortable(() => this.bot.dig(block), step);
               if (lastUse) spent = { slot: held.slot, type: held.type, durabilityUsed: held.durabilityUsed };
               // A drop the inventory cannot take is not worth walking to; the next pass reports the full inventory.
-              if (hasRoom()) await this.pickUpDrop(position, name, () => count() > before, step);
+              if (hasRoom()) await this.pickUpDrop(position, () => count() > before, step);
               onProgress(`Inventory: ${count()}/${target}`);
             } catch (error) {
               miningSignal.throwIfAborted();
