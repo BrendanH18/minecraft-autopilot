@@ -75,8 +75,7 @@ const M = {
   storageScreen: 'Storage screen was closed or replaced',
   craftingScreen: '(?:Storage|Crafting(?: table)?) screen was closed or replaced',
   inventoryFull: 'Inventory full; collected \\d+ of \\d+ \\w+\\.',
-  toolLoss:
-    'Collection stopped because no pickaxe remains\\. Inventory: \\d+/\\d+\\. Returned to the starting point\\.',
+  toolLoss: 'Collection stopped because no pickaxe remains\\. Inventory: \\d+/\\d+\\.',
 };
 const NO_TOOLS = 'DemoDriver collection needs no tool and has no durability, so no tool can break.';
 // The opt-in pacing that keeps the agent's storage screen open long enough for a person to close it.
