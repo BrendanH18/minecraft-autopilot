@@ -764,16 +764,19 @@ export class MineflayerDriver {
         // A tool whose last use a dig spent. The server removes it, but the inventory can still list it when the next
         // dig starts, which would then break a block by hand and lose its drop.
         let spent = null;
-        const usable = (item) =>
-          !!item &&
-          !!harvestTools[item.type] &&
-          !(
-            spent &&
-            item.slot === spent.slot &&
-            item.type === spent.type &&
-            item.durabilityUsed === spent.durabilityUsed
-          );
-        const hasTool = () => !harvestTools || this.bot.inventory.items().some(usable);
+        const isSpent = (item) =>
+          !!spent &&
+          item.slot === spent.slot &&
+          item.type === spent.type &&
+          item.durabilityUsed === spent.durabilityUsed;
+        const usable = (item) => !!item && !!harvestTools[item.type] && !isSpent(item);
+        const hasTool = () => {
+          if (!harvestTools) return true;
+          const items = this.bot.inventory.items();
+          // Once the inventory shows the tool gone, a spare later moved into its slot is not the spent one.
+          if (spent && !items.some(isSpent)) spent = null;
+          return items.some(usable);
+        };
         if (!hasTool())
           throw new Error(`A suitable harvesting tool is required to collect ${name}; cobblestone needs a pickaxe.`);
         const count = () =>
