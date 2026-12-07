@@ -94,8 +94,8 @@ test('review-bot groups coverage and prefers the latest attempt over older attem
   });
   for (const id of ['collection-pit-recovery', 'bot-mining-timeout'])
     assert.equal(gate(id).offline.find(({ id }) => id === 'recovery-timeout').status, 'pass');
-  // The bot runs of the Fabric eating and full-inventory checks, and the richer-criteria scenarios, belong to no bot
-  // gate; they are listed separately.
+  // The bot runs of the Fabric eating, full-inventory and tool-loss checks, and the richer-criteria scenarios, belong
+  // to no bot gate; they are listed separately.
   assert.deepEqual(
     report.supplemental.map(({ id }) => id),
     [
@@ -103,6 +103,7 @@ test('review-bot groups coverage and prefers the latest attempt over older attem
       'low-health-retreat',
       'eat-retreat-timeout',
       'collect-full-inventory',
+      'collect-tool-loss',
       'criteria-total',
       'criteria-total-stale',
       'criteria-waypoint',

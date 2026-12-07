@@ -23,6 +23,7 @@ export const TRANSITIONS = deep({
     'Control is taken back and a new session is requested before the interrupted native work has settled.',
   'inventory-full':
     'The inventory runs out of room for the collection target: no empty main slot and no partial stack of it with space.',
+  'tool-loss': 'The last tool the collection target needs (a pickaxe for cobblestone) breaks or leaves the inventory.',
 });
 
 export const ACTIVITIES = deep({
@@ -74,7 +75,10 @@ const M = {
   storageScreen: 'Storage screen was closed or replaced',
   craftingScreen: '(?:Storage|Crafting(?: table)?) screen was closed or replaced',
   inventoryFull: 'Inventory full; collected \\d+ of \\d+ \\w+\\.',
+  toolLoss:
+    'Collection stopped because no pickaxe remains\\. Inventory: \\d+/\\d+\\. Returned to the starting point\\.',
 };
+const NO_TOOLS = 'DemoDriver collection needs no tool and has no durability, so no tool can break.';
 // The opt-in pacing that keeps the agent's storage screen open long enough for a person to close it.
 const STORAGE_PACING =
   "With `-Dminecraftagent.storageStepDelayTicks=20` added to the launcher profile's JVM arguments (it holds each chest screen open 1 s before its stack moves; without it the screen closes within a frame), run ";
@@ -624,6 +628,32 @@ const SCENARIOS = [
         'The job fails within seconds of the last slot filling rather than at the 180 s mining deadline, after the bounded return to where collection started.',
       observe:
         'The `minecraft_action` result and `mc-agent job` (still `agent`); the next `minecraft_action` is accepted without taking control again.',
+    },
+  },
+  {
+    id: 'tool-loss-collect',
+    title: 'The last pickaxe breaks while mining for a cobblestone quota',
+    transition: 'tool-loss',
+    interrupts: 'collect',
+    automated: ['mineflayer'],
+    manual: ['fabric'],
+    gaps: { demo: NO_TOOLS },
+    expect: {
+      mode: 'agent',
+      job: { status: 'failed', message: M.toolLoss },
+      halts: ['mining', 'movement'],
+      stoppingWindow: false,
+      next: { lease: 'same' },
+    },
+    fabric: {
+      setup:
+        'Stand beside a row of at least five cobblestone blocks (`/fill`), holding no cobblestone and no pickaxe except a wooden one with two uses left: `/give <player> minecraft:wooden_pickaxe[minecraft:damage=57]`. From an MCP client, call `minecraft_take_control`.',
+      action:
+        'Call `minecraft_action` with `{"type":"collect","block":"cobblestone","count":5}` and let the pickaxe break on the second block.',
+      expected:
+        'The job fails as soon as the pickaxe breaks, not at the 180 s mining deadline, after the bounded return to where collection started. The reported count matches the server; Fabric can leave the second drop on the ground if it walks away before the drop can be picked up.',
+      observe:
+        'The `minecraft_action` result and `mc-agent job` (still `agent`); `data get entity <player> Inventory` shows no pickaxe and the reported cobblestone count; the next `minecraft_action` is accepted without taking control again.',
     },
   },
 ];

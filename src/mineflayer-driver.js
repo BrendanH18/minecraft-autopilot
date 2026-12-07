@@ -761,11 +761,9 @@ export class MineflayerDriver {
         const blockId = this.bot.registry.blocksByName[name]?.id;
         if (blockId === undefined) throw new Error(`Block ${name} is unavailable in this Minecraft version.`);
         const harvestTools = this.bot.registry.blocksByName[name].harvestTools;
-        const requireTool = () => {
-          if (harvestTools && !this.bot.inventory.items().some((item) => harvestTools[item.type]))
-            throw new Error(`A suitable harvesting tool is required to collect ${name}; cobblestone needs a pickaxe.`);
-        };
-        requireTool();
+        const hasTool = () => !harvestTools || this.bot.inventory.items().some((item) => harvestTools[item.type]);
+        if (!hasTool())
+          throw new Error(`A suitable harvesting tool is required to collect ${name}; cobblestone needs a pickaxe.`);
         const count = () =>
           this.bot.inventory
             .items()
@@ -799,7 +797,9 @@ export class MineflayerDriver {
         try {
           while (count() < target) {
             miningSignal.throwIfAborted();
-            requireTool();
+            // The same message as Fabric when the last pickaxe breaks mid-collection (cobblestone is the only target
+            // that needs a tool).
+            if (!hasTool()) throw new Error('Collection stopped because no pickaxe remains.');
             if (!hasRoom()) throw inventoryFull();
             const positions = this.bot.findBlocks({ matching: blockId, maxDistance: 48, count: 64 });
             positions.sort((a, b) => a.distanceTo(this.bot.entity.position) - b.distanceTo(this.bot.entity.position));

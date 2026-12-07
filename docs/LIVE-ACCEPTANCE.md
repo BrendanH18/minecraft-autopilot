@@ -47,7 +47,7 @@ runs.
 Agents run it in Boat through the [Boat check script](DEVELOPMENT.md#boat-checks),
 which also copies the results back:
 `scripts/boat-check.sh --fetch .runtime/live-acceptance -- npm run acceptance:bot -- --accept-eula --fast`.
-A `--fast` run now covers 32 scenarios. Before the combined total-and-waypoint
+A `--fast` run now covers 33 scenarios. Before the combined total-and-waypoint
 scenario was added, a run took about 6 minutes in Boat: the 27 before the
 [richer-criteria scenarios](#totals-waypoints-and-time-budgets) took 4 min 12 s on
 26 November 2026, and those four add about 1 min 40 s. A full offline `--all` run took about 13.5 minutes with 28
@@ -164,8 +164,9 @@ Ctrl+C stops the current scenario, cleans up its fixture even with `--keep-serve
 | `low-health-retreat` | Easy difficulty, natural regeneration off, full health and food. `set_home`, `goto` 16 blocks east, `wait 60`, then `damage <player> 13` while it runs. | Server `Health` ≤ 8 and never regenerates; the wait job reports "Low health: retreating home" and fails with "Action interrupted for survival" within 60 s; server `Pos` within 2 blocks of home; mode stays `agent`. | Pre-check for the Fabric eating gate (retreat). |
 | `eat-retreat-timeout` | As `eat-timeout`, plus `set_home`, `goto` 24 blocks east, and a bedrock shell around home (`fill … minecraft:bedrock hollow`). `wait 120`; `damage` while it runs; once the retreat starts, food is lowered to 12 or less. Long-running: not in `--fast`. | Fabric: automatic eating attempts keep failing during the retreat, and the job fails with "Survival retreat timed out." 60 s (± 2 s) after the retreat started. Bot: its retreat runs without the eating reflex and fails with "Action interrupted for survival" within 60 s; the reported failure's distance agrees with server `Pos`. Both: server `Pos` outside the shell, the shell intact, 8 bread and food not raised. | Pre-check for the Fabric eating gate (retreat deadline while eating fails). |
 | `collect-full-inventory` | An iron axe, 34 full cobblestone stacks and 58 oak logs fill every main slot, leaving room for six logs; an 18-log patch five blocks west. `collect oak_log 8`, then `wait 1` with the same bridge client. | The job fails on its own with "Inventory full; collected 6 of 8 oak_log. Inventory: 64/66." long before the 180 s mining deadline; the reported return agrees with server `Pos`; the server shows exactly 64 logs, the axe and every cobblestone; the bridge agrees; mode stays `agent` and the same lease runs `wait 1`. | Both backends of the [`inventory-full-collect`](LIFECYCLE-SCENARIOS.md) row. |
+| `collect-tool-loss` | Five cobblestone blocks in a row seven blocks west, out of reach from the start; the player holds only a wooden pickaxe with two uses left (`minecraft:wooden_pickaxe[minecraft:damage=57]`). `collect cobblestone 5`, then `wait 1` with the same bridge client. | The pickaxe breaks on the second block, which still drops. The job fails on its own with "Collection stopped because no pickaxe remains. Inventory: 2/5." long before the 180 s mining deadline; the reported return agrees with server `Pos`; the server shows no pickaxe and exactly 2 cobblestone, none left on the ground (on Fabric, the reported count matches the server and held plus dropped is 2), and 3 of the 5 row blocks; the bridge agrees; inventory, row and `Pos` are unchanged 5 s later; mode stays `agent` and the same lease runs `wait 1`. | Both backends of the [`tool-loss-collect`](LIFECYCLE-SCENARIOS.md) row. |
 
-### Eating, retreat and full inventory
+### Eating, retreat, full inventory and tool loss
 
 `eat-timeout`, `low-health-retreat`, `eat-retreat-timeout` and
 `collect-full-inventory` pre-check the Fabric `fabric-eating-recovery` gate and
@@ -177,6 +178,17 @@ its cleanup restores peaceful, regeneration, full health and full food.
 Independent `foodLevel`, `Health`, `Inventory` and `Pos` reads back every
 check; the bridge's `survival` status is polled every 100 ms to time each
 eating attempt and the retreat.
+
+`collect-tool-loss` checks the `tool-loss-collect` checklist row on both
+backends the same way. A wooden pickaxe lasts 59 uses, so at damage 57 it
+breaks on the second block it mines; that block still drops, so the job must
+report `Inventory: 2/5`, and a third block mined fails the scenario. The bot
+waits for each drop, so a drop left on the ground fails it too. Fabric starts
+its return on the first tick without a pickaxe and can leave before the last
+drop's pickup delay ends, so on Fabric the scenario requires only that the
+reported count matches the server and that held plus dropped is 2. The row is out of reach from the start, so the bounded
+return is a real trip and the message ends "Returned to the starting point."
+(or "Could not return to the starting point." when server `Pos` agrees).
 
 The backends legitimately differ, and each scenario checks each backend's own
 behaviour:
@@ -374,7 +386,7 @@ opened containers, saved home or last job.
   `inspect-preserves-home` used to end five blocks from home
   ([#78](https://github.com/BrendanH18/minecraft-autopilot/issues/78)); its
   results now record the server `Pos` before each planner request.
-  On 26 November 2026 the four [survival scenarios](#eating-retreat-and-full-inventory)
+  On 26 November 2026 the four [survival scenarios](#eating-retreat-full-inventory-and-tool-loss)
   passed on the development client: two failed automatic eating attempts
   10.0 s apart, four failed attempts during a retreat that gave up 60.0 s after
   it started, and an inventory-full failure after exactly six logs.
@@ -414,7 +426,9 @@ scripts/boat-check.sh --fetch .runtime/live-acceptance -- npm run acceptance:fab
   loopback stand-in for Ollama, and is suspended with SIGSTOP. `mc-agent stop`
   and `mc-agent job` run as separate processes, `expiry-goto` kills
   `mc-agent goto` with SIGKILL, and server commands kill, kick, teleport to the
-  Nether or fill the last inventory slot.
+  Nether or fill the last inventory slot. In `tool-loss-collect` nothing is
+  sent: the wooden pickaxe it is given, with two uses left, breaks on its own
+  as it mines the second of five cobblestone blocks.
 - **A pausable proxy for the server's replies.** The takeover scenarios' client
   joins through a loopback TCP forwarder
   ([`scripts/live-acceptance/proxy.js`](../scripts/live-acceptance/proxy.js))
@@ -467,7 +481,7 @@ scripts/boat-check.sh --fetch .runtime/live-acceptance -- npm run acceptance:fab
   `menu-storage-close-withdraw` repeat up to four times when Escape opens the
   pause menu instead.
 - **Not in `--fast`.** Each scenario starts its own client, so `--takeover`
-  takes about 18 minutes in Boat (34 scenarios). On Fabric, `--all` includes them.
+  takes about 18 minutes in Boat (35 scenarios). On Fabric, `--all` includes them.
 - **Keyboard setup.** Boat installs Xvfb and xdotool. The runner and Fabric
   client share one display. Before a keyboard scenario, the runner focuses the
   Minecraft window and checks which window has input focus. If it cannot reach

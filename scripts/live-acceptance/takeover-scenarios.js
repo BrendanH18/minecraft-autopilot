@@ -5,7 +5,7 @@
 import { randomUUID } from 'node:crypto';
 import { HALTS, LIFECYCLE_SCENARIOS, describeExpectation } from '../../src/lifecycle-scenarios.js';
 import { bridgeItemTotals, distance, itemTotals, parseDataReply, sameTotals } from './nbt-parse.js';
-import { LOG, laneOrigin, STAND, scriptedPlanner } from './scenarios.js';
+import { LOG, laneOrigin, STAND, scriptedPlanner, WORN_PICKAXE } from './scenarios.js';
 
 // Lanes 40 and up, clear of the shared scenario table's lanes.
 export const FIRST_LANE = 40;
@@ -15,6 +15,7 @@ const BREAD = 'minecraft:bread';
 const PLANKS = 'minecraft:oak_planks';
 const CHEST = 'minecraft:chest';
 const SAND = 'minecraft:sand';
+const COBBLESTONE = 'minecraft:cobblestone';
 const RETURNING = /returning to where collection started/;
 const GOAL = 'Walk east along the lane.';
 export const MODEL = 'scripted-acceptance-planner';
@@ -112,6 +113,14 @@ export function takeoverPlan({ bot, lane }, fixture) {
         plan.hooks.fillLastSlot = `give ${bot} minecraft:dirt 64`;
       }
       break;
+    case 'cobblestone':
+      // Five cobblestone blocks in a row seven blocks west, out of reach from the start, and a wooden pickaxe with two
+      // uses left: it breaks on the second block, and the job fails after a real return trip.
+      plan.points.row = Array.from({ length: 5 }, (_, index) => point(o, -7, STAND, index - 2));
+      plan.fixture.push(`fill ${at(o, -7, STAND, -2)} ${at(o, -7, STAND, 2)} ${COBBLESTONE}`);
+      plan.reads.push(...plan.points.row.map(({ x, y, z }) => `execute if block ${x} ${y} ${z} ${COBBLESTONE}`));
+      plan.prepare.push(`give ${bot} ${WORN_PICKAXE} 1`);
+      break;
     case 'sand':
       // Two sand blocks ten blocks east: collection fails after both and returns to the start.
       plan.fixture.push(`fill ${at(o, 10, STAND, 0)} ${at(o, 10, STAND, 1)} ${SAND}`);
@@ -176,6 +185,10 @@ const ACTIVITIES = {
   collect: { text: () => 'bridge: collect oak_log 8 beside an 18-log patch' },
   'collect-full': { text: () => 'bridge: collect oak_log 8 with one free main inventory slot' },
   'collect-recovery': { text: () => 'bridge: collect sand 5 with two sand blocks ten blocks east' },
+  'collect-cobblestone': {
+    text: () =>
+      'bridge: collect cobblestone 5 holding only a wooden pickaxe with two uses left, beside five cobblestone blocks seven blocks west',
+  },
   eat: {
     text: (_plan, spec) =>
       `lower food to ${spec.food} or less (hunger effect, then effect clear), then bridge: eat with bread held`,
@@ -199,6 +212,7 @@ const READY_TEXT = {
   collect: 'once the first log is held (mining the next)',
   'collect-full': 'once the server shows the player walking to the logs',
   'collect-recovery': 'once the job reports "returning to where collection started"',
+  'collect-cobblestone': 'once the first cobblestone is held (the pickaxe breaks on the second block)',
   eat: 'as soon as the eat job is running (the animation lasts 1.6 s; retried up to 3 times if the food is eaten first)',
   deposit: 'once the first stack has left the inventory',
   withdraw: 'once the first stack is held',
@@ -228,6 +242,7 @@ const TRIGGERS = {
   death: { text: (plan) => `server: kill ${plan.bot}`, during: (plan) => [`kill ${plan.bot}`] },
   kick: { text: (plan) => `server: ${plan.hooks.kick}`, during: (plan) => [plan.hooks.kick] },
   fill: { text: (plan) => `server: ${plan.hooks.fillLastSlot}`, during: (plan) => [plan.hooks.fillLastSlot] },
+  wear: { text: () => 'nothing is sent: the pickaxe breaks on its own as it mines the second block' },
 };
 
 // Hold each deposit or withdrawal screen open for 20 client ticks so Escape can reach it and the stop CLI
@@ -326,6 +341,13 @@ const TABLE = [
     fixture: 'trees-full',
     activity: 'collect-full',
     trigger: 'fill',
+    release: 'takeover',
+  },
+  {
+    id: 'tool-loss-collect',
+    fixture: 'cobblestone',
+    activity: 'collect-cobblestone',
+    trigger: 'wear',
     release: 'takeover',
   },
   // The proxy holds the server's replies, so the agent's container opening stays unanswered across the stop.
@@ -657,6 +679,7 @@ async function startActivity(ctx, plan, spec, session) {
     collect: { type: 'collect', block: 'oak_log', count: 8 },
     'collect-full': { type: 'collect', block: 'oak_log', count: 8 },
     'collect-recovery': { type: 'collect', block: 'sand', count: 5 },
+    'collect-cobblestone': { type: 'collect', block: 'cobblestone', count: 5 },
     eat: { type: 'eat' },
     deposit: { type: 'deposit', item: 'oak_log' },
     withdraw: { type: 'withdraw', item: 'oak_log' },
@@ -678,6 +701,7 @@ async function startActivity(ctx, plan, spec, session) {
     collect: (state) => held(state, LOG) >= 1,
     'collect-full': null,
     'collect-recovery': (state) => RETURNING.test(state.job?.message ?? ''),
+    'collect-cobblestone': (state) => held(state, COBBLESTONE) >= 1,
     eat: () => true,
     deposit: (state) => held(state, LOG) < STACKS * 64,
     withdraw: (state) => held(state, LOG) >= 1,
@@ -756,6 +780,8 @@ async function trigger(ctx, plan, spec, handle) {
       return ctx.server.command(plan.hooks.kick);
     case 'fill':
       return ctx.server.command(plan.hooks.fillLastSlot);
+    case 'wear':
+      return { sent: null };
     default:
       throw new Error(`Unknown trigger ${spec.trigger}.`);
   }
@@ -993,7 +1019,8 @@ export async function runTakeover(ctx, plan, spec, lifecycle) {
       sent = await ctx.step(TRIGGERS[spec.trigger].text({ ...plan, bot: ctx.bot }), () =>
         trigger(ctx, plan, spec, handle),
       );
-      const timeoutMs = spec.trigger === 'suspend' || spec.trigger === 'kill' ? 20_000 : 10_000;
+      // A worn pickaxe breaks once the second block is mined, after walking to it if need be.
+      const timeoutMs = ['suspend', 'kill'].includes(spec.trigger) ? 20_000 : spec.trigger === 'wear' ? 30_000 : 10_000;
       after = await ctx.step('wait for the bridge to show the transition', () =>
         transition(ctx, expect, jobId, { timeoutMs }),
       );
@@ -1104,6 +1131,26 @@ export async function runTakeover(ctx, plan, spec, lifecycle) {
       });
       ctx.check(
         'the job failed within 30 s of the last slot filling, not at the 180 s mining deadline',
+        transitionAt - triggeredAt <= 30_000,
+        { afterMs: transitionAt - triggeredAt },
+      );
+    }
+    if (spec.trigger === 'wear') {
+      let blocks = 0;
+      for (const cell of plan.points.row) if (await ctx.server.testBlock(cell, COBBLESTONE)) blocks++;
+      // The read 1 s after the job ended is the one its reported count must match.
+      const reported = /Inventory: (\d+)\//.exec(state.job?.message ?? '');
+      const pickaxes = Object.keys(first.inventory).filter((id) => /_pickaxe$/.test(id));
+      ctx.check(
+        'independently: no pickaxe is left, it mined exactly two of the five row blocks, and the reported count is the server cobblestone',
+        pickaxes.length === 0 &&
+          blocks === plan.points.row.length - 2 &&
+          !!reported &&
+          Number(reported[1]) === (first.inventory[COBBLESTONE] ?? 0),
+        { pickaxes, blocks, reported: reported?.[1] ?? null, server: first.inventory },
+      );
+      ctx.check(
+        'the job failed within 30 s of the first cobblestone, not at the 180 s mining deadline',
         transitionAt - triggeredAt <= 30_000,
         { afterMs: transitionAt - triggeredAt },
       );
