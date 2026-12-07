@@ -2107,7 +2107,8 @@ async function runToolLossCollect(ctx, plan) {
     after.blocks === row.length - PICKAXE_USES,
     { blocks: after.blocks },
   );
-  // Both backends pick up the drop of the block that broke the pickaxe before returning (#112).
+  // Both backends try, within a short bound, to pick up the drop of the block that broke the pickaxe before returning
+  // (#112). This reads only the final state, so it checks that the drop was collected, not when.
   ctx.check(
     `the reported count agrees with the server, which holds both ${PICKAXE_USES} drops, and none is left on the ground`,
     reported === held && held === PICKAXE_USES && after.groundDrops === 0,

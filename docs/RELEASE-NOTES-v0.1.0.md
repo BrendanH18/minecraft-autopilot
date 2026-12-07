@@ -13,7 +13,7 @@ This is a preview. Expect rough edges, use it in worlds you don't mind changing,
 - **Experimental withdraw and craft.** `withdraw ITEM [COUNT]` takes items from a chest or barrel within 16 blocks. `craft ITEM COUNT` makes planks, sticks, crafting tables, torches, chests, furnaces, and wooden or stone pickaxes, axes and shovels, placing a held crafting table if none is nearby. `craft ... --dry-run` previews batches and shortages from your inventory.
 - **Local planner.** `mc-agent agent` runs a bounded Ollama loop that picks one checked, structured action at a time within step and time limits. It refuses premature `done` replies, repeated no-op actions, and overwriting a home you saved.
 - **MCP server.** `mc-agent mcp` gives an MCP client, such as Claude Code, 11 tools. The agent observes freely, but must explicitly take control before acting and release it afterwards.
-- **Independent verification.** `--verify-collect`, `--verify-home`, `--verify-deposit`, `--verify-withdraw`, `--verify-craft`, `--verify-total`, `--verify-waypoint` and `--verify-within` are checked against the game's actual state, not the model's description. Storage criteria reopen only the containers the task used. The run ends with `criteria_met`, or exits with code 2 if any criterion is unmet.
+- **Independent verification.** `--verify-collect`, `--verify-home`, `--verify-deposit`, `--verify-withdraw`, `--verify-craft`, `--verify-total`, `--verify-waypoint` and `--verify-within` are checked against the game's actual state, not the model's description. Deposit criteria reopen only the containers the task deposited into; when held items alone fall short, `--verify-total` counts stored items only after reopening every container opened in the session. The run ends with `criteria_met`, or exits with code 2 if a criterion is unmet or the step limit is reached first; cancellation, lost control and other errors exit with code 1 (see the [result table](USAGE.md#run-an-ollama-task)).
 - **Taking control back.** F8 or opening any game menu returns control in Fabric, and closing the menu does not resume the agent. Dying, disconnecting or changing dimension also returns control. `stop` ends any session from any terminal. If the controlling process dies, its lease expires after eight seconds and all activity stops.
 - **Verified packaging.** The installation ZIP holds the three mod jars, install instructions, the license, jar checksums and build metadata naming the source commit. The Fabric API and Baritone jars are unmodified, checksum-pinned releases.
 
@@ -66,7 +66,7 @@ TODO(release): Record the owner's answer to roadmap decision 3: do the October b
 
 ### Release gates on the candidate
 
-Each gate in the [release checklist](RELEASE.md#live-checks-required-before-shipping) that was still open when this draft was written. Fill in each row from its `mc-agent acceptance` session, or remove the row and list the gate under known issues if the release ships without it.
+Each gate in the [release checklist](RELEASE.md#live-checks-required-before-shipping) that was still open when this draft was written. Fill in each row from its `mc-agent acceptance` session. Every gate must pass before the tag, as RELEASE.md requires; if one can't, the release waits and the roadmap records the open gate.
 
 | Gate | Backend | Result |
 | --- | --- | --- |
