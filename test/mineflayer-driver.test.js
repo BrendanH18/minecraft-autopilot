@@ -618,6 +618,28 @@ test('the dig that spends the last pickaxe use ends cobblestone collection even 
   assert.equal(digs.length, 1, 'no block is broken by hand after the pickaxe breaks');
 });
 
+test('an unbreakable pickaxe with one use left keeps cobblestone collection going', async (t) => {
+  const { driver, bot, controller } = collectionFixture(t, { material: 'cobblestone' });
+  const { registry } = bot;
+  const pickaxe = { name: 'stone_pickaxe', type: registry.itemsByName.stone_pickaxe.id, count: 1, slot: 37 };
+  Object.assign(pickaxe, {
+    durabilityUsed: registry.itemsByName.stone_pickaxe.maxDurability - 1,
+    componentMap: new Map([['unbreakable', {}]]),
+  });
+  let mined = 0;
+  bot.inventory.items = () => [pickaxe, ...(mined ? [{ name: 'cobblestone', count: mined, slot: 36 }] : [])];
+  bot.pathfinder.bestHarvestTool = () => pickaxe;
+  bot.findBlocks = () => [new Vec3(3, 63, 0)];
+  bot.dig = async () => {
+    mined++;
+  };
+  const result = await driver.execute(
+    { type: 'collect', block: 'cobblestone', count: 2 },
+    { signal: controller.signal, onProgress() {} },
+  );
+  assert.match(result.message, /Collected requested items/);
+});
+
 test('a spare pickaxe keeps cobblestone collection going after the listed one spends its last use', async (t) => {
   const { driver, bot, controller, digs } = collectionFixture(t, { material: 'cobblestone' });
   const { registry } = bot;

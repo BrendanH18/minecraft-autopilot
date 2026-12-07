@@ -770,12 +770,14 @@ export class MineflayerDriver {
           item.type === spent.type &&
           item.durabilityUsed === spent.durabilityUsed;
         const usable = (item) => !!item && !!harvestTools[item.type] && !isSpent(item);
+        // Once the inventory shows the tool gone, a spare later moved into its slot is not the spent one.
+        const forgetSpent = () => {
+          if (spent && !this.bot.inventory.items().some(isSpent)) spent = null;
+        };
         const hasTool = () => {
           if (!harvestTools) return true;
-          const items = this.bot.inventory.items();
-          // Once the inventory shows the tool gone, a spare later moved into its slot is not the spent one.
-          if (spent && !items.some(isSpent)) spent = null;
-          return items.some(usable);
+          forgetSpent();
+          return this.bot.inventory.items().some(usable);
         };
         if (!hasTool())
           throw new Error(`A suitable harvesting tool is required to collect ${name}; cobblestone needs a pickaxe.`);
@@ -828,6 +830,7 @@ export class MineflayerDriver {
               await this.approach(position, step, patient);
               const block = this.bot.blockAt(position);
               if (!block || block.type !== blockId) continue;
+              forgetSpent();
               let tool = this.bot.pathfinder.bestHarvestTool(block);
               // The pathfinder can pick the spent tool; use a spare instead. Never break a block that needs a tool by
               // hand: with none usable, the next pass reports the missing tool.
@@ -849,7 +852,8 @@ export class MineflayerDriver {
                 (held.maxDurability ?? this.bot.registry.items[held.type]?.maxDurability ?? Infinity) -
                   (held.durabilityUsed ?? 0) <=
                   1 &&
-                !held.enchants?.some((enchant) => enchant.name === 'unbreaking');
+                !held.enchants?.some((enchant) => enchant.name === 'unbreaking') &&
+                !held.componentMap?.has('unbreakable');
               await this.abortable(() => this.bot.dig(block), step);
               if (lastUse) spent = { slot: held.slot, type: held.type, durabilityUsed: held.durabilityUsed };
               // A drop the inventory cannot take is not worth walking to; the next pass reports the full inventory.
