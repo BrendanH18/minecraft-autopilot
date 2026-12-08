@@ -469,18 +469,80 @@ test('replace-tool fails clearly with no replacement, a failed craft, or a secon
   assert.deepEqual(types(twice), ['collect', 'withdraw', 'collect']);
 });
 
-test('a refused recovery step counts as failed and is never executed', async () => {
+test('a deposit cancelled partway still reports what it stored', async () => {
+  const adapter = fakeAdapter({
+    inventory: [{ name: LOG, count: 64 }],
+    containers: [{ ...CHEST, items: [] }],
+    behaviors: {
+      collect(_action, state) {
+        add(state, LOG, 6);
+        throw fail(FULL(6, 16));
+      },
+      deposit(_action, state) {
+        add(state, LOG, -64);
+        throw fail('Cancelled by agent.', { status: 'cancelled', container: { ...CHEST, before: [] } });
+      },
+    },
+  });
+  await assert.rejects(
+    collectWithRecovery(adapter, { type: 'collect', block: 'oak_log', count: 16 }, { storeWhenFull: true }),
+    (error) => {
+      assert.match(error.message, /Cancelled by agent\./);
+      assert.equal(error.recovery.stored, 64);
+      assert.deepEqual(
+        error.recovery.stores.map(({ count, container }) => [count, container?.x]),
+        [[64, CHEST.x]],
+      );
+      return true;
+    },
+  );
+  assert.deepEqual(types(adapter), ['collect', 'deposit']);
+});
+
+test('recovery skips a stored pickaxe the agent rules refuse and withdraws another', async () => {
   const adapter = fakeAdapter({
     inventory: [{ name: WOODEN, count: 1 }],
-    containers: [{ ...CHEST, items: [{ name: STONE, count: 1 }] }],
-    behaviors: { collect: breakPickaxe() },
+    containers: [
+      {
+        ...CHEST,
+        items: [
+          { name: STONE, count: 1 },
+          { name: WOODEN, count: 1 },
+        ],
+      },
+    ],
+    behaviors: {
+      collect: breakPickaxe(),
+      withdraw(action, state) {
+        add(state, action.item, 1);
+        return { container: { ...CHEST, before: [] } };
+      },
+    },
   });
   const refuse = (action) => (action.item === STONE ? 'The craft criterion counts held stone_pickaxe.' : null);
+  const report = await collectWithRecovery(
+    adapter,
+    { type: 'collect', block: 'cobblestone', count: 5 },
+    { replaceTool: true, refuse },
+  );
+  assert.equal(report.replacement.pickaxe, WOODEN);
+  assert.deepEqual(types(adapter), ['collect', 'withdraw', 'collect']);
+});
+
+test('a refused recovery step counts as failed and is never executed', async () => {
+  const adapter = fakeAdapter({
+    inventory: [
+      { name: WOODEN, count: 1 },
+      { name: LOG, count: 2 },
+    ],
+    behaviors: { collect: breakPickaxe() },
+  });
+  const refuse = (action) => (action.type === 'craft' ? 'Refused by the craft criterion.' : null);
   await assert.rejects(
     collectWithRecovery(adapter, { type: 'collect', block: 'cobblestone', count: 5 }, { replaceTool: true, refuse }),
-    /No replacement pickaxe: The craft criterion counts held stone_pickaxe/,
+    /Could not craft a replacement wooden_pickaxe: Refused by the craft criterion\./,
   );
-  assert.deepEqual(types(adapter), ['collect'], 'the refused withdrawal never reached the bridge');
+  assert.deepEqual(types(adapter), ['collect'], 'the refused craft never reached the bridge');
 });
 
 test('a cancelled step ends the whole sequence even while the agent keeps control', async () => {

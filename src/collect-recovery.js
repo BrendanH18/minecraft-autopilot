@@ -178,8 +178,10 @@ export async function collectWithRecovery(
   const onProgress = (job) => log(job.message);
 
   // Never continue once control returned to the player; let automatic eating finish before the next step.
+  let cancelled = null;
   const controlled = async () => {
     signal?.throwIfAborted();
+    if (cancelled) throw cancelled;
     if (adapter.leaseError) throw adapter.leaseError;
     let state = await adapter.observe();
     for (const until = Date.now() + SETTLE_MS; ; ) {
@@ -214,11 +216,9 @@ export async function collectWithRecovery(
       return { job };
     } catch (error) {
       report.steps.push({ action: stepAction, status: 'failed', message: error.message });
-      // A cancel from any client, F8, stop, or expiry ends the whole sequence, not just this step.
-      if (error.status === 'cancelled') {
-        await afterFailure(error);
-        throw fail(error.message, { cause: error });
-      }
+      // A cancel from any client, F8, stop, or expiry ends the whole sequence once the caller has counted this step's
+      // partial effects: every failed step reaches controlled(), through afterFailure, before anything else runs.
+      if (error.status === 'cancelled') cancelled = error;
       return { error };
     }
   };
@@ -263,8 +263,12 @@ export async function collectWithRecovery(
           return false;
         }
       });
-      const known = PICKAXES.find((pickaxe) =>
-        nearby.some((container) => (container.items || []).some((stack) => stack.name === pickaxe && stack.count > 0)),
+      const known = PICKAXES.find(
+        (pickaxe) =>
+          !refuse?.(normalizeAction({ type: 'withdraw', item: pickaxe, count: 1 })) &&
+          nearby.some((container) =>
+            (container.items || []).some((stack) => stack.name === pickaxe && stack.count > 0),
+          ),
       );
       const unopened = nearby.some((container) => !Array.isArray(container.items));
       if (!known && !unopened) {
