@@ -1549,17 +1549,14 @@ function toolWorld(source, { leftovers = true } = {}) {
 test('tool-loss-withdraw and tool-loss-craft pass when the server confirms the replacement and the quota', async () => {
   const withdrawn = await runRecoveryScenario('tool-loss-withdraw', toolWorld('storage'));
   assert.equal(withdrawn.status, 'pass', JSON.stringify(failedChecks(withdrawn)));
-  // On Fabric the withdrawn pickaxe lands outside the hotbar (the fake reports main slots), so recovery stops cleanly.
+  // Fabric reports main-inventory slots for the withdrawal; the mod moves the pickaxe into the hotbar, so it finishes too.
   const fabricWorld = (world, x) => {
     const behaviors = toolWorld('storage')(world, x);
     world.onObserve = () => ({ backend: 'fabric' });
     return behaviors;
   };
-  const stranded = await runRecoveryScenario('tool-loss-withdraw', fabricWorld, { backend: 'fabric' });
-  assert.equal(stranded.status, 'pass', JSON.stringify(failedChecks(stranded)));
-  // The same stop on the bot is a failure: the bot equips from any slot and must finish the quota.
-  const botStranded = await runRecoveryScenario('tool-loss-withdraw', fabricWorld);
-  assert.equal(botStranded.status, 'fail');
+  const fabric = await runRecoveryScenario('tool-loss-withdraw', fabricWorld, { backend: 'fabric' });
+  assert.equal(fabric.status, 'pass', JSON.stringify(failedChecks(fabric)));
   const crafted = await runRecoveryScenario('tool-loss-craft', toolWorld('craft'), { backend: 'fabric' });
   assert.equal(crafted.status, 'pass', JSON.stringify(failedChecks(crafted)));
   // Two sticks too few: the leftovers disagree with the crafts the report lists.

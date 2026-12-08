@@ -290,15 +290,11 @@ On 7 December 2026 all six passed in Boat on both backends, with `collect-full-i
 8 to 21 s on the Fabric development client.
 
 The first Fabric run of `tool-loss-withdraw` found a Fabric limitation: a withdrawal fills main
-inventory slots (9–35) first, and Fabric collection mines only with a pickaxe in the hotbar (slots
-0–8), so the resumed collect broke the six remaining blocks by hand and lost every drop. The
-recovery now never resumes with a pickaxe outside the hotbar on Fabric: it crafts one instead when it
-can (crafted items go to the hotbar while it has room), and otherwise fails clearly. On Fabric the
-scenario therefore expects that failure, "the withdrawn stone_pickaxe is in inventory slot N,
-outside the hotbar, where Fabric collection cannot use it ...", after exactly two blocks, with the
-stone pickaxe unused and gone from the chest. A plain `collect cobblestone` with the only pickaxe
-outside the hotbar has the same problem on Fabric; the fix belongs in the mod (Baritone's
-`allowInventory`, or moving the pickaxe into the hotbar before mining).
+inventory slots (9–35) first, and Fabric collection mined only with a pickaxe in the hotbar (slots
+0–8), so the resumed collect broke the six remaining blocks by hand and lost every drop. A plain
+`collect cobblestone` with the only pickaxe outside the hotbar had the same problem. The mod now
+moves a pickaxe from the main inventory into the hotbar before mining cobblestone and whenever the
+hotbar pickaxe breaks, so the scenario expects the same completed recovery on both backends.
 
 ### Collect-and-store without a model
 

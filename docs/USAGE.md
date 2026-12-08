@@ -214,11 +214,10 @@ first. Progress: collected 6 of 16 oak_log; stored 0 oak_log in 1 trip (no conta
 `stop`, F8, lease expiry and death end the whole sequence at once; no step starts after control
 returns to the player.
 
-On Fabric, collection mines only with a pickaxe in the hotbar (slots 0–8), and a withdrawal puts the
-pickaxe in the main inventory first. A withdrawn pickaxe outside the hotbar is therefore never used:
-recovery crafts one instead when it can (crafted items go to the hotbar while it has room), and
-otherwise fails with "the withdrawn stone_pickaxe is in inventory slot 9, outside the hotbar, ...;
-move it to the hotbar and collect again". The server bot equips a pickaxe from any slot.
+Fabric mines only with a pickaxe in the hotbar (slots 0–8), and a withdrawal puts the pickaxe in
+the main inventory first. Before mining cobblestone, and whenever the hotbar pickaxe breaks, the
+mod moves a pickaxe from the main inventory into the first empty hotbar slot, or swaps it with the
+selected slot when the hotbar is full. The server bot equips a pickaxe from any slot.
 
 `mc-agent agent --store-when-full --replace-tool` applies the same recovery to every `collect`
 the planner chooses, tells the model so, tracks each deposit for `--verify-deposit`, and counts

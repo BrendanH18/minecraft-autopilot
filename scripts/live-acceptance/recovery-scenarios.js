@@ -372,34 +372,6 @@ async function runToolRecovery(ctx, plan, source) {
     await sameLease(ctx, adapter, leaseId);
     return;
   }
-  if (source === 'storage' && ctx.options.backend === 'fabric') {
-    // Fabric withdrawals fill main slots first and Fabric collection mines with hotbar tools only, so the withdrawn
-    // pickaxe must not be used: the command fails clearly instead of breaking cobblestone by hand.
-    const pattern = new RegExp(
-      `^Collection stopped because no pickaxe remains\\. Inventory: (\\d+)/${QUOTA}\\. .* No replacement pickaxe: .*the withdrawn stone_pickaxe is in inventory slot (\\d+), outside the hotbar, where Fabric collection cannot use it .*, and none can be crafted: .* Progress: collected (\\d+) of ${QUOTA} cobblestone\\.$`,
-    );
-    const message = pattern.exec(outcome.message ?? '');
-    ctx.check(
-      'Fabric: recovery withdraws the stone pickaxe, finds it outside the hotbar, and fails clearly without mining again',
-      outcome.settled === 'rejected' &&
-        !!message &&
-        Number(message[2]) >= 9 &&
-        /^collect:failed (withdraw:failed )?withdraw:completed$/.test(steps(report).join(' ')),
-      { outcome },
-    );
-    ctx.check(
-      `the pickaxe mined exactly ${PICKAXE_USES} blocks; the server holds the reported cobblestone and the unused stone pickaxe, and the chest lost it`,
-      mined === PICKAXE_USES &&
-        Number(message?.[3]) === held &&
-        after.pickaxes.length === 1 &&
-        after.pickaxes[0].id === STONE_PICKAXE &&
-        after.pickaxes[0].damage === 0 &&
-        sameTotals(after.chest, { [LOG]: 5 }),
-      { mined, held, reported: message?.[3] ?? null, pickaxes: after.pickaxes, chest: after.chest },
-    );
-    await sameLease(ctx, adapter, leaseId);
-    return;
-  }
   const pickaxe = source === 'storage' ? STONE_PICKAXE : WOODEN_PICKAXE;
   const expectedSteps =
     source === 'storage'
@@ -531,8 +503,8 @@ export const recoveryScenarios = [
     'collect --replace-tool: the last pickaxe breaks, a stone pickaxe is withdrawn from the nearby chest, and collection finishes',
     [
       'the pickaxe breaks after two blocks; the unopened chest is opened by asking for a wooden pickaxe, then the stone pickaxe it holds is withdrawn',
-      `bot: the server holds the reported ${QUOTA} or more cobblestone and a used stone pickaxe; the chest keeps only its five logs; no drop vanished`,
-      'Fabric: the withdrawn pickaxe lands outside the hotbar, where Fabric collection cannot use it, so the command fails clearly after two blocks with the pickaxe unused',
+      `the server holds the reported ${QUOTA} or more cobblestone and a used stone pickaxe; the chest keeps only its five logs; no drop vanished`,
+      'Fabric: the withdrawal lands in the main inventory and the mod moves the pickaxe into the hotbar before mining resumes',
       'mode stays agent and the same lease runs wait 1',
     ],
   ),

@@ -288,6 +288,7 @@ public final class AgentController {
                     collectStart = client.player.getBlockPos();
                     action.addProperty("block", block);
                     BaritoneAPI.getSettings().allowBreak.value = true;
+                    if (block.equals("cobblestone")) pickaxeInHotbar();
                     baritone().getMineProcess().mineByName(targetCount, "minecraft:" + block);
                     break;
                 case "eat":
@@ -489,7 +490,7 @@ public final class AgentController {
                 job.addProperty("message", "Inventory: " + have + "/" + targetCount);
                 if (have >= targetCount) beginReturn(now, CollectionReturn.quotaReached());
                 else if (settling) settleDrop(now, drop, have);
-                else if (string(action, "block").equals("cobblestone") && !hasPickaxe()) {
+                else if (string(action, "block").equals("cobblestone") && !pickaxeInHotbar()) {
                     // Stop mining at once, but pick up the drop of the block that broke the pickaxe before returning.
                     stopMotion();
                     BaritoneAPI.getSettings().allowBreak.value = false;
@@ -690,7 +691,10 @@ public final class AgentController {
         } else if (collecting()) {
             BaritoneAPI.getSettings().allowBreak.value = true;
             if (returning) baritone().getCustomGoalProcess().setGoalAndPath(new GoalNear(collectStart, 1));
-            else baritone().getMineProcess().mineByName(targetCount, "minecraft:" + string(action, "block"));
+            else {
+                if (string(action, "block").equals("cobblestone")) pickaxeInHotbar();
+                baritone().getMineProcess().mineByName(targetCount, "minecraft:" + string(action, "block"));
+            }
         }
     }
 
@@ -895,6 +899,32 @@ public final class AgentController {
             if (!stack.isEmpty() && stack.isIn(ItemTags.PICKAXES)) return true;
         }
         return false;
+    }
+
+    /**
+     * Whether collection still has a pickaxe, first moving one from the main inventory into the hotbar, the only slots
+     * Baritone mines with. A pickaxe it cannot move yet (an open screen, or eating) still counts; a later tick moves it.
+     */
+    private boolean pickaxeInHotbar() {
+        boolean[] pickaxe = new boolean[HotbarTool.INVENTORY_SLOTS];
+        boolean[] empty = new boolean[HotbarTool.INVENTORY_SLOTS];
+        boolean any = false;
+        for (int slot = 0; slot < HotbarTool.INVENTORY_SLOTS; slot++) {
+            ItemStack stack = client.player.getInventory().getStack(slot);
+            empty[slot] = stack.isEmpty();
+            pickaxe[slot] = !stack.isEmpty() && stack.isIn(ItemTags.PICKAXES);
+            any |= pickaxe[slot];
+        }
+        HotbarTool.Swap swap = HotbarTool.swap(
+                pickaxe, empty, client.player.getInventory().selectedSlot);
+        if (swap != null && client.currentScreen == null && !eating)
+            client.interactionManager.clickSlot(
+                    client.player.playerScreenHandler.syncId,
+                    swap.from(),
+                    swap.to(),
+                    SlotActionType.SWAP,
+                    client.player);
+        return any;
     }
 
     private boolean hasRoomFor(String item) {

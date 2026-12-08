@@ -469,79 +469,27 @@ test('replace-tool fails clearly with no replacement, a failed craft, or a secon
   assert.deepEqual(types(twice), ['collect', 'withdraw', 'collect']);
 });
 
-test('on Fabric a replacement outside the hotbar is never used: crafting is tried, else the command fails clearly', async () => {
-  // Fabric collection mines with hotbar tools only; its withdrawals fill main slots (9 to 35) first.
-  const fabric = (inventory, craft) => {
-    const adapter = fakeAdapter({
-      inventory,
-      containers: [{ ...CHEST, items: [{ name: STONE, count: 1 }] }],
-      behaviors: {
-        collect: breakPickaxe(),
-        withdraw(action, state) {
-          state.inventory.push({ slot: 9, name: action.item, count: 1 });
-          return { container: { ...CHEST, before: [{ name: STONE, count: 1 }] } };
-        },
-        ...(craft && { craft }),
+test('on Fabric a pickaxe withdrawn into the main inventory is used: the mod moves it into the hotbar', async () => {
+  const adapter = fakeAdapter({
+    inventory: [{ name: WOODEN, count: 1 }],
+    containers: [{ ...CHEST, items: [{ name: STONE, count: 1 }] }],
+    behaviors: {
+      collect: breakPickaxe(),
+      withdraw(action, state) {
+        state.inventory.push({ slot: 9, name: action.item, count: 1 });
+        return { container: { ...CHEST, before: [{ name: STONE, count: 1 }] } };
       },
-    });
-    adapter.state.backend = 'fabric';
-    for (const [slot, stack] of adapter.state.inventory.entries()) stack.slot = slot;
-    return adapter;
-  };
-  const stranded = fabric([{ name: WOODEN, count: 1 }]);
-  await assert.rejects(
-    collectWithRecovery(stranded, { type: 'collect', block: 'cobblestone', count: 5 }, { replaceTool: true }),
-    (error) => {
-      assert.match(
-        error.message,
-        /No replacement pickaxe: the withdrawn stone_pickaxe is in inventory slot 9, outside the hotbar, where Fabric collection cannot use it \(cobblestone would break by hand and drop nothing\); move it to the hotbar and collect again, and none can be crafted: /,
-      );
-      assert.deepEqual(error.recovery.replacement.withdrawn.slot, 9);
-      return true;
     },
-  );
-  assert.deepEqual(types(stranded), ['collect', 'withdraw']);
-
-  // Crafted items land in the hotbar while it has room, so a crafted pickaxe is used instead.
-  const intoHotbar = (action, state) => {
-    const result = craftLikeBackend(action, state);
-    for (const stack of state.inventory) stack.slot ??= stack.name === action.item ? 8 : 20;
-    return result;
-  };
-  const crafted = fabric(
-    [
-      { name: WOODEN, count: 1 },
-      { name: LOG, count: 2 },
-    ],
-    intoHotbar,
-  );
+  });
+  adapter.state.backend = 'fabric';
   const report = await collectWithRecovery(
-    crafted,
+    adapter,
     { type: 'collect', block: 'cobblestone', count: 5 },
     { replaceTool: true },
   );
-  assert.equal(report.replacement.pickaxe, WOODEN);
-  assert.equal(report.replacement.withdrawn.item, STONE);
-  assert.deepEqual(types(crafted), ['collect', 'withdraw', 'craft', 'craft', 'craft', 'collect']);
-
-  const craftedOutside = fabric(
-    [
-      { name: WOODEN, count: 1 },
-      { name: 'minecraft:stick', count: 2 },
-    ],
-    (action, state) => {
-      const result = craftLikeBackend(action, state);
-      for (const stack of state.inventory) stack.slot ??= 30;
-      return result;
-    },
-  );
-  craftedOutside.state.containers = [];
-  craftedOutside.state.inventory.push({ slot: 2, name: COBBLE, count: 1 });
-  await assert.rejects(
-    collectWithRecovery(craftedOutside, { type: 'collect', block: 'cobblestone', count: 5 }, { replaceTool: true }),
-    /The crafted stone_pickaxe is in inventory slot 30, outside the hotbar, where Fabric collection cannot use it/,
-  );
-  assert.deepEqual(types(craftedOutside), ['collect', 'craft']);
+  assert.equal(report.replacement.pickaxe, STONE);
+  assert.equal(report.replacement.source, 'storage');
+  assert.deepEqual(types(adapter), ['collect', 'withdraw', 'collect']);
 });
 
 test('both recoveries combine in one command', async () => {

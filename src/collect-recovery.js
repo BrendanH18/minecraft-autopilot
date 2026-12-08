@@ -46,19 +46,6 @@ const short = (name) => name.replace('minecraft:', '');
 const held = (state, name) =>
   (state.inventory || []).filter((stack) => stack.name === name).reduce((sum, stack) => sum + stack.count, 0);
 const heldPickaxes = (state) => PICKAXES.filter((name) => held(state, name) > 0);
-// Fabric collection mines with hotbar tools only (inventory slots 0 to 8): a pickaxe elsewhere passes its tool check,
-// yet cobblestone then breaks by hand and drops nothing. Fabric withdrawals fill main slots first; crafted items go to
-// the hotbar while it has room. The server bot equips a tool from any slot.
-const HOTBAR_SLOTS = 9;
-/** On Fabric, the pickaxe stack that collection could not use because none is in the hotbar; otherwise null. */
-function pickaxeOutsideHotbar(state) {
-  if (state.backend !== 'fabric') return null;
-  const pickaxes = (state.inventory || []).filter((stack) => PICKAXES.includes(stack.name) && stack.count > 0);
-  if (!pickaxes.length || pickaxes.some((stack) => !(stack.slot >= HOTBAR_SLOTS))) return null;
-  return pickaxes[0];
-}
-const outsideHotbar = (stack, how) =>
-  `the ${how} ${short(stack.name)} is in inventory slot ${stack.slot}, outside the hotbar, where Fabric collection cannot use it (cobblestone would break by hand and drop nothing); move it to the hotbar and collect again`;
 const toMap = (inventory) => {
   const map = new Map();
   for (const { name, count } of inventory || []) if (count > 0) map.set(name, (map.get(name) || 0) + count);
@@ -282,14 +269,6 @@ export async function collectWithRecovery(
       const { job, error } = await step('withdraw', { item, count: 1 });
       if (!error) {
         state = await controlled();
-        const unusable = pickaxeOutsideHotbar(state);
-        if (unusable) {
-          // Never resume mining with it; crafting may still put a usable one in the hotbar.
-          report.replacement.withdrawn = { item, slot: unusable.slot, container: job?.container ?? null };
-          // Earlier attempts only opened storage on the way to this pickaxe; this is the reason that matters.
-          reasons.splice(0, reasons.length, outsideHotbar(unusable, 'withdrawn'));
-          break;
-        }
         if (heldPickaxes(state).length) {
           Object.assign(report.replacement, { pickaxe: item, source: 'storage', container: job?.container ?? null });
           return finish(state);
@@ -326,11 +305,6 @@ export async function collectWithRecovery(
     Object.assign(report.replacement, { pickaxe: plan.pickaxe, source: 'crafted', crafted });
     if (!heldPickaxes(state).length)
       throw fail(`${cause.message} The crafted ${short(plan.pickaxe)} is not in the inventory.`, { cause });
-    const unusable = pickaxeOutsideHotbar(state);
-    if (unusable) {
-      const text = outsideHotbar(unusable, 'crafted');
-      throw fail(`${cause.message} ${text[0].toUpperCase()}${text.slice(1)}.`, { cause });
-    }
     return finish(state);
 
     function finish(after) {

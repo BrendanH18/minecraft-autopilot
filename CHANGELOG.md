@@ -6,6 +6,10 @@ Changes being prepared for the initial experimental release. Acceptance is track
 
 ### Changed
 
+- Navigation notices when the player is stuck, on both the Fabric mod and the server bot. After 10 s without getting 2 blocks closer, `goto`, `home`, the return after collection and the walks to and from storage make one escape attempt of at most 5 s, facing the target and jumping or swimming up and out of water, never breaking or placing blocks. A `goto` or `home` whose path gives up before the player has moved, such as from a sealed space or the bottom of a well, gets the same attempt. If the player still can't move, the job fails promptly with "Stuck at X Y Z." on both backends, and a stuck collection return ends "Could not return to the starting point; stuck at X Y Z.". The bot's "Navigation got stuck near X Y Z." failure now reads "Stuck at X Y Z.", as on Fabric.
+
+- Fabric moves a pickaxe from the main inventory into the hotbar before mining cobblestone and whenever the hotbar pickaxe breaks. Baritone mines only with hotbar tools, so with the only pickaxe outside the hotbar, cobblestone used to break by hand and drop nothing.
+
 - When the last pickaxe breaks during a cobblestone collection, the server bot now fails with Fabric's message, "Collection stopped because no pickaxe remains.", after the same bounded return. It no longer breaks another block by hand when the inventory still lists the pickaxe its last dig broke. A new `tool-loss-collect` lifecycle scenario checks this on the bot and adds it to the Fabric checklist.
 
 - The release-candidate workflow now verifies the full offline Bot run and three packaged Fabric suites against one ZIP and uploads a combined review report with the commit and archive SHA-256.
@@ -21,6 +25,14 @@ Changes being prepared for the initial experimental release. Acceptance is track
 - Core commands such as `stop`, `observe` and `mcp` no longer load the 44 offline tool groups (supplies, survey, ledger and the rest). Those load only for their own commands, root help and unknown-command suggestions. Help output is unchanged.
 
 ### Added
+
+- `mc-agent collect BLOCK COUNT --store-when-full` stores every held stack of the collected item in the nearest chest or barrel within 16 blocks when the inventory fills, then collects the rest (at most 3 trips). The result reports the amounts collected and stored and each container with its contents before the deposit, so `--verify-total` and scoped `inspect-storage` keep working. [Collection recovery](docs/USAGE.md#collection-recovery)
+
+- `mc-agent collect cobblestone COUNT --replace-tool` replaces a broken last pickaxe once and finishes the quota: it withdraws one from storage within 16 blocks, or crafts a stone or wooden pickaxe from held items, crafting sticks and planks first.
+
+- Both recovery flags are opt-in and combine. They also work as `mc-agent agent --store-when-full --replace-tool` for planner collects and as the MCP `recovery` argument. They chain the existing collect, deposit, withdraw and craft actions on the client, so the bridge protocol is unchanged. Failures end with the progress so far, and cancel, stop, F8, lease expiry and death end the whole sequence.
+
+- New runner scenarios, in `--fast` on both backends: `collect-overflow`, `collect-overflow-no-storage`, `collect-overflow-storage-full`, `tool-loss-withdraw`, `tool-loss-craft`, `tool-loss-no-replacement`, `stuck-water` and `stuck-enclosure`, plus the scripted Fabric checklist item `f8-goto-stuck`, which presses F8 during an escape.
 
 - `mc-agent material-plan capacity RECIPE --inventory <file>` shows the maximum production from starting stock for all 1,000 catalog recipe IDs, including leftover inputs and which ingredients limit further production. [Capacity command](packages/planners/docs/MATERIAL-PLAN.md#find-your-production-capacity)
 
