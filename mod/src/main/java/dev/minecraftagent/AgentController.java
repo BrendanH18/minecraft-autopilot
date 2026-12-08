@@ -552,8 +552,10 @@ public final class AgentController {
             }
             return true;
         }
-        // Breaking a block (the collection return may dig out) and a stopped Baritone are not stalls.
-        boolean busy = !baritoneWalking() || client.interactionManager.isBreakingBlock();
+        // Breaking a block (the collection return may dig out) and a stopped Baritone are not stalls. Baritone's own
+        // block breaking can leave isBreakingBlock() false; the swinging hand shows it (a log under mining fatigue
+        // takes about 10 s).
+        boolean busy = !baritoneWalking() || client.interactionManager.isBreakingBlock() || client.player.handSwinging;
         if (stuckWatch.sample(now, position.x, position.y, position.z, busy) != StuckWatch.Verdict.ESCAPE) return false;
         beginEscape(position, target);
         return true;

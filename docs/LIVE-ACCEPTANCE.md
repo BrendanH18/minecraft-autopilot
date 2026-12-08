@@ -236,6 +236,19 @@ A stall (the pathfinder keeps trying, but the player doesn't move 2 blocks in
 it on both backends (`test/stuck-watch.test.js`, `test/mineflayer-driver.test.js`
 and `StuckWatchTest`).
 
+On 8 December 2026 both scenarios passed in Boat on the bot, the Fabric
+development client and the packaged jars, and so did `f8-goto-stuck`. In the
+well, the bot's escape freed it in about 1 s and the goto finished in 4 s; on
+Fabric, Baritone gave up after its 3 s grace and the goto finished in 6 s. The
+box failed with the shared message after 6.3 s on the bot and 8.4 s on Fabric.
+The same day `--fast` passed on both backends (35 bot, 36 Fabric scenarios),
+with no escape outside the two new scenarios, as did the three `recovery-*`
+pits and the Fabric collection-return takeover items. The first Fabric
+`recovery-timeout` run found a false positive. Baritone digging out under mining
+fatigue stood still for over 10 s while `isBreakingBlock()` read false, so the
+return was cut short as stuck. Fabric now also counts a swinging hand as
+working, and the pit return again gets back to the start.
+
 ### Totals, waypoints and time budgets
 
 These scenarios check the roadmap's month 4 [richer criteria](USAGE.md#totals-waypoints-and-time-budgets)
