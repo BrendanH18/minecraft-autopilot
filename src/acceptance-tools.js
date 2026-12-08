@@ -17,14 +17,14 @@ import {
   requiredBackends,
 } from './acceptance-gates.js';
 
-export const ACCEPTANCE_FILE = 'acceptance-sessions.json';
+const ACCEPTANCE_FILE = 'acceptance-sessions.json';
 export { ARCHIVE_NAME };
-export const MAX_SESSIONS = 1000;
+const MAX_SESSIONS = 1000;
 const MAX_BYTES = 4 * 1024 * 1024;
 const MAX_METADATA_BYTES = 64 * 1024;
 const modJarNames = modBundleFiles.map(({ name }) => name);
 const execFileAsync = promisify(execFile);
-export const ACCEPTANCE_NOTE =
+const ACCEPTANCE_NOTE =
   'Records human observations only; it runs no gameplay and never edits docs/RELEASE.md. A person must review the evidence before ticking a box.';
 export const UNVERIFIED = 'Not acceptance of a verified release candidate';
 const CONFIG_KEYS = [
@@ -217,7 +217,7 @@ async function editSessions(path, edit) {
   }
 }
 
-export function defaultGit(args, cwd = projectRoot) {
+function defaultGit(args, cwd = projectRoot) {
   const result = spawnSync('git', args, { cwd, encoding: 'utf8' });
   return { status: result.status, stdout: result.stdout ?? '' };
 }
@@ -477,7 +477,7 @@ const checklistChanged = (session, gate) =>
   session.checklist !== undefined && !isDeepStrictEqual(session.checklist, gate.steps);
 
 /** Latest observation per step number; earlier observations stay in the record. */
-export const latestSteps = (session) => {
+const latestSteps = (session) => {
   const map = new Map();
   for (const entry of session.steps) map.set(entry.step, entry);
   return map;
