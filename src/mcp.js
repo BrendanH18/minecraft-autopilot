@@ -118,10 +118,12 @@ export async function serveMcp(adapter) {
       inputSchema: {},
     },
     wrap(async () => {
-      // This tool is an explicit new takeover, unlike delayed action dispatch; a recovery from the old lease ends.
-      endRecovery('Control was taken again.');
-      if (adapter.leaseId && (adapter.leaseError || (await adapter.observe()).mode !== 'agent'))
+      // This tool is an explicit new takeover, unlike delayed action dispatch. Replacing a lost lease ends a recovery
+      // that started under it; a healthy lease is kept, and so is its recovery.
+      if (adapter.leaseId && (adapter.leaseError || (await adapter.observe()).mode !== 'agent')) {
+        endRecovery('Control was taken again.');
         await adapter.release();
+      }
       await adapter.acquire();
       return { controlled: true };
     }),
