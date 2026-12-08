@@ -121,6 +121,21 @@ final class FabricStorage {
         return phase == Phase.APPROACH || phase == Phase.RETURN;
     }
 
+    /** Where the current walk to a container or table, or back to the start, is headed; null when not walking. */
+    BlockPos navigationTarget() {
+        if (phase == Phase.APPROACH) return opening.pending() ? null : target;
+        return phase == Phase.RETURN ? BlockPos.ofFloored(start) : null;
+    }
+
+    /** Walks on toward the current target after a terrain escape stopped Baritone; never breaks blocks. */
+    void resumeNavigation() {
+        phaseStarted = System.nanoTime();
+        var process = BaritoneAPI.getProvider().getPrimaryBaritone().getCustomGoalProcess();
+        BaritoneAPI.getSettings().allowBreak.value = false;
+        if (phase == Phase.RETURN) process.setGoalAndPath(new GoalBlock(BlockPos.ofFloored(start)));
+        else if (phase == Phase.APPROACH) process.setGoalAndPath(new GoalGetToBlock(target));
+    }
+
     private void reset(String identity, Mode mode, Item item, int amount) {
         actionWorld = client.world;
         actionPlayer = client.player;

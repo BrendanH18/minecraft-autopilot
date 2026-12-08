@@ -446,8 +446,10 @@ test('cancellation during a return trip prevents the digging fallback', async (t
 
 test('navigation that stops short of an unreachable goal is a failed job', async (t) => {
   const { driver, bot } = collectionFixture(t);
-  // Like mineflayer-pathfinder, goto resolves without moving when no path segment is found.
-  bot.pathfinder.goto = async () => {};
+  // Like mineflayer-pathfinder, goto resolves once no further path segment is found, here after walking 3 blocks.
+  bot.pathfinder.goto = async () => {
+    bot.entity.position = new Vec3(3, 64, 0);
+  };
   const harness = new Harness(driver);
   t.after(() => harness.close());
   const owner = randomUUID();
@@ -455,7 +457,8 @@ test('navigation that stops short of an unreachable goal is a failed job', async
   harness.start(owner, { type: 'goto', x: 7.5, y: 77, z: 0 });
   await harness.task;
   assert.equal(harness.job.status, 'failed');
-  assert.match(harness.job.message, /Could not reach 7 77 0; stopped 15\.0 blocks away/);
+  assert.match(harness.job.message, /Could not reach 7 77 0; stopped 13\.8 blocks away/);
+  bot.entity.position = new Vec3(0, 64, 0);
   bot.pathfinder.goto = async () => {
     bot.entity.position = new Vec3(7.5, 77, 0.5);
   };
@@ -507,7 +510,7 @@ test('a pathfinder stuck on a block edge hops free, and repeated stalls fail pro
   bot.entity.position = new Vec3(0, 64, 0);
   await assert.rejects(
     driver.execute({ type: 'goto', x: 10, y: 64, z: 0 }, { signal: controller.signal, onProgress() {} }),
-    /Navigation got stuck near 0 64 0/,
+    (error) => error.message === 'Stuck at 0 64 0.',
   );
   assert.equal(trips, 3);
 });
@@ -533,6 +536,168 @@ test('stalls at separate places along a route each get their own hops', async (t
     });
   await driver.execute({ type: 'goto', x: 30, y: 64, z: 0 }, { signal: controller.signal, onProgress() {} });
   assert.equal(trips, 5);
+});
+
+/** A collection fixture with controls and look, and stuck budgets short enough for tests. */
+function stuckFixture(t, { stallMs = 400, escapeMs = 600 } = {}) {
+  const fixture = collectionFixture(t);
+  const { driver, bot } = fixture;
+  driver.stuckTiming = { stallMs, escapeMs };
+  const controls = new Map();
+  const log = [];
+  bot.setControlState = (control, state) => {
+    controls.set(control, state);
+    log.push(`${control}:${state}`);
+  };
+  bot.clearControlStates = () => {
+    controls.clear();
+    log.push('clear');
+  };
+  bot.look = async (yaw) => {
+    bot.yaw = yaw;
+  };
+  // A pending goto, rejected when the goal is cleared, like mineflayer-pathfinder's.
+  const pendingGoto = () =>
+    new Promise((_, reject) => {
+      bot.pathfinder.setGoal = (goal) => {
+        if (goal === null) reject(new Error('The goal was changed before it could be completed!'));
+      };
+    });
+  return { ...fixture, controls, log, pendingGoto };
+}
+
+test('a goto that cannot start gets one escape, then fails with the shared stuck message', async (t) => {
+  const { driver, bot, controller, log } = stuckFixture(t);
+  let trips = 0;
+  // An empty path from a sealed box: goto resolves at once without moving.
+  bot.pathfinder.goto = async () => {
+    trips++;
+  };
+  const progress = [];
+  const started = Date.now();
+  await assert.rejects(
+    driver.execute(
+      { type: 'goto', x: 10, y: 64, z: 0 },
+      { signal: controller.signal, onProgress: (message) => progress.push(message) },
+    ),
+    (error) => error.message === 'Stuck at 0 64 0.',
+  );
+  const elapsed = Date.now() - started;
+  assert.equal(trips, 1, 'no second trip after an escape that made no progress');
+  assert.ok(elapsed >= 600 && elapsed < 3000, `escape budget respected (${elapsed} ms)`);
+  assert.deepEqual(progress, ['Stuck at 0 64 0; trying to get free.']);
+  assert.ok(log.includes('jump:true'), 'the escape jumps');
+  assert.ok(log.includes('forward:false'), 'no blind step on land without safe footing');
+  assert.equal(log.at(-1), 'clear');
+});
+
+test('an escape in water swims up and out, puts back the progress message, and the goto completes', async (t) => {
+  const { driver, bot, controller, log } = stuckFixture(t);
+  bot.entity.isInWater = true;
+  bot.entity.position = new Vec3(0.5, 61, 0.5);
+  let trips = 0;
+  bot.pathfinder.goto = async () => {
+    // From the bottom of the well no path segment is found; from its rim the walk goes through.
+    if (trips++ === 0) return;
+    bot.entity.position = new Vec3(10, 64, 0);
+  };
+  const setControlState = bot.setControlState;
+  bot.setControlState = (control, state) => {
+    setControlState(control, state);
+    if (control === 'jump' && state) {
+      bot.entity.position = bot.entity.position.offset(0, 1, 0);
+      if (bot.entity.position.y >= 64) bot.entity.isInWater = false;
+    }
+  };
+  const progress = [];
+  const result = await driver.execute(
+    { type: 'goto', x: 10, y: 64, z: 0 },
+    { signal: controller.signal, onProgress: (message) => progress.push(message) },
+  );
+  assert.equal(result.message, 'Completed.');
+  assert.equal(trips, 2);
+  assert.deepEqual(progress, ['Stuck at 0 61 0; trying to get free.', 'Started goto']);
+  assert.ok(log.includes('forward:true'), 'in water the escape swims toward the target');
+  assert.ok(Math.abs(bot.yaw - Math.atan2(-9.5, 0.5)) < 1e-9, 'faces the target');
+});
+
+test('a stalled walk escapes after the stall budget, then fails at the same spot', async (t) => {
+  const { driver, bot, controller, pendingGoto, log } = stuckFixture(t);
+  bot.entity.position = new Vec3(4.5, 64, 0.5);
+  let trips = 0;
+  bot.pathfinder.goto = () => {
+    trips++;
+    return pendingGoto();
+  };
+  driver.homes[driver.identity()] = { x: 20, y: 64, z: 0 };
+  const started = Date.now();
+  await assert.rejects(
+    driver.execute({ type: 'home' }, { signal: controller.signal, onProgress() {} }),
+    (error) => error.message === 'Stuck at 4 64 0.',
+  );
+  const elapsed = Date.now() - started;
+  assert.equal(trips, 1);
+  assert.ok(elapsed >= 1000 && elapsed < 4000, `stall then escape (${elapsed} ms)`);
+  assert.ok(log.includes('jump:true'));
+});
+
+test('digging and steady walking are not stalls', async (t) => {
+  const { driver, bot, controller, pendingGoto, log } = stuckFixture(t, { stallMs: 300, escapeMs: 300 });
+  bot.targetDigBlock = { name: 'stone' };
+  bot.pathfinder.goto = () => {
+    const walk = pendingGoto();
+    setTimeout(() => {
+      bot.targetDigBlock = null;
+    }, 900);
+    // After the dig, the walk advances 2 blocks every 200 ms, then arrives.
+    let step = 0;
+    const timer = setInterval(() => {
+      if (!bot.targetDigBlock) bot.entity.position = new Vec3(++step * 2, 64, 0);
+    }, 200);
+    return Promise.race([
+      walk,
+      delay(1800).then(() => {
+        clearInterval(timer);
+        bot.entity.position = new Vec3(20, 64, 0);
+      }),
+    ]).finally(() => clearInterval(timer));
+  };
+  await driver.returnFromCollection(new Vec3(20, 64, 0), controller.signal);
+  assert.equal(log.includes('jump:true'), false, 'never escaped');
+  assert.deepEqual(bot.entity.position, new Vec3(20, 64, 0));
+});
+
+test('cancel during an escape stops at once and releases the controls', async (t) => {
+  const { driver, bot, controller, controls } = stuckFixture(t, { stallMs: 200, escapeMs: 60_000 });
+  bot.pathfinder.goto = async () => {};
+  const job = driver.execute({ type: 'goto', x: 10, y: 64, z: 0 }, { signal: controller.signal, onProgress() {} });
+  const deadline = Date.now() + 3000;
+  while (!controls.get('jump') && Date.now() < deadline) await delay(20);
+  assert.equal(controls.get('jump'), true, 'escaping');
+  const cancelled = Date.now();
+  controller.abort(new Error('Player took control.'));
+  await assert.rejects(job, /Player took control/);
+  assert.ok(Date.now() - cancelled < 500);
+  assert.equal(controls.size, 0);
+  assert.equal(bot.jumpQueued, false);
+});
+
+test('a collection return that stays stuck reports where, after the digging fallback', async (t) => {
+  const { driver, bot, controller } = stuckFixture(t, { stallMs: 200, escapeMs: 200 });
+  bot.entity.position = new Vec3(3, 60, 0);
+  let trips = 0;
+  bot.pathfinder.goto = () => {
+    trips++;
+    // The pathfinder keeps replanning without moving: a stall, not a give-up.
+    return new Promise((_, reject) => {
+      bot.pathfinder.setGoal = (goal) => {
+        if (goal === null) reject(new Error('The goal was changed before it could be completed!'));
+      };
+    });
+  };
+  const failure = await driver.returnFromCollection(new Vec3(0, 64, 0), controller.signal);
+  assert.equal(failure, 'Could not return to the starting point; stuck at 3 60 0.');
+  assert.equal(trips, 2, 'walking, then the digging fallback');
 });
 
 test('a mined block above reach still counts and waits for the drop', async (t) => {

@@ -8,6 +8,7 @@ import { dataDirectory, writePrivateJson } from './config.js';
 import { Vec3 } from 'vec3';
 import { OperationGate } from './operation-gate.js';
 import { RECIPES, craftsFor, describeMissing, planCraft } from './recipes.js';
+import { escapingMessage, ProgressWatch, returnStuckMessage, StuckError, safeStep, yawToward } from './stuck-watch.js';
 
 const { pathfinder, Movements, goals } = pathfinderPackage;
 const COLLECT_BLOCKS = new Set([
@@ -153,6 +154,9 @@ export class MineflayerDriver {
     });
     bot.on('death', () => this.controlController?.abort(new Error('Player died.')));
     this.containerTimeoutMs = 5000;
+    this.navigationNotice = null;
+    // Stuck detection budgets (src/stuck-watch.js); tests shorten them.
+    this.stuckTiming = {};
     bot.on('game', () => {
       if (this.controlIdentity && this.identity() !== this.controlIdentity)
         this.controlController?.abort(new Error('World or dimension changed.'));
@@ -577,8 +581,18 @@ export class MineflayerDriver {
     const guard = setInterval(() => {
       check().catch((error) => local.abort(error));
     }, 250);
+    // A navigation escape reports itself, then puts back the job's last progress message.
+    let lastProgress = `Started ${action.type}`;
+    const report = (message) => {
+      lastProgress = message;
+      onProgress?.(message);
+    };
+    this.navigationNotice = {
+      escaping: (position) => onProgress?.(escapingMessage(position)),
+      resumed: () => onProgress?.(lastProgress),
+    };
     try {
-      const outcome = await this.perform(action, { signal: combined, onProgress, collectionTimeoutMs });
+      const outcome = await this.perform(action, { signal: combined, onProgress: report, collectionTimeoutMs });
       return typeof outcome === 'object' && outcome ? outcome : { message: outcome || 'Completed.' };
     } catch (error) {
       if (interruptedForFood && !scopedSignal.aborted) {
@@ -621,61 +635,142 @@ export class MineflayerDriver {
       throw scopedSignal.aborted ? withContainer(scopedSignal.reason, error?.container) : error;
     } finally {
       clearInterval(guard);
+      this.navigationNotice = null;
       if (!eatingTask) this.stop();
       this.activeAction = false;
     }
   }
 
-  async goTo(position, signal, movements = this.movements, { exactNode } = {}) {
+  /**
+   * Walks to `position`. A watched trip (`watched`) gets terrain stuck detection (src/stuck-watch.js): a stall or, with
+   * `escapeWhenBlocked`, a give-up before any progress gets one bounded escape, and no progress after it fails with
+   * "Stuck at X Y Z.". Survival retreats and drop pickups have budgets of their own and are not watched.
+   */
+  async goTo(
+    position,
+    signal,
+    movements = this.movements,
+    { exactNode, watched = false, escapeWhenBlocked = false } = {},
+  ) {
     this.bot.pathfinder.setMovements(movements);
     try {
       const destination = new Vec3(position.x, position.y, position.z).floored();
       const { x, y, z } = exactNode ?? destination;
       const goal = exactNode ? new goals.GoalBlock(x, y, z) : new goals.GoalNear(x, y, z, 1);
-      // Physics can wedge the bot against a block edge (x = 32.3 beside a block ending at 32), and the pathfinder
-      // then reports `stuck` forever. A hop in place frees it; fail after repeated stalls instead of waiting out the job.
-      let lastStall = null;
-      for (let hops = 0; ; hops++) {
-        const stalled = new AbortController();
-        const onReset = (reason) => {
-          if (reason !== 'stuck') return;
-          const { x, y, z } = this.bot.entity.position.floored();
-          stalled.abort(new Error(`Navigation got stuck near ${x} ${y} ${z}.`));
-        };
-        this.bot.on('path_reset', onReset);
-        try {
-          await this.abortable(() => this.bot.pathfinder.goto(goal), AbortSignal.any([signal, stalled.signal]));
-          break;
-        } catch (error) {
-          if (signal.aborted || !stalled.signal.aborted) throw error;
-          // Stalls far apart are separate obstacles; only repeated stalls in one place fail the trip.
-          const here = this.bot.entity.position.clone();
-          if (lastStall && lastStall.distanceTo(here) > 2) hops = 0;
-          lastStall = here;
-          if (hops >= 2) throw error;
-        } finally {
-          this.bot.off('path_reset', onReset);
-        }
+      // mineflayer-pathfinder resolves goto when it finds no path segment, even if the goal is unreachable.
+      // Apply the pathfinder's own arrival test.
+      const arrived = () => {
+        const block = this.bot.entity.position.floored();
+        return exactNode ? block.equals(destination) : goal.isEnd(block) || goal.isEnd(block.offset(0, 1, 0));
+      };
+      await this.navigate(goal, signal, { target: destination, arrived, watched, escapeWhenBlocked });
+      if (!arrived()) {
+        throw new Error(
+          `Could not reach ${goal.x} ${goal.y} ${goal.z}; stopped ${this.bot.entity.position.distanceTo(position).toFixed(1)} blocks away.`,
+        );
+      }
+    } finally {
+      if (movements !== this.movements) this.bot.pathfinder.setMovements(this.movements);
+    }
+  }
+
+  /**
+   * One pathfinder trip toward `goal`, returning when the pathfinder finishes (the caller judges arrival).
+   * Physics can wedge the bot against a block edge (x = 32.3 beside a block ending at 32), and the pathfinder then
+   * reports `stuck` forever. A hop in place frees it; repeated stalls in one place fail the trip.
+   */
+  async navigate(goal, signal, { target, arrived = () => true, watched = false, escapeWhenBlocked = false } = {}) {
+    const watch = watched ? new ProgressWatch(Date.now(), this.bot.entity.position, this.stuckTiming) : null;
+    let lastStall = null;
+    for (let hops = 0; ; ) {
+      const interrupt = new AbortController();
+      const onReset = (reason) => {
+        if (reason === 'stuck' && !interrupt.signal.aborted) interrupt.abort('hop');
+      };
+      // Digging (a collection return may dig out) is work, not a stall.
+      const poll =
+        watch &&
+        setInterval(() => {
+          const busy = Boolean(this.bot.targetDigBlock);
+          if (watch.sample(Date.now(), this.bot.entity.position, busy) === 'escape') interrupt.abort('escape');
+        }, 250);
+      this.bot.on('path_reset', onReset);
+      let noPath = null;
+      try {
+        await this.abortable(() => this.bot.pathfinder.goto(goal), AbortSignal.any([signal, interrupt.signal]));
+      } catch (error) {
+        if (signal.aborted || (!interrupt.signal.aborted && !(escapeWhenBlocked && error?.name === 'NoPath')))
+          throw error;
+        if (!interrupt.signal.aborted) noPath = error;
+      } finally {
+        clearInterval(poll);
+        this.bot.off('path_reset', onReset);
+      }
+      const reason = interrupt.signal.aborted ? interrupt.signal.reason : null;
+      if (reason === 'hop') {
+        // Stalls far apart are separate obstacles; only repeated stalls in one place fail the trip.
+        const here = this.bot.entity.position.clone();
+        if (lastStall && lastStall.distanceTo(here) > 2) hops = 0;
+        lastStall = here;
+        if (hops++ >= 2) throw new StuckError(here);
         await this.abortable(async () => {
           this.bot.setControlState('jump', true);
           await delay(400, undefined, { signal });
           this.bot.clearControlStates();
           await delay(600, undefined, { signal });
         }, signal);
+        continue;
       }
-      // mineflayer-pathfinder resolves goto when it finds no path segment, even if the goal is unreachable.
-      // Apply the pathfinder's own arrival test.
-      const current = this.bot.entity.position;
-      const block = current.floored();
-      const arrived = exactNode ? block.equals(destination) : goal.isEnd(block) || goal.isEnd(block.offset(0, 1, 0));
-      if (!arrived) {
-        throw new Error(
-          `Could not reach ${goal.x} ${goal.y} ${goal.z}; stopped ${current.distanceTo(position).toFixed(1)} blocks away.`,
-        );
+      if (!reason) {
+        if (!noPath && arrived()) return;
+        if (!escapeWhenBlocked || !watch || watch.gaveUp(Date.now(), this.bot.entity.position) !== 'escape') {
+          if (noPath) throw noPath;
+          return;
+        }
       }
-    } finally {
-      if (movements !== this.movements) this.bot.pathfinder.setMovements(this.movements);
+      await this.escape(watch, target, signal);
     }
+  }
+
+  /**
+   * The one bounded escape after a stall: face the target and hold jump (swimming up in water), stepping forward in water
+   * or onto safe footing only. Resolves once the player has made progress; throws StuckError when the escape runs out.
+   */
+  async escape(watch, target, signal) {
+    const notice = this.navigationNotice;
+    notice?.escaping(this.bot.entity.position);
+    // A pathfinder that found no path keeps its goal; clear it so only the escape moves the player.
+    this.bot.pathfinder.setGoal(null);
+    try {
+      await this.abortable(async () => {
+        while (true) {
+          const position = this.bot.entity.position;
+          const verdict = watch.sample(Date.now(), position, false, Boolean(this.bot.entity.isInWater));
+          if (verdict === 'free') return;
+          if (verdict === 'stuck') throw new StuckError(position);
+          const yaw = yawToward(position, target);
+          await this.bot.look(yaw, 0, true);
+          signal.throwIfAborted();
+          this.bot.setControlState('jump', true);
+          this.bot.setControlState('forward', Boolean(this.bot.entity.isInWater) || this.safeStepAhead(yaw));
+          await delay(250, undefined, { signal });
+        }
+      }, signal);
+    } finally {
+      this.bot.clearControlStates();
+    }
+    notice?.resumed();
+  }
+
+  /** The block one step along `yaw` from the feet, classified for safeStep. */
+  safeStepAhead(yaw) {
+    const ahead = this.bot.entity.position.offset(-Math.sin(yaw), 0, -Math.cos(yaw)).floored();
+    const kind = (block) => {
+      if (!block) return 'unknown';
+      if (block.boundingBox === 'block') return 'solid';
+      return ['air', 'cave_air', 'void_air'].includes(block.name) ? 'air' : 'other';
+    };
+    return safeStep(kind(this.bot.blockAt(ahead)), kind(this.bot.blockAt(ahead.offset(0, -1, 0))));
   }
 
   // Unreachable blocks (high in trees) cost the pathfinder's whole planning budget; nearby reachable ones plan in well under a second.
@@ -703,22 +798,26 @@ export class MineflayerDriver {
     for (let waited = 0; !collected() && waited < 750; waited += 250) await delay(250, undefined, { signal });
   }
 
+  /** Returns null once back at the start, else why the bounded return failed. */
   async returnFromCollection(start, signal) {
     signal.throwIfAborted();
-    if (start.distanceTo(this.bot.entity.position) <= 2) return true;
+    const failed = 'Could not return to the starting point.';
+    if (start.distanceTo(this.bot.entity.position) <= 2) return null;
     const bounded = AbortSignal.any([signal, AbortSignal.timeout(60_000)]);
+    let failure = failed;
     // Reserve time for digging out if walking stalls instead of failing promptly.
     for (const movements of [this.movements, this.collectMovements]) {
       const attempt = movements === this.movements ? AbortSignal.any([bounded, AbortSignal.timeout(20_000)]) : bounded;
       try {
-        await this.goTo(start, attempt, movements);
-        return true;
-      } catch {
+        await this.goTo(start, attempt, movements, { watched: true });
+        return null;
+      } catch (error) {
         signal.throwIfAborted();
+        failure = error instanceof StuckError ? returnStuckMessage(error.position) : failed;
         if (bounded.aborted) break;
       }
     }
-    return false;
+    return failure;
   }
 
   async perform(action, { signal, onProgress, collectionTimeoutMs = 180_000 }) {
@@ -734,11 +833,11 @@ export class MineflayerDriver {
       case 'home': {
         const home = this.homes[this.identity()];
         if (!home) throw new Error('No home saved for this server, player, and dimension.');
-        await this.goTo(home, signal);
+        await this.goTo(home, signal, this.movements, { watched: true, escapeWhenBlocked: true });
         return;
       }
       case 'goto':
-        await this.goTo(action, signal);
+        await this.goTo(action, signal, this.movements, { watched: true, escapeWhenBlocked: true });
         return;
       case 'eat':
         await this.eat(signal);
@@ -876,15 +975,15 @@ export class MineflayerDriver {
         let progress = collectionError ? 'Collection failed' : 'Collected requested items';
         if (collectionError === exhausted) progress = 'No reachable matching blocks remain';
         if (moved) onProgress(`${progress}; returning to where collection started.`);
-        const returned = await this.returnFromCollection(start, signal);
+        const returnFailure = await this.returnFromCollection(start, signal);
         // The server may credit the last mined drop while the bot is returning.
         if (collectionError && (collectionError !== exhausted || count() < target))
           throw new Error(
-            `${collectionError.message} Inventory: ${count()}/${target}. ${returned ? 'Returned to the starting point.' : 'Could not return to the starting point.'}`,
+            `${collectionError.message} Inventory: ${count()}/${target}. ${returnFailure ?? 'Returned to the starting point.'}`,
           );
-        if (!returned)
+        if (returnFailure)
           throw new Error(
-            `Collected requested items (inventory: ${count()}/${target}), but could not return to the starting point.`,
+            `Collected requested items (inventory: ${count()}/${target}), but ${returnFailure[0].toLowerCase()}${returnFailure.slice(1)}`,
           );
         return moved ? 'Collected requested items and returned to the starting point.' : 'Collected requested items.';
       }
@@ -917,11 +1016,11 @@ export class MineflayerDriver {
     const inReach = () => this.bot.entity.position.offset(0, 1.62, 0).distanceTo(position.offset(0.5, 0.5, 0.5)) <= 4;
     // The pathfinder can give up planning ("Took to long to decide path") after walking most of the way; judge by reach.
     for (let attempt = 0; attempt < 2 && !inReach(); attempt++) {
-      await this.abortable(
-        () => this.bot.pathfinder.goto(new goals.GoalGetToBlock(position.x, position.y, position.z)),
-        signal,
-      ).catch((error) => {
-        if (signal.aborted) throw error;
+      await this.navigate(new goals.GoalGetToBlock(position.x, position.y, position.z), signal, {
+        target: position,
+        watched: true,
+      }).catch((error) => {
+        if (signal.aborted || error instanceof StuckError) throw error;
       });
     }
     return inReach();
@@ -972,9 +1071,10 @@ export class MineflayerDriver {
     // Even a short approach can move the player out of a waypoint's verification radius.
     if (!feet.equals(this.bot.entity.position.floored())) {
       try {
-        await this.goTo(start, signal, this.movements, { exactNode: returnNode });
+        await this.goTo(start, signal, this.movements, { exactNode: returnNode, watched: true });
       } catch (error) {
         signal.throwIfAborted();
+        if (error instanceof StuckError) throw error;
         throw new Error(`Could not return to the storage inspection starting block: ${error.message}`, {
           cause: error,
         });

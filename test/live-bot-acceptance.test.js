@@ -2084,6 +2084,8 @@ test('--fast dry-run includes short offline scenarios and excludes pits and mode
       'tool-loss-withdraw',
       'tool-loss-craft',
       'tool-loss-no-replacement',
+      'stuck-water',
+      'stuck-enclosure',
       'criteria-total',
       'criteria-total-stale',
       'criteria-waypoint',
