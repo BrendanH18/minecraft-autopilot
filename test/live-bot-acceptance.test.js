@@ -1289,6 +1289,295 @@ test('collect-tool-loss passes on the no-pickaxe failure the server confirms, un
   assert.match((await run({ mode: 'manual' })).reason, /the session kept control/);
 });
 
+const RECOVERY_IDS = [
+  'collect-overflow',
+  'collect-overflow-no-storage',
+  'collect-overflow-storage-full',
+  'tool-loss-withdraw',
+  'tool-loss-craft',
+  'tool-loss-no-replacement',
+];
+
+test('collection recovery scenarios run in --fast on both backends and plan their fixtures', () => {
+  for (const backend of ['bot', 'fabric']) {
+    const fast = parseOptions(['--fast', '--backend', backend]).scenarios.map(({ id }) => id);
+    for (const id of RECOVERY_IDS) assert.ok(fast.includes(id), `${backend} --fast runs ${id}`);
+  }
+  const plan = buildPlan(parseOptions(['--dry-run', ...RECOVERY_IDS.flatMap((id) => ['--scenario', id])]));
+  const planned = (id) => plan.scenarios.find((entry) => entry.id === id);
+  const lane = (id) => laneOrigin(byId(id).lane).x;
+  const overflow = planned('collect-overflow');
+  assert.deepEqual(overflow.prepare.slice(-3), [
+    `give ${BOT} minecraft:iron_axe 1`,
+    `give ${BOT} minecraft:cobblestone ${34 * 64}`,
+    `give ${BOT} minecraft:oak_log 58`,
+  ]);
+  assert.ok(
+    overflow.fixture.includes(`setblock ${lane('collect-overflow') + 3} -60 0 minecraft:chest[facing=west]{Items:[]}`),
+  );
+  assert.ok(overflow.verify.includes(`data get block ${lane('collect-overflow') + 3} -60 0 Items`));
+  assert.ok(!planned('collect-overflow-no-storage').fixture.some((command) => command.includes('chest')));
+  assert.match(
+    planned('collect-overflow-storage-full').fixture.join('\n'),
+    /Slot:26b,id:"minecraft:cobblestone",count:64/,
+  );
+  const withdraw = planned('tool-loss-withdraw');
+  assert.deepEqual(withdraw.prepare.slice(-1), [`give ${BOT} ${WORN_PICKAXE} 1`]);
+  assert.match(
+    withdraw.fixture.join('\n'),
+    /Items:\[\{Slot:0b,id:"minecraft:stone_pickaxe",count:1\},\{Slot:1b,id:"minecraft:oak_log",count:5\}\]/,
+  );
+  const x = lane('tool-loss-craft');
+  assert.ok(planned('tool-loss-craft').fixture.includes(`setblock ${x + 3} -60 0 minecraft:crafting_table`));
+  assert.deepEqual(planned('tool-loss-craft').prepare.slice(-2), [
+    `give ${BOT} ${WORN_PICKAXE} 1`,
+    `give ${BOT} minecraft:oak_log 2`,
+  ]);
+  assert.ok(planned('tool-loss-craft').fixture.includes(`fill ${x - 7} -60 -3 ${x - 7} -60 4 minecraft:cobblestone`));
+  for (let z = -3; z <= 4; z++)
+    assert.ok(
+      planned('tool-loss-no-replacement').verify.some((command) => command.endsWith(`-60 ${z} minecraft:cobblestone`)),
+    );
+  assert.match(
+    formatPlan(plan),
+    /\[collect-overflow\][\s\S]*store-when-full[\s\S]*\[tool-loss-craft\][\s\S]*replace-tool/,
+  );
+});
+
+/** Runs a recovery scenario against the fake world; `setup` seeds it and returns the adapter behaviours. */
+async function runRecoveryScenario(id, setup, options = {}) {
+  const scenario = byId(id);
+  const { x } = laneOrigin(scenario.lane);
+  const world = fakeWorld({ start: { x: x + 0.5, y: -60, z: 0.5 } });
+  world.mode = 'agent';
+  const behaviors = setup(world, x);
+  const deps = fakeDeps(world, { behaviors });
+  deps.connect = async () =>
+    Object.assign(world.adapter(behaviors), { leaseId: 'lease-1', leaseError: null, acquire: async () => {} });
+  deps.startFabricClient = deps.startBot;
+  // The fake seeds a chest with no listed items as non-empty; empty it the way the real fixture is.
+  const emptied = {
+    ...scenario,
+    plan(input) {
+      const plan = scenario.plan(input);
+      const { chest } = plan.points;
+      const empty = chest && !Object.keys(plan.stock).length;
+      return {
+        ...plan,
+        fixture: [...plan.fixture, ...(empty ? [`data remove block ${chest.x} ${chest.y} ${chest.z} Items`] : [])],
+      };
+    },
+  };
+  return runScenario(emptied, env(world, deps, options));
+}
+const failedChecks = (result) => result.checks.filter((check) => !check.pass).map(({ name }) => name);
+const adjust = (world, id, delta, extra) => {
+  const stack = world.inventory.find((item) => item.id === id);
+  if (stack) stack.count += delta;
+  else world.inventory.push({ id, count: delta, ...extra });
+  world.inventory = world.inventory.filter((item) => item.count > 0);
+};
+const LOGS_FULL = 'Inventory full; collected 6 of 16 oak_log. Inventory: 64/74. Returned to the starting point.';
+const logCells = (x) => {
+  const cells = [];
+  for (let dx = -6; dx <= -4; dx++)
+    for (let y = -60; y <= -59; y++) for (let z = -1; z <= 1; z++) cells.push(`${x + dx} ${y} ${z}`);
+  return cells;
+};
+
+function overflowWorld({ deposit, inspect = true } = {}) {
+  return (world, x) => {
+    const cells = logCells(x);
+    for (const cell of cells) world.blocks[cell] = 'minecraft:oak_log';
+    const mine = (count) => {
+      for (const cell of cells.filter((key) => world.blocks[key]).slice(0, count)) delete world.blocks[cell];
+    };
+    let collects = 0;
+    const chest = { name: 'minecraft:chest', x: x + 3, y: -60, z: 0 };
+    return {
+      collect: async (action) => {
+        if (collects++ === 0) {
+          assert.deepEqual(action, { type: 'collect', block: 'minecraft:oak_log', count: 16 });
+          adjust(world, 'minecraft:oak_log', 6);
+          mine(6);
+          throw new Error(LOGS_FULL);
+        }
+        adjust(world, 'minecraft:oak_log', action.count);
+        mine(action.count);
+        return { status: 'completed', message: 'Collected requested items.' };
+      },
+      deposit:
+        deposit ??
+        (async () => {
+          const held = world.inventory.find((item) => item.id === 'minecraft:oak_log').count;
+          adjust(world, 'minecraft:oak_log', -held);
+          world.chest.push({ id: 'minecraft:oak_log', count: held });
+          world.containers = [{ ...chest, items: [{ name: 'minecraft:oak_log', count: held }] }];
+          return { status: 'completed', message: `Deposited ${held} oak_log.`, container: { ...chest, before: [] } };
+        }),
+      inspect_storage: async (action) => {
+        assert.deepEqual(action.containers, [{ x: x + 3, y: -60, z: 0 }]);
+        if (!inspect) throw new Error('The container is gone.');
+        return { status: 'completed', message: 'Refreshed the requested storage from the server.' };
+      },
+    };
+  };
+}
+
+test('collect-overflow passes when the server confirms the stored logs, the collected remainder and the scoped refresh', async () => {
+  const passed = await runRecoveryScenario('collect-overflow', overflowWorld());
+  assert.equal(passed.status, 'pass', JSON.stringify(failedChecks(passed)));
+  const stale = await runRecoveryScenario('collect-overflow', overflowWorld({ inspect: false }));
+  assert.deepEqual(failedChecks(stale), [
+    'scoped inspection completes and the refreshed bridge contents agree with the server chest',
+  ]);
+  // A deposit that moves only half the logs: the report and the server show 32 stored, not 64.
+  const half = await runRecoveryScenario('collect-overflow', (world, x) => {
+    const behaviors = overflowWorld()(world, x);
+    behaviors.deposit = async () => {
+      adjust(world, 'minecraft:oak_log', -32);
+      world.chest.push({ id: 'minecraft:oak_log', count: 32 });
+      const container = { name: 'minecraft:chest', x: x + 3, y: -60, z: 0, before: [] };
+      return { status: 'completed', message: 'Deposited 32 oak_log.', container };
+    };
+    return behaviors;
+  });
+  assert.equal(half.status, 'fail');
+  assert.match(half.reason, /64 stored in one trip/);
+});
+
+test('collect-overflow-no-storage and -storage-full pass on clean failures that keep the progress', async () => {
+  const none = await runRecoveryScenario(
+    'collect-overflow-no-storage',
+    overflowWorld({
+      deposit: async () => {
+        throw new Error('No chest or barrel within 16 blocks. Move near storage first.');
+      },
+    }),
+  );
+  assert.equal(none.status, 'pass', JSON.stringify(failedChecks(none)));
+  const full = await runRecoveryScenario('collect-overflow-storage-full', (world, x) => {
+    const behaviors = overflowWorld({
+      deposit: async () => {
+        throw Object.assign(new Error(`The chest at ${x + 3} -60 0 is full; deposited 0 of 64 oak_log.`), {
+          container: { name: 'minecraft:chest', x: x + 3, y: -60, z: 0, before: [] },
+        });
+      },
+    })(world, x);
+    return behaviors;
+  });
+  assert.equal(full.status, 'pass', JSON.stringify(failedChecks(full)));
+  // A deposit that stored the logs anyway is not the clean failure the scenario expects.
+  const moved = await runRecoveryScenario('collect-overflow-no-storage', (world, x) => {
+    const behaviors = overflowWorld()(world, x);
+    const deposit = behaviors.deposit;
+    behaviors.deposit = async (action) => {
+      await deposit(action);
+      throw new Error('No chest or barrel within 16 blocks. Move near storage first.');
+    };
+    return behaviors;
+  });
+  assert.equal(moved.status, 'fail');
+});
+
+const LOSS_MESSAGE = 'Collection stopped because no pickaxe remains. Inventory: 2/5. Returned to the starting point.';
+function toolWorld(source, { leftovers = true } = {}) {
+  return (world, x) => {
+    const cells = Array.from({ length: 8 }, (_, index) => `${x - 7} -60 ${index - 3}`);
+    for (const cell of cells) world.blocks[cell] = 'minecraft:cobblestone';
+    if (source === 'craft') world.blocks[`${x + 3} -60 0`] = 'minecraft:crafting_table';
+    const mine = (count) => {
+      for (const cell of cells.filter((key) => world.blocks[key]).slice(0, count)) delete world.blocks[cell];
+    };
+    const chest = { name: 'minecraft:chest', x: x + 3, y: -60, z: 0 };
+    if (source === 'storage') world.containers = [{ ...chest, items: null }];
+    let collects = 0;
+    return {
+      collect: async (action) => {
+        if (collects++ === 0) {
+          adjust(world, 'minecraft:wooden_pickaxe', -1);
+          adjust(world, 'minecraft:cobblestone', 2);
+          mine(2);
+          throw new Error(LOSS_MESSAGE);
+        }
+        adjust(world, 'minecraft:cobblestone', action.count);
+        mine(action.count);
+        for (const item of world.inventory) if (/_pickaxe$/.test(item.id)) item.damage = action.count;
+        return { status: 'completed', message: 'Collected requested items.' };
+      },
+      withdraw: async (action) => {
+        const before = [
+          { name: 'minecraft:stone_pickaxe', count: 1 },
+          { name: 'minecraft:oak_log', count: 5 },
+        ];
+        world.containers = [{ ...chest, items: before }];
+        if (action.item !== 'minecraft:stone_pickaxe')
+          throw Object.assign(
+            new Error(`The chest at ${x + 3} -60 0 holds no wooden_pickaxe; withdrew 0 of 1 wooden_pickaxe.`),
+            {
+              container: { ...chest, before },
+            },
+          );
+        world.chest = world.chest.filter((item) => item.id !== 'minecraft:stone_pickaxe');
+        world.containers = [{ ...chest, items: [{ name: 'minecraft:oak_log', count: 5 }] }];
+        adjust(world, 'minecraft:stone_pickaxe', 1, { damage: 0 });
+        return { status: 'completed', message: 'Withdrew 1 stone_pickaxe.', container: { ...chest, before } };
+      },
+      craft: async (action) => {
+        const recipes = {
+          'minecraft:oak_planks': [
+            ['minecraft:oak_log', -2],
+            ['minecraft:oak_planks', 8],
+          ],
+          'minecraft:stick': [
+            ['minecraft:oak_planks', -2],
+            ['minecraft:stick', leftovers ? 4 : 2],
+          ],
+          'minecraft:wooden_pickaxe': [
+            ['minecraft:oak_planks', -3],
+            ['minecraft:stick', -2],
+            ['minecraft:wooden_pickaxe', 1],
+          ],
+        };
+        for (const [id, delta] of recipes[action.item]) adjust(world, id, delta, { damage: 0 });
+        return { status: 'completed', message: `Crafted ${action.item}.` };
+      },
+    };
+  };
+}
+
+test('tool-loss-withdraw and tool-loss-craft pass when the server confirms the replacement and the quota', async () => {
+  const withdrawn = await runRecoveryScenario('tool-loss-withdraw', toolWorld('storage'));
+  assert.equal(withdrawn.status, 'pass', JSON.stringify(failedChecks(withdrawn)));
+  // Fabric reports main-inventory slots for the withdrawal; the mod moves the pickaxe into the hotbar, so it finishes too.
+  const fabricWorld = (world, x) => {
+    const behaviors = toolWorld('storage')(world, x);
+    world.onObserve = () => ({ backend: 'fabric' });
+    return behaviors;
+  };
+  const fabric = await runRecoveryScenario('tool-loss-withdraw', fabricWorld, { backend: 'fabric' });
+  assert.equal(fabric.status, 'pass', JSON.stringify(failedChecks(fabric)));
+  const crafted = await runRecoveryScenario('tool-loss-craft', toolWorld('craft'), { backend: 'fabric' });
+  assert.equal(crafted.status, 'pass', JSON.stringify(failedChecks(crafted)));
+  // Two sticks too few: the leftovers disagree with the crafts the report lists.
+  const short = await runRecoveryScenario('tool-loss-craft', toolWorld('craft', { leftovers: false }));
+  assert.deepEqual(failedChecks(short), [
+    'the crafts were planks, sticks and the pickaxe: three planks and two sticks are left, the logs are used, and the table stands',
+  ]);
+});
+
+test('tool-loss-no-replacement passes on a clear failure with no further mining', async () => {
+  const none = await runRecoveryScenario('tool-loss-no-replacement', toolWorld('none'));
+  assert.equal(none.status, 'pass', JSON.stringify(failedChecks(none)));
+  // Storage within reach would have been tried: the message no longer says none is nearby.
+  const nearby = await runRecoveryScenario('tool-loss-no-replacement', (world, x) => {
+    const behaviors = toolWorld('none')(world, x);
+    world.containers = [{ name: 'minecraft:chest', x: x + 3, y: -60, z: 0, items: [] }];
+    return behaviors;
+  });
+  assert.match(nearby.reason, /recovery fails clearly with no replacement/);
+});
+
 test('low-health-retreat passes when the server confirms the retreat home and fails when the player stays away', async () => {
   const scenario = byId('low-health-retreat');
   const { x } = laneOrigin(scenario.lane);
@@ -1786,6 +2075,14 @@ test('--fast dry-run includes short offline scenarios and excludes pits and mode
       'low-health-retreat',
       'collect-full-inventory',
       'collect-tool-loss',
+      'collect-overflow',
+      'collect-overflow-no-storage',
+      'collect-overflow-storage-full',
+      'tool-loss-withdraw',
+      'tool-loss-craft',
+      'tool-loss-no-replacement',
+      'stuck-water',
+      'stuck-enclosure',
       'criteria-total',
       'criteria-total-stale',
       'criteria-waypoint',

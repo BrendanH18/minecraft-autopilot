@@ -102,6 +102,11 @@ public final class AgentController {
     private boolean recovering;
     private boolean resumeAfterEating;
     private String survivalMessage = "Idle";
+    /** Terrain stuck detection for the current walk, and where that walk is headed. */
+    private StuckWatch stuckWatch;
+
+    private BlockPos watchedTarget;
+    private String messageBeforeEscape;
 
     public AgentController(MinecraftClient client) {
         this.client = client;
@@ -263,6 +268,7 @@ public final class AgentController {
         returning = false;
         collectionReturn = null;
         settling = false;
+        stuckWatch = null;
         try {
             switch (type) {
                 case "set_home": {
@@ -282,6 +288,7 @@ public final class AgentController {
                     collectStart = client.player.getBlockPos();
                     action.addProperty("block", block);
                     BaritoneAPI.getSettings().allowBreak.value = true;
+                    if (block.equals("cobblestone")) pickaxeInHotbar();
                     baritone().getMineProcess().mineByName(targetCount, "minecraft:" + block);
                     break;
                 case "eat":
@@ -436,6 +443,7 @@ public final class AgentController {
         }
         if (!running()) return;
         String type = string(action, "type");
+        if (watchNavigation(now, type)) return;
         switch (type) {
             case "goto":
             case "home": {
@@ -456,7 +464,14 @@ public final class AgentController {
                         nearDestination(),
                         now - jobStarted > 3_000_000_000L)) {
                     case ARRIVED -> finish("completed", "Reached destination.");
-                    case STOPPED -> finish("failed", "No path to destination.");
+                    case STOPPED -> {
+                        // Baritone gave up. Before the walk made any progress the player is likely trapped (a sealed
+                        // space, the bottom of a well): one escape attempt first.
+                        if (stuckWatch != null
+                                && stuckWatch.gaveUp(now, position.x, position.y, position.z)
+                                        == StuckWatch.Verdict.ESCAPE) beginEscape(position, destination);
+                        else finish("failed", "No path to destination.");
+                    }
                     case WALKING -> {}
                 }
                 break;
@@ -475,7 +490,7 @@ public final class AgentController {
                 job.addProperty("message", "Inventory: " + have + "/" + targetCount);
                 if (have >= targetCount) beginReturn(now, CollectionReturn.quotaReached());
                 else if (settling) settleDrop(now, drop, have);
-                else if (string(action, "block").equals("cobblestone") && !hasPickaxe()) {
+                else if (string(action, "block").equals("cobblestone") && !pickaxeInHotbar()) {
                     // Stop mining at once, but pick up the drop of the block that broke the pickaxe before returning.
                     stopMotion();
                     BaritoneAPI.getSettings().allowBreak.value = false;
@@ -513,6 +528,118 @@ public final class AgentController {
         }
     }
 
+    /**
+     * Terrain stuck detection ({@link StuckWatch}) for goto, home, the collection return and storage walks; a survival
+     * retreat has its own budget. Returns true when this tick belongs to the escape.
+     */
+    private boolean watchNavigation(long now, String type) {
+        BlockPos target = navigationTarget(type);
+        if (target == null) {
+            stuckWatch = null;
+            watchedTarget = null;
+            return false;
+        }
+        Vec3d position = client.player.getPos();
+        if (stuckWatch == null || !target.equals(watchedTarget)) {
+            stuckWatch = new StuckWatch(now, position.x, position.y, position.z);
+            watchedTarget = target;
+        }
+        if (stuckWatch.escaping()) {
+            switch (stuckWatch.sample(
+                    now, position.x, position.y, position.z, false, client.player.isTouchingWater())) {
+                case FREE -> endEscape(type);
+                // A short escape can reach a goal under 2 blocks away; the walk's own arrival check then finishes it.
+                case STUCK -> {
+                    if (Set.of("goto", "home", "collect").contains(type) && nearDestination()) {
+                        // A fresh watch next tick: the spent one would report stuck again before arrival is checked.
+                        stuckWatch = null;
+                        endEscape(type);
+                    } else failStuck(type, position);
+                }
+                default -> pressEscapeKeys(target);
+            }
+            return true;
+        }
+        // Breaking a block (the collection return may dig out) and a stopped Baritone are not stalls. Baritone's own
+        // block breaking can leave isBreakingBlock() false; the swinging hand shows it (a log under mining fatigue
+        // takes about 10 s).
+        boolean busy = !baritoneWalking() || client.interactionManager.isBreakingBlock() || client.player.handSwinging;
+        if (stuckWatch.sample(now, position.x, position.y, position.z, busy) != StuckWatch.Verdict.ESCAPE) return false;
+        beginEscape(position, target);
+        return true;
+    }
+
+    private BlockPos navigationTarget(String type) {
+        return switch (type) {
+            case "goto", "home" -> destination;
+            case "collect" -> returning ? collectStart : null;
+            case "deposit", "withdraw", "craft", "inspect_storage" -> storage.navigationTarget();
+            default -> null;
+        };
+    }
+
+    private boolean baritoneWalking() {
+        return baritone().getCustomGoalProcess().isActive()
+                || baritone().getPathingBehavior().isPathing();
+    }
+
+    private void beginEscape(Vec3d position, BlockPos target) {
+        messageBeforeEscape = job.get("message").getAsString();
+        stopMotion();
+        job.addProperty("message", StuckWatch.escapingMessage(position.x, position.y, position.z));
+        AgentClient.LOGGER.info("Not making progress toward {}; trying to get free.", target.toShortString());
+        pressEscapeKeys(target);
+    }
+
+    /** Faces the target and holds jump; forward only in water or onto safe footing. Never breaks or places blocks. */
+    private void pressEscapeKeys(BlockPos target) {
+        ClientPlayerEntity player = client.player;
+        double dx = target.getX() + 0.5 - player.getX();
+        double dz = target.getZ() + 0.5 - player.getZ();
+        float yaw = (float) (Math.toDegrees(Math.atan2(dz, dx)) - 90);
+        player.setYaw(yaw);
+        BlockPos ahead = BlockPos.ofFloored(
+                player.getX() - Math.sin(Math.toRadians(yaw)),
+                player.getY(),
+                player.getZ() + Math.cos(Math.toRadians(yaw)));
+        boolean forward = player.isTouchingWater()
+                || StuckWatch.safeStep(
+                        hasCollision(ahead), client.world.getBlockState(ahead).isAir(), hasCollision(ahead.down()));
+        client.options.sprintKey.setPressed(false);
+        client.options.jumpKey.setPressed(true);
+        client.options.forwardKey.setPressed(forward);
+    }
+
+    private boolean hasCollision(BlockPos pos) {
+        return !client.world
+                .getBlockState(pos)
+                .getCollisionShape(client.world, pos)
+                .isEmpty();
+    }
+
+    private void endEscape(String type) {
+        stopMotion();
+        job.addProperty("message", messageBeforeEscape);
+        AgentClient.LOGGER.info("Free again; continuing.");
+        switch (type) {
+            case "goto", "home" -> {
+                BaritoneAPI.getSettings().allowBreak.value = false;
+                baritone().getCustomGoalProcess().setGoalAndPath(travelGoal());
+            }
+            case "collect" -> {
+                BaritoneAPI.getSettings().allowBreak.value = true;
+                baritone().getCustomGoalProcess().setGoalAndPath(new GoalNear(collectStart, 1));
+            }
+            default -> storage.resumeNavigation();
+        }
+    }
+
+    private void failStuck(String type, Vec3d position) {
+        if (type.equals("collect"))
+            finishCollectionReturn(false, StuckWatch.returnStuck(position.x, position.y, position.z));
+        else finish("failed", StuckWatch.stuck(position.x, position.y, position.z));
+    }
+
     private boolean beginEating() {
         if (client.currentScreen != null || !client.player.getHungerManager().isNotFull()) return false;
         for (int slot = 0; slot < 36; slot++) {
@@ -522,6 +649,8 @@ public final class AgentController {
                     || !SAFE_FOOD.contains(
                             Registries.ITEM.getId(stack.getItem()).getPath())) continue;
             stopMotion();
+            // Eating interrupts any escape; the walk starts a fresh watch once it resumes.
+            stuckWatch = null;
             previousSlot = client.player.getInventory().selectedSlot;
             foodSlot = slot < 9 ? slot : previousSlot;
             if (slot >= 9)
@@ -569,7 +698,10 @@ public final class AgentController {
         } else if (collecting()) {
             BaritoneAPI.getSettings().allowBreak.value = true;
             if (returning) baritone().getCustomGoalProcess().setGoalAndPath(new GoalNear(collectStart, 1));
-            else baritone().getMineProcess().mineByName(targetCount, "minecraft:" + string(action, "block"));
+            else {
+                if (string(action, "block").equals("cobblestone")) pickaxeInHotbar();
+                baritone().getMineProcess().mineByName(targetCount, "minecraft:" + string(action, "block"));
+            }
         }
     }
 
@@ -774,6 +906,31 @@ public final class AgentController {
             if (!stack.isEmpty() && stack.isIn(ItemTags.PICKAXES)) return true;
         }
         return false;
+    }
+
+    /**
+     * Whether collection still has a pickaxe, first moving one from the main inventory into the hotbar, the only slots
+     * Baritone mines with. A pickaxe it cannot move yet (an open screen, or eating) still counts; a later tick moves it.
+     */
+    private boolean pickaxeInHotbar() {
+        boolean[] pickaxe = new boolean[HotbarTool.INVENTORY_SLOTS];
+        boolean[] empty = new boolean[HotbarTool.INVENTORY_SLOTS];
+        boolean any = false;
+        for (int slot = 0; slot < HotbarTool.INVENTORY_SLOTS; slot++) {
+            ItemStack stack = client.player.getInventory().getStack(slot);
+            empty[slot] = stack.isEmpty();
+            pickaxe[slot] = !stack.isEmpty() && stack.isIn(ItemTags.PICKAXES);
+            any |= pickaxe[slot];
+        }
+        HotbarTool.Swap swap = HotbarTool.swap(pickaxe, empty, client.player.getInventory().selectedSlot);
+        if (swap != null && client.currentScreen == null && !eating)
+            client.interactionManager.clickSlot(
+                    client.player.playerScreenHandler.syncId,
+                    swap.from(),
+                    swap.to(),
+                    SlotActionType.SWAP,
+                    client.player);
+        return any;
     }
 
     private boolean hasRoomFor(String item) {

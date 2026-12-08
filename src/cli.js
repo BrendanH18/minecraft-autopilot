@@ -23,7 +23,8 @@ import {
   resolveWaypointCriterion,
 } from './objective.js';
 import { positionSchema, normalizeAction } from './protocol.js';
-import { CRAFTABLE_ITEMS, craftsFor, MAX_CRAFT_COUNT, planCraft, RECIPES } from './recipes.js';
+import { collectWithRecovery, recoveryOptions } from './collect-recovery.js';
+import { CRAFTABLE_ITEMS, MAX_CRAFT_COUNT, previewCraft, RECIPES } from './recipes.js';
 import {
   inventoryView,
   nearbyView,
@@ -210,7 +211,25 @@ program
   .description('Collect additional logs, dirt, sand, or cobblestone (up to 64).')
   .argument('<block>', 'Minecraft block name')
   .argument('<count>', 'additional item count', positiveInteger)
-  .action((block, count) => perform({ type: 'collect', block, count }));
+  .option(
+    '--store-when-full',
+    'when the inventory fills, store every held stack of the item in the nearest chest or barrel within 16 blocks and continue (at most 3 trips)',
+  )
+  .option(
+    '--replace-tool',
+    'when the last pickaxe breaks, withdraw one from storage within 16 blocks or craft one, then continue (once)',
+  )
+  .action(async (block, count, options) => {
+    const recovery = recoveryOptions({ storeWhenFull: !!options.storeWhenFull, replaceTool: !!options.replaceTool });
+    if (!recovery) return perform({ type: 'collect', block, count });
+    const action = normalizeAction({ type: 'collect', block, count });
+    const adapter = await connect();
+    try {
+      print(await collectWithRecovery(adapter, action, { ...recovery, signal: abortController.signal, log }));
+    } finally {
+      await adapter.close();
+    }
+  });
 program
   .command('eat')
   .description('Eat supported food from inventory.')
@@ -296,22 +315,10 @@ program
   .option('--dry-run', 'preview whole batches and missing ingredients from the current inventory')
   .action((item, count, options) => {
     if (!options.dryRun) return perform({ type: 'craft', item, count });
-    const recipe = RECIPES[item];
-    const batches = craftsFor(recipe, count);
     return view((state) => {
       if (!state.connected || !state.player || !Array.isArray(state.inventory))
         throw new Error('A connected player with an inventory is required to preview crafting.');
-      const plan = planCraft(recipe, batches, state.inventory);
-      return {
-        item,
-        requested: count,
-        batches,
-        yieldPerBatch: recipe.yield,
-        plannedOutput: batches * recipe.yield,
-        requiresCraftingTable: recipe.table,
-        ingredientsFromInventory: plan.consume,
-        missingIngredients: plan.missing,
-      };
+      return previewCraft(item, count, state.inventory);
     });
   });
 async function view(select) {
@@ -862,6 +869,14 @@ program
   .option('--temperature <t>', 'Ollama sampling temperature, 0 to 2', numberIn(0, 2), 0)
   .option('--seed <n>', 'Ollama sampling seed, 0 to 2147483647', numberIn(0, 2_147_483_647, true))
   .option('--show-prompt', 'with --dry-run, include the system prompt and first model message')
+  .option(
+    '--store-when-full',
+    'planner collects store the collected item in nearby storage when the inventory fills and continue (at most 3 trips)',
+  )
+  .option(
+    '--replace-tool',
+    'planner collects withdraw or craft a replacement pickaxe when the last one breaks and continue (once)',
+  )
   .action(async (goal, options) => {
     if (options.steps > 1000 || options.minutes > 1440 || options.modelTimeout > 3600)
       throw new Error('Limits must be <= 1000 steps, <= 1440 minutes, and a model timeout <= 3600 seconds.');
@@ -919,6 +934,8 @@ program
         temperature: options.temperature,
         seed: options.seed,
         showPrompt: !!options.showPrompt,
+        storeWhenFull: !!options.storeWhenFull,
+        replaceTool: !!options.replaceTool,
       });
       print(result);
       if (

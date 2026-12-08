@@ -2,6 +2,7 @@ import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import { z } from 'zod';
 import { actionSchema, positionSchema } from './protocol.js';
+import { collectWithRecovery, recoveryOptions } from './collect-recovery.js';
 import {
   inventoryView,
   nearbyView,
@@ -15,6 +16,9 @@ import {
 export async function serveMcp(adapter) {
   const server = new McpServer({ name: 'minecraft-agent', version: '0.1.0' });
   const result = (value) => ({ content: [{ type: 'text', text: JSON.stringify(value, null, 2) }] });
+  // A running collect with recovery; cancel, release, and stop end the whole sequence, including between its steps.
+  let recovering = null;
+  const endRecovery = (message) => recovering?.abort(new Error(message));
   const wrap = (callback) => async (args, extra) => {
     try {
       return result(await callback(args, extra));
@@ -114,9 +118,12 @@ export async function serveMcp(adapter) {
       inputSchema: {},
     },
     wrap(async () => {
-      // This tool is an explicit new takeover, unlike delayed action dispatch.
-      if (adapter.leaseId && (adapter.leaseError || (await adapter.observe()).mode !== 'agent'))
+      // This tool is an explicit new takeover, unlike delayed action dispatch. Replacing a lost lease ends a recovery
+      // that started under it; a healthy lease is kept, and so is its recovery.
+      if (adapter.leaseId && (adapter.leaseError || (await adapter.observe()).mode !== 'agent')) {
+        endRecovery('Control was taken again.');
         await adapter.release();
+      }
       await adapter.acquire();
       return { controlled: true };
     }),
@@ -125,12 +132,33 @@ export async function serveMcp(adapter) {
     'minecraft_action',
     {
       description:
-        'Execute one bounded gameplay action and wait for its result. Requires prior minecraft_take_control. collect adds items to current inventory. deposit stores an item in the nearest chest or barrel within 16 blocks; its result names that container (x, y, z) and its contents just before the deposit (before). withdraw takes an item from the chest or barrel within 16 blocks last seen holding it, else one not yet opened; its result names the container and its contents before the transfer. craft makes at least count of one allowlisted item (planks, stick, crafting_table, torch, chest, furnace, wooden and stone pickaxe, axe, shovel); chests, furnaces, and tools need a crafting table within 16 blocks, and a held one is placed automatically. inspect_storage reopens previously observed storage and returns to its starting position; pass containers (1 to 16 block positions opened this session) to reopen only those, for example the ones a task deposited into. Home is scoped to the world, account, and dimension.',
-      inputSchema: { action: actionSchema },
+        'Execute one bounded gameplay action and wait for its result. Requires prior minecraft_take_control. collect adds items to current inventory. deposit stores an item in the nearest chest or barrel within 16 blocks; its result names that container (x, y, z) and its contents just before the deposit (before). withdraw takes an item from the chest or barrel within 16 blocks last seen holding it, else one not yet opened; its result names the container and its contents before the transfer. craft makes at least count of one allowlisted item (planks, stick, crafting_table, torch, chest, furnace, wooden and stone pickaxe, axe, shovel); chests, furnaces, and tools need a crafting table within 16 blocks, and a held one is placed automatically. inspect_storage reopens previously observed storage and returns to its starting position; pass containers (1 to 16 block positions opened this session) to reopen only those, for example the ones a task deposited into. Home is scoped to the world, account, and dimension. Optional recovery (collect only, off by default): storeWhenFull stores every held stack of the collected item in the nearest chest or barrel within 16 blocks when the inventory fills and continues, at most 3 trips; replaceTool withdraws a pickaxe from storage within 16 blocks, else crafts a stone or wooden one from held items, when the last pickaxe breaks, then continues, once. The recovered result reports collected, stored, each container used (x, y, z, before), and any replacement; a failure keeps the progress in its message.',
+      inputSchema: {
+        action: actionSchema,
+        recovery: z
+          .object({ storeWhenFull: z.boolean().optional(), replaceTool: z.boolean().optional() })
+          .strict()
+          .optional()
+          .describe('collect only: opt-in recovery from a full inventory or a broken last pickaxe'),
+      },
     },
-    wrap(async ({ action }, extra) => {
+    wrap(async ({ action, recovery }, extra) => {
       if (!adapter.leaseId || adapter.leaseError) throw new Error('Use minecraft_take_control first.');
-      return adapter.execute(action, { signal: extra.signal });
+      // Between a recovered collect's steps no job runs, so another action could otherwise start there.
+      if (recovering) throw new Error('A collect with recovery is still running. Cancel it or wait for its result.');
+      const options = recoveryOptions(recovery);
+      if (recovery && action.type !== 'collect') throw new Error('recovery applies to collect actions only.');
+      if (!options) return adapter.execute(action, { signal: extra.signal });
+      const controller = new AbortController();
+      recovering = controller;
+      try {
+        return await collectWithRecovery(adapter, action, {
+          ...options,
+          signal: AbortSignal.any([extra.signal, controller.signal]),
+        });
+      } finally {
+        if (recovering === controller) recovering = null;
+      }
     }),
   );
   server.registerTool(
@@ -140,6 +168,7 @@ export async function serveMcp(adapter) {
       inputSchema: {},
     },
     wrap(async () => {
+      endRecovery('Cancelled by agent.');
       await adapter.cancel();
       return { stopped: true };
     }),
@@ -153,6 +182,7 @@ export async function serveMcp(adapter) {
     },
     wrap(async () => {
       const released = Boolean(adapter.leaseId);
+      endRecovery('Control was released.');
       await adapter.release();
       return { controlled: false, released };
     }),
@@ -165,6 +195,7 @@ export async function serveMcp(adapter) {
       inputSchema: {},
     },
     wrap(async () => {
+      endRecovery('Emergency stop requested.');
       await adapter.emergencyStop();
       await adapter.release();
       return { controlled: false };

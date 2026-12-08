@@ -17,6 +17,7 @@ const CHEST = 'minecraft:chest';
 const SAND = 'minecraft:sand';
 const COBBLESTONE = 'minecraft:cobblestone';
 const RETURNING = /returning to where collection started/;
+const ESCAPING = /trying to get free/;
 const GOAL = 'Walk east along the lane.';
 export const MODEL = 'scripted-acceptance-planner';
 // Held logs for storage scenarios: five stacks, so a takeover lands between stacks with some still to move.
@@ -78,6 +79,11 @@ export function takeoverPlan({ bot, lane }, fixture) {
   };
   switch (fixture) {
     case 'ground':
+      break;
+    case 'enclosed':
+      // A bedrock box with a 1×1×2 interior around the start: the walk can only try to get free.
+      plan.fixture.push(`fill ${at(o, -1, STAND - 1, -1)} ${at(o, 1, STAND + 2, 1)} minecraft:bedrock hollow`);
+      plan.cleanup.splice(-1, 0, `fill ${at(o, -1, STAND - 1, -1)} ${at(o, 1, STAND - 1, 1)} minecraft:grass_block`);
       break;
     case 'death':
       worldOnlyCleanup();
@@ -182,6 +188,10 @@ const ACTIVITIES = {
       `second process: mc-agent agent "${GOAL}" --model ${MODEL} --ollama <loopback stand-in>; the stand-in holds the first /api/chat request open (its answer is goto ${plan.decision.x} ${plan.decision.y} ${plan.decision.z})`,
   },
   goto: { text: (plan) => `bridge: goto ${plan.points.far.x} ${STAND} ${plan.points.far.z} (40 blocks east)` },
+  'goto-stuck': {
+    text: (plan) =>
+      `bridge: goto ${plan.points.far.x} ${STAND} ${plan.points.far.z} (40 blocks east) from inside a sealed bedrock box`,
+  },
   'goto-cli': {
     text: (plan) => `second process: mc-agent goto ${plan.points.far.x} ${STAND} ${plan.points.far.z}`,
   },
@@ -211,6 +221,7 @@ const READY_TEXT = {
   idle: 'once the planner request is open',
   'idle-cli': 'once the stand-in has the request',
   goto: 'once the server shows the player moving',
+  'goto-stuck': 'once the job reports "trying to get free" (the bounded escape)',
   'goto-cli': 'once the server shows the player moving',
   collect: 'once the first log is held (mining the next)',
   'collect-full': 'once the server shows the player walking to the logs',
@@ -375,6 +386,7 @@ const TABLE = [
     trigger: 'stop-held',
     release: 'withdrawCraft',
   },
+  { id: 'f8-goto-stuck', fixture: 'enclosed', activity: 'goto-stuck', trigger: 'f8', release: 'takeover' },
 ];
 
 /** Checklist items the runner leaves to a person, and why. */
@@ -679,6 +691,7 @@ async function startActivity(ctx, plan, spec, session) {
   }
   const actions = {
     goto: { type: 'goto', ...plan.decision },
+    'goto-stuck': { type: 'goto', ...plan.decision },
     collect: { type: 'collect', block: 'oak_log', count: 8 },
     'collect-full': { type: 'collect', block: 'oak_log', count: 8 },
     'collect-recovery': { type: 'collect', block: 'sand', count: 5 },
@@ -701,6 +714,7 @@ async function startActivity(ctx, plan, spec, session) {
   const running = (state) => ours(state) && state.job.status === 'running';
   const readyWhen = {
     goto: null,
+    'goto-stuck': (state) => ESCAPING.test(state.job?.message ?? ''),
     collect: (state) => held(state, LOG) >= 1,
     'collect-full': null,
     'collect-recovery': (state) => RETURNING.test(state.job?.message ?? ''),

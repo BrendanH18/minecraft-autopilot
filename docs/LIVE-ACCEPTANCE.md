@@ -47,7 +47,7 @@ runs.
 Agents run it in Boat through the [Boat check script](DEVELOPMENT.md#boat-checks),
 which also copies the results back:
 `scripts/boat-check.sh --fetch .runtime/live-acceptance -- npm run acceptance:bot -- --accept-eula --fast`.
-A `--fast` run now covers 33 scenarios. Before the combined total-and-waypoint
+A `--fast` run now covers 39 scenarios; the six [collection recovery](#collection-recovery) scenarios add about 2 minutes on the bot and 1.5 minutes on Fabric. Before the combined total-and-waypoint
 scenario was added, a run took about 6 minutes in Boat: the 27 before the
 [richer-criteria scenarios](#totals-waypoints-and-time-budgets) took 4 min 12 s on
 26 November 2026, and those four add about 1 min 40 s. A full offline `--all` run took about 13.5 minutes with 28
@@ -165,6 +165,8 @@ Ctrl+C stops the current scenario, cleans up its fixture even with `--keep-serve
 | `eat-retreat-timeout` | As `eat-timeout`, plus `set_home`, `goto` 24 blocks east, and a bedrock shell around home (`fill … minecraft:bedrock hollow`). `wait 120`; `damage` while it runs; once the retreat starts, food is lowered to 12 or less. Long-running: not in `--fast`. | Fabric: automatic eating attempts keep failing during the retreat, and the job fails with "Survival retreat timed out." 60 s (± 2 s) after the retreat started. Bot: its retreat runs without the eating reflex and fails with "Action interrupted for survival" within 60 s; the reported failure's distance agrees with server `Pos`. Both: server `Pos` outside the shell, the shell intact, 8 bread and food not raised. | Pre-check for the Fabric eating gate (retreat deadline while eating fails). |
 | `collect-full-inventory` | An iron axe, 34 full cobblestone stacks and 58 oak logs fill every main slot, leaving room for six logs; an 18-log patch five blocks west. `collect oak_log 8`, then `wait 1` with the same bridge client. | The job fails on its own with "Inventory full; collected 6 of 8 oak_log. Inventory: 64/66." long before the 180 s mining deadline; the reported return agrees with server `Pos`; the server shows exactly 64 logs, the axe and every cobblestone; the bridge agrees; mode stays `agent` and the same lease runs `wait 1`. | Both backends of the [`inventory-full-collect`](LIFECYCLE-SCENARIOS.md) row. |
 | `collect-tool-loss` | Five cobblestone blocks in a row seven blocks west, out of reach from the start; the player holds only a wooden pickaxe with two uses left (`minecraft:wooden_pickaxe[minecraft:damage=57]`). `collect cobblestone 5`, then `wait 1` with the same bridge client. | The pickaxe breaks on the second block, which still drops. The job fails on its own with "Collection stopped because no pickaxe remains. Inventory: N/5." long before the 180 s mining deadline; the reported return agrees with server `Pos`; the server shows no pickaxe, the reported cobblestone count, and 3 of the 5 row blocks; on Fabric it holds both drops and none is left on the ground, and on the bot held plus dropped is 2; the bridge agrees; inventory, row and `Pos` are unchanged 5 s later; mode stays `agent` and the same lease runs `wait 1`. | Both backends of the [`tool-loss-collect`](LIFECYCLE-SCENARIOS.md) row. |
+| `stuck-water` | A 1×1 water well three blocks deep in a 3×3 stone plug; the player starts submerged at its bottom. `goto` eight blocks east. | The goto completes within 60 s; server `Pos` is within 2 blocks of the target, on the ground; the bridge agrees. Any escape ("Stuck at X Y Z; trying to get free.") is recorded. | None: month 4 [terrain recovery](#terrain-recovery), supplemental. |
+| `stuck-enclosure` | A bedrock box with a 1×1×2 interior around the player. `goto` eight blocks east. | The job reports one escape, then fails with "Stuck at X Y Z." naming the block of the server-read `Pos`, within the 10 s stall and 5 s escape budgets (+10 s); the player is still in the intact box and hasn't moved 1.5 s later; the bridge agrees and mode stays `agent`. | None: month 4 [terrain recovery](#terrain-recovery), supplemental. |
 
 ### Eating, retreat, full inventory and tool loss
 
@@ -212,6 +214,41 @@ client, and `acceptance review-bot` lists the bot runs as supplemental. The
 interruption half of the gate (F8 and stop while eating or retreating) is in the
 [takeover scenarios](#takeover-scenarios).
 
+### Terrain recovery
+
+`stuck-water` and `stuck-enclosure` check the roadmap's month 4 terrain
+recovery ([getting unstuck](USAGE.md#getting-unstuck)) on both backends, with
+independent `Pos` reads. Both are in `--fast`. They aren't a v0.1 gate, and
+`acceptance review-bot` lists them as supplemental. The stall and escape
+budgets come from [`src/stuck-watch.js`](../src/stuck-watch.js), which the
+Fabric mod mirrors in `StuckWatch.java`.
+
+In the well, neither pathfinder plans a way out from the bottom, so each gives
+up at once. Before the walk has made progress, that is the trigger for the one
+escape: the player faces the target, holds jump and swims forward until it
+climbs out over the rim, and the walk then completes. In the box the escape
+can't help, so the job fails with the shared message at the player's block.
+The [takeover scenario](#takeover-scenarios) `f8-goto-stuck` presses F8 during
+that escape and checks that the player stops at once.
+
+A stall (the pathfinder keeps trying, but the player doesn't move 2 blocks in
+10 s) gets the same escape. No fixture forces one reliably, so unit tests cover
+it on both backends (`test/stuck-watch.test.js`, `test/mineflayer-driver.test.js`
+and `StuckWatchTest`).
+
+On 8 December 2026 both scenarios passed in Boat on the bot, the Fabric
+development client and the packaged jars, and so did `f8-goto-stuck`. In the
+well, the bot's escape freed it in about 1 s and the goto finished in 4 s; on
+Fabric, Baritone gave up after its 3 s grace and the goto finished in 6 s. The
+box failed with the shared message after 6.3 s on the bot and 8.4 s on Fabric.
+The same day `--fast` passed on both backends (35 bot, 36 Fabric scenarios),
+with no escape outside the two new scenarios, as did the three `recovery-*`
+pits and the Fabric collection-return takeover items. The first Fabric
+`recovery-timeout` run found a false positive. Baritone digging out under mining
+fatigue stood still for over 10 s while `isBreakingBlock()` read false, so the
+return was cut short as stuck. Fabric now also counts a swinging hand as
+working, and the pit return again gets back to the start.
+
 ### Totals, waypoints and time budgets
 
 These scenarios check the roadmap's month 4 [richer criteria](USAGE.md#totals-waypoints-and-time-budgets)
@@ -227,6 +264,38 @@ bot and 2 min 53 s on the Fabric development client.
 | `criteria-waypoint` | A waypoint four blocks out, radius 2, and a 300 s budget: goto it → done. | `criteria_met`; server `Pos` within 2 blocks, the agent's distance within 0.5 of it; the budget is met and the reported time is no longer than the runner's. |
 | `criteria-total-at-waypoint` | Deposit 4 logs, then teleport to a waypoint outside chest reach during inference before `done`. | The refreshed chest proves the total and the server reports the player within one block of the waypoint after inspection. |
 | `criteria-time-budget` | A 5 s budget: wait 10 → collect 8. | `time_budget` after one action; `collect` never dispatched; the server log count unchanged; reported time at least 5 s; mode `manual`. |
+
+### Collection recovery
+
+These scenarios check the opt-in [collection recovery](USAGE.md#collection-recovery)
+(`collect --store-when-full` and `--replace-tool`, the roadmap's month 4 inventory and tool recovery). Each
+runs `src/collect-recovery.js` on its own bridge client, as the CLI, MCP server and planner do, then
+checks the outcome against independent server reads: `Inventory`, the chest's `Items`, the target
+blocks still standing, item entities on the ground and `Pos`. Every one also checks that the bridge
+inventory agrees with the server and that the same lease then runs `wait 1`. They run on both
+backends and in `--fast`, aren't a v0.1 gate, and `acceptance review-bot` lists them as
+supplemental. Their code is in `scripts/live-acceptance/recovery-scenarios.js`.
+
+| Scenario | Setup and actions | Pass |
+| --- | --- | --- |
+| `collect-overflow` | The `collect-full-inventory` inventory (an iron axe, 34 cobblestone stacks and 58 logs: room for six) and log patch, plus an empty chest three blocks east. `collect oak_log 16` with store-when-full, then `inspect_storage` scoped to the reported container. | collect fails "Inventory full; collected 6 of 16 oak_log.", the 64 held logs go to the chest, and a second collect finishes; the report names the chest with empty `before` contents; the server chest holds exactly 64 logs and the inventory the remainder; every mined log is held, stored or on the ground; the scoped inspection agrees with the server chest. |
+| `collect-overflow-no-storage` | The same without a chest. | The deposit fails "No chest or barrel within 16 blocks. Move near storage first." and the command fails with "Progress: collected 6 of 16 oak_log; stored 0 oak_log in 1 trip (no container)."; the server holds 64 logs. |
+| `collect-overflow-storage-full` | The same with the chest full of cobblestone. | The deposit fails "The chest at X Y Z is full; deposited 0 of 64 oak_log." and the command keeps the progress; the chest is unchanged and the server holds 64 logs. |
+| `tool-loss-withdraw` | Eight cobblestone blocks in a row seven blocks west; a wooden pickaxe with two uses left; an unopened chest three blocks east holding a stone pickaxe and five logs. `collect cobblestone 5` with replace-tool. | The pickaxe breaks after two blocks; asking the unopened chest for a wooden pickaxe opens it, then its stone pickaxe is withdrawn. Bot: the command finishes; the server holds the reported 5 or more cobblestone and a used stone pickaxe, the chest keeps its five logs, and no drop vanished. Fabric: see below. |
+| `tool-loss-craft` | The row and worn pickaxe, two oak logs held, and a crafting table three blocks east. | Two cobblestone are too few for a stone pickaxe, so it crafts `oak_planks 8`, `stick 2` and `wooden_pickaxe 1`, then finishes; the server holds the reported cobblestone, a used wooden pickaxe, three planks and two sticks. |
+| `tool-loss-no-replacement` | The row and worn pickaxe only. | The command fails with the no-pickaxe message, "No replacement pickaxe: no chest or barrel is within 16 blocks, and none can be crafted: ..." and the progress; exactly two blocks were mined; the server holds no pickaxe and the reported cobblestone; nothing changes 5 s later. |
+
+On 7 December 2026 all six passed in Boat on both backends, with `collect-full-inventory` and
+`collect-tool-loss` passing alongside them. The recovered commands took 10 to 39 s on the bot and
+8 to 21 s on the Fabric development client.
+
+The first Fabric run of `tool-loss-withdraw` found a Fabric limitation: a withdrawal fills main
+inventory slots (9–35) first, and Fabric collection mined only with a pickaxe in the hotbar (slots
+0–8), so the resumed collect broke the six remaining blocks by hand and lost every drop. A plain
+`collect cobblestone` with the only pickaxe outside the hotbar had the same problem. The mod now
+moves a pickaxe from the main inventory into the hotbar before mining cobblestone and whenever the
+hotbar pickaxe breaks, so the scenario expects the same completed recovery on both backends. With that change, `tool-loss-withdraw` and the other recovery, tool-loss and stuck scenarios passed again
+on the Fabric development client in Boat on 7 December 2026.
 
 ### Collect-and-store without a model
 
