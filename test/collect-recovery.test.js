@@ -529,6 +529,68 @@ test('recovery skips a stored pickaxe the agent rules refuse and withdraws anoth
   assert.deepEqual(types(adapter), ['collect', 'withdraw', 'collect']);
 });
 
+test('a tool loss that still met the quota completes without a replacement', async () => {
+  const adapter = fakeAdapter({ inventory: [{ name: WOODEN, count: 1 }], behaviors: { collect: breakPickaxe(5) } });
+  const report = await collectWithRecovery(
+    adapter,
+    { type: 'collect', block: 'cobblestone', count: 5 },
+    { replaceTool: true },
+  );
+  assert.equal(report.status, 'completed');
+  assert.equal(report.collected, 5);
+  assert.deepEqual(types(adapter), ['collect']);
+});
+
+test('control lost right after a deposit keeps the report of what was stored', async () => {
+  const adapter = fakeAdapter({
+    inventory: [{ name: LOG, count: 64 }],
+    containers: [{ ...CHEST, items: [] }],
+    behaviors: {
+      collect(_action, state) {
+        add(state, LOG, 6);
+        throw fail(FULL(6, 16));
+      },
+      deposit(_action, state) {
+        add(state, LOG, -70);
+        state.mode = 'manual';
+        return { container: { ...CHEST, before: [] } };
+      },
+    },
+  });
+  await assert.rejects(
+    collectWithRecovery(adapter, { type: 'collect', block: 'oak_log', count: 16 }, { storeWhenFull: true }),
+    (error) => {
+      assert.match(error.message, /Control returned to the player/);
+      assert.equal(error.recovery.stored, 70);
+      assert.equal(error.recovery.stores[0].container.x, CHEST.x);
+      return true;
+    },
+  );
+});
+
+test('an unopened chest is probed with a pickaxe the agent rules allow', async () => {
+  const adapter = fakeAdapter({
+    inventory: [{ name: WOODEN, count: 1 }],
+    containers: [{ ...CHEST }],
+    behaviors: {
+      collect: breakPickaxe(),
+      withdraw(action, state) {
+        assert.equal(action.item, STONE);
+        add(state, STONE, 1);
+        return { container: { ...CHEST, before: [] } };
+      },
+    },
+  });
+  const refuse = (action) => (action.item === WOODEN ? 'The craft criterion counts held wooden_pickaxe.' : null);
+  const report = await collectWithRecovery(
+    adapter,
+    { type: 'collect', block: 'cobblestone', count: 5 },
+    { replaceTool: true, refuse },
+  );
+  assert.equal(report.replacement.pickaxe, STONE);
+  assert.deepEqual(types(adapter), ['collect', 'withdraw', 'collect']);
+});
+
 test('a refused recovery step counts as failed and is never executed', async () => {
   const adapter = fakeAdapter({
     inventory: [

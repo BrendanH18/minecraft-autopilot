@@ -147,7 +147,7 @@ export async function serveMcp(adapter) {
       // Between a recovered collect's steps no job runs, so another action could otherwise start there.
       if (recovering) throw new Error('A collect with recovery is still running. Cancel it or wait for its result.');
       const options = recoveryOptions(recovery);
-      if (options && action.type !== 'collect') throw new Error('recovery applies to collect actions only.');
+      if (recovery && action.type !== 'collect') throw new Error('recovery applies to collect actions only.');
       if (!options) return adapter.execute(action, { signal: extra.signal });
       const controller = new AbortController();
       recovering = controller;

@@ -490,8 +490,8 @@ export async function runAgent(
     let unattributedDeposit = false;
     // Recovery steps beyond the collect itself count as the actions they ran; each deposit is tracked for verification.
     const trackRecovery = async (report) => {
-      for (const { action } of report?.steps.slice(1) ?? [])
-        if (action.type !== 'collect') actionCounts[action.type] = (actionCounts[action.type] ?? 0) + 1;
+      for (const { action, refused } of report?.steps.slice(1) ?? [])
+        if (action.type !== 'collect' && !refused) actionCounts[action.type] = (actionCounts[action.type] ?? 0) + 1;
       for (const { count, container } of report?.stores ?? []) await trackDeposit(container, count > 0);
     };
     const trackDeposit = async (container, completed) => {

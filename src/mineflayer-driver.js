@@ -728,7 +728,7 @@ export class MineflayerDriver {
           return;
         }
       }
-      await this.escape(watch, target, signal);
+      await this.escape(watch, target, signal, arrived);
     }
   }
 
@@ -736,7 +736,7 @@ export class MineflayerDriver {
    * The one bounded escape after a stall: face the target and hold jump (swimming up in water), stepping forward in water
    * or onto safe footing only. Resolves once the player has made progress; throws StuckError when the escape runs out.
    */
-  async escape(watch, target, signal) {
+  async escape(watch, target, signal, arrived = () => false) {
     const notice = this.navigationNotice;
     notice?.escaping(this.bot.entity.position);
     // A pathfinder that found no path keeps its goal; clear it so only the escape moves the player.
@@ -746,7 +746,8 @@ export class MineflayerDriver {
         while (true) {
           const position = this.bot.entity.position;
           const verdict = watch.sample(Date.now(), position, false, Boolean(this.bot.entity.isInWater));
-          if (verdict === 'free') return;
+          // A short escape can reach a goal under 2 blocks away; the trip's own arrival check then finishes it.
+          if (verdict === 'free' || arrived()) return;
           if (verdict === 'stuck') throw new StuckError(position);
           const yaw = yawToward(position, target);
           await this.bot.look(yaw, 0, true);

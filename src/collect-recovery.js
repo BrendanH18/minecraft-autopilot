@@ -207,7 +207,7 @@ export async function collectWithRecovery(
     const stepAction = normalizeAction({ type, ...fields });
     const refused = refuse?.(stepAction);
     if (refused) {
-      report.steps.push({ action: stepAction, status: 'failed', message: refused });
+      report.steps.push({ action: stepAction, status: 'failed', message: refused, refused: true });
       return { error: new Error(refused) };
     }
     try {
@@ -255,6 +255,10 @@ export async function collectWithRecovery(
     // Withdraw first: the action prefers a container last seen holding the named pickaxe; an unopened one is opened
     // by asking it for the type that broke, and its recorded contents steer the next attempt.
     const reasons = [];
+    // A pickaxe the agent's rules refuse, or one a withdrawal already failed to find, is never asked for again.
+    const tried = new Set();
+    const allowed = (pickaxe) =>
+      !tried.has(pickaxe) && !refuse?.(normalizeAction({ type: 'withdraw', item: pickaxe, count: 1 }));
     for (let attempt = 0; attempt < MAX_WITHDRAW_ATTEMPTS; attempt++) {
       const nearby = (state.containers || []).filter((container) => {
         try {
@@ -265,7 +269,7 @@ export async function collectWithRecovery(
       });
       const known = PICKAXES.find(
         (pickaxe) =>
-          !refuse?.(normalizeAction({ type: 'withdraw', item: pickaxe, count: 1 })) &&
+          allowed(pickaxe) &&
           nearby.some((container) =>
             (container.items || []).some((stack) => stack.name === pickaxe && stack.count > 0),
           ),
@@ -279,7 +283,12 @@ export async function collectWithRecovery(
         );
         break;
       }
-      const item = known ?? brokenTypes[0] ?? STONE_PICKAXE;
+      const item = known ?? [...brokenTypes, STONE_PICKAXE, ...PICKAXES].find(allowed);
+      if (!item) {
+        reasons.push('no pickaxe the task allows is left to ask storage for');
+        break;
+      }
+      tried.add(item);
       log(`No pickaxe remains: withdrawing a ${short(item)} from storage.`);
       const { job, error } = await step('withdraw', { item, count: 1 });
       if (!error) {
@@ -331,60 +340,72 @@ export async function collectWithRecovery(
     }
   }
 
-  await adapter.acquire();
-  let state = await controlled();
-  while (remaining() > 0) {
-    if (report.steps.length) state = await controlled();
-    const before = held(state, block);
-    const pickaxesBefore = heldPickaxes(state);
-    const amount = Math.min(MAX_COLLECT, remaining());
-    if (report.steps.length) log(`Collecting the remaining ${amount} ${name}.`);
-    const { error } = await step('collect', { block, count: amount });
-    // Counted from the inventory, never the message: consumed or stored items do not distort it.
-    const gained = async () => {
-      const now = await adapter.observe();
-      return { now, gain: Math.max(0, held(now, block) - before) };
-    };
-    if (!error) {
-      const { now, gain } = await gained();
-      report.collected += Math.max(gain, amount);
-      state = now;
-      continue;
-    }
-    if (signal?.aborted) throw signal.reason;
-    report.collected += (await gained()).gain;
-    state = await afterFailure(error);
-    if (options?.storeWhenFull && isInventoryFull(error.message)) {
-      if (report.storeTrips >= MAX_STORE_TRIPS)
-        throw fail(`${error.message} The inventory filled again after ${plural(MAX_STORE_TRIPS, 'store trip')}.`, {
-          cause: error,
-        });
-      state = await store(state, error);
-      continue;
-    }
-    if (options?.replaceTool && isToolLoss(error.message)) {
-      if (report.replacement)
-        throw fail(
-          `${error.message} The replacement pickaxe broke too; at most ${MAX_TOOL_REPLACEMENTS} replacement is made per command.`,
-          { cause: error },
-        );
-      state = await replace(state, error, pickaxesBefore);
-      continue;
-    }
-    throw fail(error.message, { cause: error });
+  try {
+    return await run();
+  } catch (error) {
+    // Control lost or the caller aborting still leaves earlier deposits a planner must track.
+    if (error && typeof error === 'object' && !error.recovery) error.recovery = { ...report, status: 'interrupted' };
+    throw error;
   }
-  report.status = 'completed';
-  const notes = [];
-  if (report.storeTrips)
-    notes.push(
-      `stored ${report.stored} ${name} in ${plural(report.storeTrips, 'trip')} to ${report.containers.map(where).join(', ')}`,
-    );
-  if (report.replacement)
-    notes.push(
-      `replaced the broken pickaxe with a ${short(report.replacement.pickaxe)} ${report.replacement.source === 'storage' ? 'from storage' : 'crafted from held items'}`,
-    );
-  report.message = `Collected ${report.collected} ${name}${notes.length ? `; ${notes.join('; ')}` : ''}.`;
-  return report;
+
+  async function run() {
+    await adapter.acquire();
+    let state = await controlled();
+    while (remaining() > 0) {
+      if (report.steps.length) state = await controlled();
+      const before = held(state, block);
+      const pickaxesBefore = heldPickaxes(state);
+      const amount = Math.min(MAX_COLLECT, remaining());
+      if (report.steps.length) log(`Collecting the remaining ${amount} ${name}.`);
+      const { error } = await step('collect', { block, count: amount });
+      // Counted from the inventory, never the message: consumed or stored items do not distort it.
+      const gained = async () => {
+        const now = await adapter.observe();
+        return { now, gain: Math.max(0, held(now, block) - before) };
+      };
+      if (!error) {
+        const { now, gain } = await gained();
+        report.collected += Math.max(gain, amount);
+        state = now;
+        continue;
+      }
+      if (signal?.aborted) throw signal.reason;
+      report.collected += (await gained()).gain;
+      state = await afterFailure(error);
+      if (options?.storeWhenFull && isInventoryFull(error.message)) {
+        if (report.storeTrips >= MAX_STORE_TRIPS)
+          throw fail(`${error.message} The inventory filled again after ${plural(MAX_STORE_TRIPS, 'store trip')}.`, {
+            cause: error,
+          });
+        state = await store(state, error);
+        continue;
+      }
+      if (options?.replaceTool && isToolLoss(error.message)) {
+        // The bot can pick up the last drop on its way back: with the quota met and the return done, nothing is missing.
+        if (remaining() <= 0 && !/Could not return/.test(error.message)) break;
+        if (report.replacement)
+          throw fail(
+            `${error.message} The replacement pickaxe broke too; at most ${MAX_TOOL_REPLACEMENTS} replacement is made per command.`,
+            { cause: error },
+          );
+        state = await replace(state, error, pickaxesBefore);
+        continue;
+      }
+      throw fail(error.message, { cause: error });
+    }
+    report.status = 'completed';
+    const notes = [];
+    if (report.storeTrips)
+      notes.push(
+        `stored ${report.stored} ${name} in ${plural(report.storeTrips, 'trip')} to ${report.containers.map(where).join(', ')}`,
+      );
+    if (report.replacement)
+      notes.push(
+        `replaced the broken pickaxe with a ${short(report.replacement.pickaxe)} ${report.replacement.source === 'storage' ? 'from storage' : 'crafted from held items'}`,
+      );
+    report.message = `Collected ${report.collected} ${name}${notes.length ? `; ${notes.join('; ')}` : ''}.`;
+    return report;
+  }
 }
 
 /** The report without container contents or step details, for a planner's history. */

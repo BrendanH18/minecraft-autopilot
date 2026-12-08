@@ -548,7 +548,11 @@ public final class AgentController {
             switch (stuckWatch.sample(
                     now, position.x, position.y, position.z, false, client.player.isTouchingWater())) {
                 case FREE -> endEscape(type);
-                case STUCK -> failStuck(type, position);
+                // A short escape can reach a goal under 2 blocks away; the walk's own arrival check then finishes it.
+                case STUCK -> {
+                    if (Set.of("goto", "home", "collect").contains(type) && nearDestination()) endEscape(type);
+                    else failStuck(type, position);
+                }
                 default -> pressEscapeKeys(target);
             }
             return true;
