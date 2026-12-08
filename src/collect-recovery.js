@@ -203,7 +203,7 @@ export async function collectWithRecovery(
       state = await adapter.observe();
     }
   };
-  // A step failed: rethrow it unchanged (with the progress so far) when the failure was a loss of control.
+  // After a failed step: if control was lost meanwhile, stop with its message and the progress; else the fresh state.
   const afterFailure = async (error) => {
     if (signal?.aborted) throw signal.reason;
     try {
@@ -286,7 +286,8 @@ export async function collectWithRecovery(
         if (unusable) {
           // Never resume mining with it; crafting may still put a usable one in the hotbar.
           report.replacement.withdrawn = { item, slot: unusable.slot, container: job?.container ?? null };
-          reasons.push(outsideHotbar(unusable, 'withdrawn'));
+          // Earlier attempts only opened storage on the way to this pickaxe; this is the reason that matters.
+          reasons.splice(0, reasons.length, outsideHotbar(unusable, 'withdrawn'));
           break;
         }
         if (heldPickaxes(state).length) {

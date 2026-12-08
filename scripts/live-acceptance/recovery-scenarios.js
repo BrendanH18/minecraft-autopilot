@@ -488,11 +488,14 @@ const tool = (id, lane, source, title, expect) => ({
   expect,
 });
 
-/** The recovery scenarios, spread into the scenario table after collect-tool-loss. */
+/**
+ * The recovery scenarios, spread into the scenario table after collect-tool-loss. Lanes 90 to 95 stay clear of the
+ * takeover scenarios, which take lanes from 40 on.
+ */
 export const recoveryScenarios = [
   overflow(
     'collect-overflow',
-    70,
+    90,
     'empty',
     'collect --store-when-full: the inventory fills, the logs go to the nearby chest, and collection finishes',
     [
@@ -503,7 +506,7 @@ export const recoveryScenarios = [
   ),
   overflow(
     'collect-overflow-no-storage',
-    71,
+    91,
     'none',
     'collect --store-when-full with no storage nearby fails cleanly with the progress',
     [
@@ -513,7 +516,7 @@ export const recoveryScenarios = [
   ),
   overflow(
     'collect-overflow-storage-full',
-    72,
+    92,
     'full',
     'collect --store-when-full beside a full chest fails cleanly with the progress',
     [
@@ -523,7 +526,7 @@ export const recoveryScenarios = [
   ),
   tool(
     'tool-loss-withdraw',
-    73,
+    93,
     'storage',
     'collect --replace-tool: the last pickaxe breaks, a stone pickaxe is withdrawn from the nearby chest, and collection finishes',
     [
@@ -535,7 +538,7 @@ export const recoveryScenarios = [
   ),
   tool(
     'tool-loss-craft',
-    74,
+    94,
     'craft',
     'collect --replace-tool: the last pickaxe breaks, a wooden pickaxe is crafted from two logs at the nearby table, and collection finishes',
     [
@@ -546,7 +549,7 @@ export const recoveryScenarios = [
   ),
   tool(
     'tool-loss-no-replacement',
-    75,
+    95,
     'none',
     'collect --replace-tool with no storage and nothing to craft with fails clearly with the progress',
     [
