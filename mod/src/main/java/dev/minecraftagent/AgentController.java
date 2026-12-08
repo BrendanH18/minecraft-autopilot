@@ -915,8 +915,7 @@ public final class AgentController {
             pickaxe[slot] = !stack.isEmpty() && stack.isIn(ItemTags.PICKAXES);
             any |= pickaxe[slot];
         }
-        HotbarTool.Swap swap = HotbarTool.swap(
-                pickaxe, empty, client.player.getInventory().selectedSlot);
+        HotbarTool.Swap swap = HotbarTool.swap(pickaxe, empty, client.player.getInventory().selectedSlot);
         if (swap != null && client.currentScreen == null && !eating)
             client.interactionManager.clickSlot(
                     client.player.playerScreenHandler.syncId,
