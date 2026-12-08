@@ -125,7 +125,7 @@ refuses `dev:mod`, `runClient` and `--ollama`, and allows `--model` only on
 the acceptance runner, as a [real-model pre-check](LIVE-ACCEPTANCE.md#real-model-pre-checks-on-boat).
 
 For a live acceptance run with `--model NAME` (not a dry run on its own), the remote
-script installs a pinned Ollama (0.40.19, checked against its SHA-256, without
+script installs a pinned Ollama (0.40.21, checked against its SHA-256, without
 the GPU libraries) into `~/ollama`, starts `ollama serve` on
 `127.0.0.1:11434`, the runner's default, and pulls the model. The install and
 the models stay in the sandbox between checks; `--save` leaves them out of the
@@ -147,7 +147,7 @@ a fifth of a core when idle on the default 4 vCPU, 8 GB sandbox.
 
 **Implemented:**
 
-1. **Fabric client mod** that controls the player already logged into Minecraft. It targets Minecraft Java 1.21.1, Java 21, Fabric Loader 0.20.1, Fabric API 0.116.18+1.21.1, and Baritone 1.11.3.
+1. **Fabric client mod** that controls the player already logged into Minecraft. It targets Minecraft Java 1.21.1, Java 21, Fabric Loader 0.20.1, Fabric API 0.116.19+1.21.1, and Baritone 1.11.3.
 2. **Standalone server bot** (Mineflayer) with Microsoft device authentication, or explicit offline authentication for development servers.
 3. **CLI and bridge:**
    - An authenticated localhost HTTP API.

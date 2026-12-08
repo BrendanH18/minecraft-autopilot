@@ -154,10 +154,10 @@ while IFS= read -r segment; do
     [[ $segment =~ --dry-run ]] || { model=$candidate; break; }
 done <<<"$segments"
 if [ -n "$model" ]; then
-    ollama_version=0.40.19
+    ollama_version=0.40.21
     case "$(uname -m)" in
-        x86_64) ollama_arch=amd64 ollama_sha256=8eb99f9dd91c82f4c51a2c891415bfbdf07bd43f627d82514c47dfd613d2070f ;;
-        aarch64) ollama_arch=arm64 ollama_sha256=29e1dd8826628d73c49655b497c70cb3f3c40f7d0d43ca8f8a150a4e6e4dbc72 ;;
+        x86_64) ollama_arch=amd64 ollama_sha256=cd138f8e33433ad7d5c227859e7dc04f6333e69fb1ad1729da5d972602064d7b ;;
+        aarch64) ollama_arch=arm64 ollama_sha256=3c1ea88ea926ff2996ded5d2062a4fca3cccde198b2b3997603b10d121a8be67 ;;
         *) say "no Ollama build for $(uname -m)"; exit 2 ;;
     esac
     ollama_home=$HOME/ollama
