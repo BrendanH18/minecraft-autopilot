@@ -284,7 +284,7 @@ function craftPlan({ bot, lane }, supplies = ['minecraft:oak_log 3', 'minecraft:
     ],
   };
 }
-export const tableAt = ({ x, y, z }) => `execute if block ${x} ${y} ${z} minecraft:crafting_table`;
+const tableAt = ({ x, y, z }) => `execute if block ${x} ${y} ${z} minecraft:crafting_table`;
 /** The craft-bootstrap sequence: 3 logs → 12 planks → table → 4 sticks → stone pickaxe (places the table) → wooden pickaxe (reuses it). */
 export const CRAFT_SEQUENCE = [
   ['oak_planks', 12],
@@ -1487,11 +1487,11 @@ const AXE = 'minecraft:iron_axe';
 const HUNGRY = 12;
 // Fabric timing policy (ActionTiming.java, AgentController.java): consumption gives up after 5 s, automatic eating
 // then backs off for 10 s, and a survival retreat has 60 s. The bot's retreat has the same 60 s.
-export const EAT_TIMEOUT_MS = 5000;
+const EAT_TIMEOUT_MS = 5000;
 // Mineflayer's consume stops waiting for the server after 2.5 s (its CONSUME_TIMEOUT); the bot then backs off as Fabric.
-export const BOT_CONSUME_TIMEOUT_MS = 2500;
-export const EAT_BACKOFF_MS = 10_000;
-export const RETREAT_BUDGET_MS = 60_000;
+const BOT_CONSUME_TIMEOUT_MS = 2500;
+const EAT_BACKOFF_MS = 10_000;
+const RETREAT_BUDGET_MS = 60_000;
 const RETREATING = /Low health: retreating home/;
 const INTERRUPTED_FOR_SURVIVAL = /Action interrupted for survival/;
 /** A bedrock shell around the lane's start, so a home saved there can be neither reached nor dug into. */

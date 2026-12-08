@@ -27,7 +27,7 @@ const STACKS = 5;
 const HUNGRY = 12;
 const PECKISH = 18;
 
-export const RELEASE_TAKEOVER = {
+const RELEASE_TAKEOVER = {
   takeover:
     'RELEASE.md: "Press F8 during inference/action; close the menu afterward and verify no command resumes. Check emergency stop and lease expiry with the packaged mod."',
   eating:
@@ -400,7 +400,7 @@ export const HOLD = Object.freeze({ clickMs: 2000, newSessionMs: 2500, maxMs: 80
 // button (Back to server list; Tab focuses it, Enter presses it), the server list's Direct Connection button (quick
 // play adds its server hidden, so the list has no entry to join), then the address and Enter. Each screen gets
 // `settleMs` to open; the join must finish within `joinMs` (the software-rendered client loads terrain slowly).
-export const REJOIN = Object.freeze({ settleMs: 1500, joinMs: 60_000 });
+const REJOIN = Object.freeze({ settleMs: 1500, joinMs: 60_000 });
 
 const REJOIN_STEPS = [
   'at the disconnect screen: mc-agent job from another process',
@@ -1010,7 +1010,7 @@ async function rejoinChecks(ctx, plan, expect, { jobId, leaseId, handle, atKick 
 }
 
 /** One scripted checklist item: start → reach the interrupt point → transition → independent halts → next session. */
-export async function runTakeover(ctx, plan, spec, lifecycle) {
+async function runTakeover(ctx, plan, spec, lifecycle) {
   const { expect } = lifecycle;
   const offline = spec.trigger === 'kick';
   const session = { adapters: [], cleanups: [], release: null };
@@ -1312,7 +1312,7 @@ async function settleWithin(ctx, promise, timeoutMs, late) {
  * (`mc-agent goto`) must wait until the released reply settles it. If `stopping` never appears the scenario fails
  * as "not observed"; it never passes without it.
  */
-export async function runHeldStop(ctx, plan, spec, lifecycle) {
+async function runHeldStop(ctx, plan, spec, lifecycle) {
   const { expect } = lifecycle;
   const { proxy } = ctx;
   const session = { adapters: [], cleanups: [], release: null };

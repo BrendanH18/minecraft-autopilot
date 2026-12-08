@@ -15,7 +15,7 @@ export const KEYS = Object.freeze({
   enter: 'Return',
 });
 // GLFW titles the development client "Minecraft* 1.21.1 - Multiplayer (3rd-party Server)".
-export const WINDOW_NAME = '^Minecraft';
+const WINDOW_NAME = '^Minecraft';
 
 export class TakeoverSetupError extends Error {}
 
@@ -128,7 +128,7 @@ export function directConnectionPoint({ width, height }) {
 }
 
 /** Points a scenario may click, each computed from the client window's size. */
-export const CLICK_TARGETS = Object.freeze({ 'direct-connection': directConnectionPoint });
+const CLICK_TARGETS = Object.freeze({ 'direct-connection': directConnectionPoint });
 
 /** `xdotool getwindowgeometry --shell` output → { width, height }. */
 export function parseWindowGeometry(text) {

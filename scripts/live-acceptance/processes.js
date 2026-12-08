@@ -295,7 +295,7 @@ export async function startBot({
   });
 }
 
-export const GRADLE = join(projectRoot, 'scripts/gradle.js');
+const GRADLE = join(projectRoot, 'scripts/gradle.js');
 
 /**
  * Client options that keep an unattended development client in the game: no pause on focus loss, no first-run

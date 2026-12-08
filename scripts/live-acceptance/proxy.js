@@ -5,7 +5,7 @@
 import { connect as netConnect, createServer } from 'node:net';
 
 /** `toServer` carries the client's packets; `toClient` carries the server's replies. */
-export const DIRECTIONS = Object.freeze(['toServer', 'toClient']);
+const DIRECTIONS = Object.freeze(['toServer', 'toClient']);
 
 const directionsOf = (direction) => {
   if (direction === undefined || direction === 'both') return DIRECTIONS;

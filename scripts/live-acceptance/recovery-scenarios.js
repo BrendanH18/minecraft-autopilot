@@ -28,7 +28,7 @@ const forceload = (o, verb) => `forceload ${verb} ${o.x - 16} ${o.z - 16} ${o.x 
 const killDrops = (o) => `kill @e[type=item,x=${o.x},y=${STAND},z=${o.z},distance=..32]`;
 const resetPlayer = (bot) => [`clear ${bot}`, `effect clear ${bot}`];
 const teleport = (bot, p) => `tp ${bot} ${p.x} ${p.y} ${p.z}`;
-export const groundItems = (o, id) =>
+const groundItems = (o, id) =>
   `@e[type=item,x=${o.x},y=${STAND},z=${o.z},distance=..32,nbt={Item:{id:"${id}"}}]`;
 const chestItems = (items) => items.map(([id, count], slot) => `{Slot:${slot}b,id:"${id}",count:${count}}`).join(',');
 
