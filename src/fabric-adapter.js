@@ -130,6 +130,7 @@ export class FabricAdapter {
           if (job.status !== 'completed')
             throw Object.assign(
               new Error(job.message || `Action ${job.status}`),
+              { status: job.status },
               job.container && { container: job.container },
             );
           return job;

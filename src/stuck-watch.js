@@ -72,7 +72,7 @@ export class ProgressWatch {
       return 'moving';
     }
     if (now - this.since < this.stallMs) return 'moving';
-    this.escapeStarted = now;
+    this.startEscape(now, position);
     return 'escape';
   }
 
@@ -80,8 +80,14 @@ export class ProgressWatch {
   gaveUp(now, position) {
     if (this.escaping) return this.sample(now, position);
     if (this.moved || distance(position, this.anchor) >= PROGRESS_BLOCKS) return 'unreachable';
-    this.escapeStarted = now;
+    this.startEscape(now, position);
     return 'escape';
+  }
+
+  /** Escape progress counts from where the escape starts, so a jump near the old anchor can't free a trapped player. */
+  startEscape(now, position) {
+    this.escapeStarted = now;
+    this.anchor = { x: position.x, y: position.y, z: position.z };
   }
 }
 

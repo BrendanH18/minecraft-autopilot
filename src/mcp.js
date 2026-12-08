@@ -16,6 +16,9 @@ import {
 export async function serveMcp(adapter) {
   const server = new McpServer({ name: 'minecraft-agent', version: '0.1.0' });
   const result = (value) => ({ content: [{ type: 'text', text: JSON.stringify(value, null, 2) }] });
+  // A running collect with recovery; cancel, release, and stop end the whole sequence, including between its steps.
+  let recovering = null;
+  const endRecovery = (message) => recovering?.abort(new Error(message));
   const wrap = (callback) => async (args, extra) => {
     try {
       return result(await callback(args, extra));
@@ -138,10 +141,21 @@ export async function serveMcp(adapter) {
     },
     wrap(async ({ action, recovery }, extra) => {
       if (!adapter.leaseId || adapter.leaseError) throw new Error('Use minecraft_take_control first.');
+      // Between a recovered collect's steps no job runs, so another action could otherwise start there.
+      if (recovering) throw new Error('A collect with recovery is still running. Cancel it or wait for its result.');
       const options = recoveryOptions(recovery);
       if (options && action.type !== 'collect') throw new Error('recovery applies to collect actions only.');
-      if (options) return collectWithRecovery(adapter, action, { ...options, signal: extra.signal });
-      return adapter.execute(action, { signal: extra.signal });
+      if (!options) return adapter.execute(action, { signal: extra.signal });
+      const controller = new AbortController();
+      recovering = controller;
+      try {
+        return await collectWithRecovery(adapter, action, {
+          ...options,
+          signal: AbortSignal.any([extra.signal, controller.signal]),
+        });
+      } finally {
+        if (recovering === controller) recovering = null;
+      }
     }),
   );
   server.registerTool(
@@ -151,6 +165,7 @@ export async function serveMcp(adapter) {
       inputSchema: {},
     },
     wrap(async () => {
+      endRecovery('Cancelled by agent.');
       await adapter.cancel();
       return { stopped: true };
     }),
@@ -164,6 +179,7 @@ export async function serveMcp(adapter) {
     },
     wrap(async () => {
       const released = Boolean(adapter.leaseId);
+      endRecovery('Control was released.');
       await adapter.release();
       return { controlled: false, released };
     }),
@@ -176,6 +192,7 @@ export async function serveMcp(adapter) {
       inputSchema: {},
     },
     wrap(async () => {
+      endRecovery('Emergency stop requested.');
       await adapter.emergencyStop();
       await adapter.release();
       return { controlled: false };

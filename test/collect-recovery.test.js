@@ -469,6 +469,41 @@ test('replace-tool fails clearly with no replacement, a failed craft, or a secon
   assert.deepEqual(types(twice), ['collect', 'withdraw', 'collect']);
 });
 
+test('a refused recovery step counts as failed and is never executed', async () => {
+  const adapter = fakeAdapter({
+    inventory: [{ name: WOODEN, count: 1 }],
+    containers: [{ ...CHEST, items: [{ name: STONE, count: 1 }] }],
+    behaviors: { collect: breakPickaxe() },
+  });
+  const refuse = (action) => (action.item === STONE ? 'The craft criterion counts held stone_pickaxe.' : null);
+  await assert.rejects(
+    collectWithRecovery(adapter, { type: 'collect', block: 'cobblestone', count: 5 }, { replaceTool: true, refuse }),
+    /No replacement pickaxe: The craft criterion counts held stone_pickaxe/,
+  );
+  assert.deepEqual(types(adapter), ['collect'], 'the refused withdrawal never reached the bridge');
+});
+
+test('a cancelled step ends the whole sequence even while the agent keeps control', async () => {
+  const adapter = fakeAdapter({
+    inventory: [
+      { name: WOODEN, count: 1 },
+      { name: LOG, count: 2 },
+    ],
+    containers: [{ ...CHEST, items: [{ name: STONE, count: 1 }] }],
+    behaviors: {
+      collect: breakPickaxe(),
+      withdraw() {
+        throw fail('Cancelled by agent.', { status: 'cancelled' });
+      },
+    },
+  });
+  await assert.rejects(
+    collectWithRecovery(adapter, { type: 'collect', block: 'cobblestone', count: 5 }, { replaceTool: true }),
+    /: Cancelled by agent\. Progress: collected 2 of 5 cobblestone\.$/,
+  );
+  assert.deepEqual(types(adapter), ['collect', 'withdraw'], 'no further withdrawal or craft');
+});
+
 test('on Fabric a pickaxe withdrawn into the main inventory is used: the mod moves it into the hotbar', async () => {
   const adapter = fakeAdapter({
     inventory: [{ name: WOODEN, count: 1 }],

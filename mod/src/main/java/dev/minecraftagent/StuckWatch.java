@@ -72,8 +72,7 @@ final class StuckWatch {
             return Verdict.MOVING;
         }
         if (now - since < STALL_NANOS) return Verdict.MOVING;
-        escaping = true;
-        escapeStarted = now;
+        startEscape(now, x, y, z);
         return Verdict.ESCAPE;
     }
 
@@ -81,9 +80,17 @@ final class StuckWatch {
     Verdict gaveUp(long now, double x, double y, double z) {
         if (escaping) return sample(now, x, y, z, false);
         if (moved || distance(x, y, z) >= PROGRESS_BLOCKS) return Verdict.UNREACHABLE;
+        startEscape(now, x, y, z);
+        return Verdict.ESCAPE;
+    }
+
+    /** Escape progress counts from where the escape starts, so a jump near the old anchor can't free a trapped player. */
+    private void startEscape(long now, double x, double y, double z) {
         escaping = true;
         escapeStarted = now;
-        return Verdict.ESCAPE;
+        anchorX = x;
+        anchorY = y;
+        anchorZ = z;
     }
 
     /**

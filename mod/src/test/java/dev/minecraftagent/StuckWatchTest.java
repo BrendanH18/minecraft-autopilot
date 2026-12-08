@@ -20,6 +20,16 @@ class StuckWatchTest {
     }
 
     @Test
+    void escapeProgressCountsFromWhereTheEscapeStarted() {
+        StuckWatch watch = new StuckWatch(0, 0.5, -60, 0.5);
+        assertEquals(StuckWatch.Verdict.ESCAPE, watch.sample(StuckWatch.STALL_NANOS, 2.4, -60, 0.5, false));
+        // A jump in place 1.9 blocks from the old anchor is not progress.
+        assertEquals(
+                StuckWatch.Verdict.ESCAPING, watch.sample(StuckWatch.STALL_NANOS + SECOND / 2, 2.4, -58.9, 0.5, false));
+        assertEquals(StuckWatch.Verdict.FREE, watch.sample(StuckWatch.STALL_NANOS + SECOND, 4.5, -60, 0.5, false));
+    }
+
+    @Test
     void progressDuringTheEscapeFreesTheTripAndRestartsTheStallClock() {
         StuckWatch watch = new StuckWatch(0, 0.5, -63, 0.5);
         assertEquals(StuckWatch.Verdict.ESCAPE, watch.sample(StuckWatch.STALL_NANOS, 0.5, -63, 0.5, false));

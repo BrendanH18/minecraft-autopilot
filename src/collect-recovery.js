@@ -132,11 +132,12 @@ export class CollectRecoveryError extends Error {
  * Resolves to a report. Rejects with the abort reason when the signal aborts, and otherwise with a CollectRecoveryError
  * whose message keeps the progress so far and whose `recovery` holds the partial report (its `stores` name every
  * container a deposit used). No step starts after control returned to the player.
+ * `refuse(action)` may return a reason to skip a step (the agent's item-source rules); a refused step counts as failed.
  */
 export async function collectWithRecovery(
   adapter,
   action,
-  { storeWhenFull, replaceTool, signal, log = () => {} } = {},
+  { storeWhenFull, replaceTool, signal, log = () => {}, refuse } = {},
 ) {
   const options = recoveryOptions({ storeWhenFull, replaceTool });
   const parsed = normalizeAction({ ...action, type: 'collect' });
@@ -202,12 +203,22 @@ export async function collectWithRecovery(
   };
   const step = async (type, fields) => {
     const stepAction = normalizeAction({ type, ...fields });
+    const refused = refuse?.(stepAction);
+    if (refused) {
+      report.steps.push({ action: stepAction, status: 'failed', message: refused });
+      return { error: new Error(refused) };
+    }
     try {
       const job = await adapter.execute(stepAction, { signal, onProgress });
       report.steps.push({ action: stepAction, status: 'completed', message: job?.message ?? null });
       return { job };
     } catch (error) {
       report.steps.push({ action: stepAction, status: 'failed', message: error.message });
+      // A cancel from any client, F8, stop, or expiry ends the whole sequence, not just this step.
+      if (error.status === 'cancelled') {
+        await afterFailure(error);
+        throw fail(error.message, { cause: error });
+      }
       return { error };
     }
   };

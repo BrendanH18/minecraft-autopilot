@@ -27,6 +27,13 @@ test('a stall of ten seconds starts one escape of at most five', () => {
   assert.equal(watch.sample(15 * SECOND, at(1.4, -60, 0.5)), 'stuck');
 });
 
+test('escape progress counts from where the escape started, not the old anchor', () => {
+  const watch = new ProgressWatch(0, at(0.5, -60, 0.5));
+  assert.equal(watch.sample(STALL_MS, at(2.4, -60, 0.5)), 'escape', '1.9 blocks from the anchor');
+  assert.equal(watch.sample(STALL_MS + 500, at(2.4, -58.9, 0.5)), 'escaping', 'a jump in place is not progress');
+  assert.equal(watch.sample(STALL_MS + 1000, at(4.5, -60, 0.5)), 'free');
+});
+
 test('progress during the escape frees the trip and restarts the stall clock', () => {
   const watch = new ProgressWatch(0, at(0.5, -63, 0.5));
   assert.equal(watch.sample(STALL_MS, at(0.5, -63, 0.5)), 'escape');

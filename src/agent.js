@@ -828,7 +828,13 @@ export async function runAgent(
           if (recovery && decision.type === 'collect') {
             // Deposits made while collecting count toward scoped storage like the planner's own deposits.
             try {
-              const report = await collectWithRecovery(adapter, decision, { ...recovery, signal: bounded, log });
+              // A recovery withdrawal or craft follows the planner's item-source rules, so it can't satisfy a criterion.
+              const report = await collectWithRecovery(adapter, decision, {
+                ...recovery,
+                signal: bounded,
+                log,
+                refuse: conflict,
+              });
               await trackRecovery(report);
               result = recoverySummary(report);
             } catch (error) {
