@@ -294,7 +294,8 @@ inventory slots (9–35) first, and Fabric collection mined only with a pickaxe 
 0–8), so the resumed collect broke the six remaining blocks by hand and lost every drop. A plain
 `collect cobblestone` with the only pickaxe outside the hotbar had the same problem. The mod now
 moves a pickaxe from the main inventory into the hotbar before mining cobblestone and whenever the
-hotbar pickaxe breaks, so the scenario expects the same completed recovery on both backends.
+hotbar pickaxe breaks, so the scenario expects the same completed recovery on both backends. With that change, `tool-loss-withdraw` and the other recovery, tool-loss and stuck scenarios passed again
+on the Fabric development client in Boat on 7 December 2026.
 
 ### Collect-and-store without a model
 
