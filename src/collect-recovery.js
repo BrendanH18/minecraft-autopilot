@@ -10,9 +10,9 @@ import { describeMissing, PLANKS, previewCraft, RECIPES, STONE_MATERIALS } from 
 /** Store trips one command may make when the inventory fills. */
 export const MAX_STORE_TRIPS = 3;
 /** Replacement pickaxes one command may obtain after the last one breaks. */
-export const MAX_TOOL_REPLACEMENTS = 1;
+const MAX_TOOL_REPLACEMENTS = 1;
 /** Withdraw attempts per replacement: an unopened container is opened by asking it for a pickaxe. */
-export const MAX_WITHDRAW_ATTEMPTS = 3;
+const MAX_WITHDRAW_ATTEMPTS = 3;
 /** The most a single collect action may request. */
 const MAX_COLLECT = 64;
 // The driver's 16-block search measures to the block corner; container records here are compared the same way, with

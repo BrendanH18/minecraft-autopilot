@@ -3,7 +3,7 @@ import { dirname, join, resolve } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { dataDirectory, projectRoot, profileFile, readBridge, writePrivateJson } from './config.js';
 
-export function processIsAlive(pid) {
+function processIsAlive(pid) {
   if (!Number.isSafeInteger(pid) || pid <= 0) return false;
   try {
     process.kill(pid, 0);

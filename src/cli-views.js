@@ -425,7 +425,7 @@ export function busyReasons(state, { manual = false } = {}) {
  *          or missing health, hunger, or threat data;
  * low    — otherwise.
  */
-export const RISK = {
+const RISK = {
   highHealth: 6,
   mediumHealth: 12,
   highHunger: 6,

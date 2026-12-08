@@ -5,7 +5,7 @@ import { bridgeFile, projectRoot, readBridge, resolveBridgePath } from './config
 import { verifyModBundle } from './bundle.js';
 
 /** Accepts only credential-free HTTP(S) URLs on this machine, matching the planner's Ollama rule. */
-export function localOllamaUrl(value) {
+function localOllamaUrl(value) {
   let url;
   try {
     url = new URL(value);

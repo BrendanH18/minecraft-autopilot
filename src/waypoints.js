@@ -81,7 +81,7 @@ export async function writeWaypoints(waypoints, path = waypointFile) {
   await writePrivateJson(path, fileSchema.parse({ version: 1, waypoints: sortWaypoints(waypoints) }));
 }
 
-export const sortWaypoints = (waypoints) => [...waypoints].sort((a, b) => a.name.localeCompare(b.name));
+const sortWaypoints = (waypoints) => [...waypoints].sort((a, b) => a.name.localeCompare(b.name));
 
 /** Pure: adds or (with force) replaces a waypoint; enforces the name, bounds, and count limits. */
 export function addWaypoint(waypoints, { name, x, y, z, dimension }, { force = false, now = new Date() } = {}) {
