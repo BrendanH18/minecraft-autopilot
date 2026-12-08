@@ -1,7 +1,7 @@
 import { parseSnapshot, itemName } from '../../../src/cli-views.js';
 import { readLedgerSnapshot, ledgerItems, ledgerNumber } from './ledger-tools.js';
 
-export const SERIES_NOTE =
+const SERIES_NOTE =
   'Offline sampled evidence. Statistics describe supplied samples, not causes, future outcomes, or continuous world state. Integration assumes supplied interpolation. Storage trends require the same known dimension and container set; contents may be stale. Any missing required reading makes the statistic unknown.';
 export const SERIES_SPECS = [
   ['mean', '', 'Arithmetic sample mean.'],
@@ -38,7 +38,7 @@ function quantile(values, p) {
     i = Math.floor(at);
   return a[i] + (a[Math.ceil(at)] - a[i]) * (at - i);
 }
-export function seriesStatistic(values, times, command, args = []) {
+function seriesStatistic(values, times, command, args = []) {
   if (!SERIES_SPECS.some((s) => s[0] === command)) throw new Error(`Unknown series command: ${command}.`);
   let parameter;
   if (command === 'percentile') parameter = ledgerNumber(args[0], 0, 100);

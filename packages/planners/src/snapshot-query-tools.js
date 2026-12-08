@@ -32,7 +32,7 @@ export function pointerGet(value, pointer) {
 }
 // biome-ignore lint/suspicious/noShadowRestrictedNames: module-local JSON Pointer escaper; the global escape() is unused
 const escape = (s) => s.replace(/~/g, '~0').replace(/\//g, '~1');
-export function walkEvidence(input) {
+function walkEvidence(input) {
   const nodes = [];
   const visit = (value, path, depth) => {
     if (typeof value === 'number' && !Number.isFinite(value)) throw new Error('Evidence numbers must be finite.');
