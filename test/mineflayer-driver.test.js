@@ -621,6 +621,24 @@ test('an escape in water swims up and out, puts back the progress message, and t
   assert.ok(Math.abs(bot.yaw - Math.atan2(-9.5, 0.5)) < 1e-9, 'faces the target');
 });
 
+test('an escape that reaches a goal under 2 blocks away completes the goto', async (t) => {
+  const { driver, bot, controller } = stuckFixture(t);
+  let trips = 0;
+  bot.pathfinder.goto = async () => {
+    // No path up the step at first; a later trip would find none from the goal either.
+    if (trips++ === 0) return;
+    throw Object.assign(new Error('No path to the goal!'), { name: 'NoPath' });
+  };
+  const setControlState = bot.setControlState;
+  bot.setControlState = (control, state) => {
+    setControlState(control, state);
+    if (control === 'jump' && state) bot.entity.position = new Vec3(1.5, 65, 0.5);
+  };
+  const result = await driver.execute({ type: 'goto', x: 1, y: 65, z: 0 }, { signal: controller.signal });
+  assert.equal(result.message, 'Completed.');
+  assert.equal(trips, 1, 'no further trip after arriving during the escape');
+});
+
 test('a stalled walk escapes after the stall budget, then fails at the same spot', async (t) => {
   const { driver, bot, controller, pendingGoto, log } = stuckFixture(t);
   bot.entity.position = new Vec3(4.5, 64, 0.5);

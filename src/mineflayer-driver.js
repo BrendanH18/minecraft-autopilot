@@ -679,7 +679,7 @@ export class MineflayerDriver {
    * Physics can wedge the bot against a block edge (x = 32.3 beside a block ending at 32), and the pathfinder then
    * reports `stuck` forever. A hop in place frees it; repeated stalls in one place fail the trip.
    */
-  async navigate(goal, signal, { target, arrived = () => true, watched = false, escapeWhenBlocked = false } = {}) {
+  async navigate(goal, signal, { target, arrived, watched = false, escapeWhenBlocked = false } = {}) {
     const watch = watched ? new ProgressWatch(Date.now(), this.bot.entity.position, this.stuckTiming) : null;
     let lastStall = null;
     for (let hops = 0; ; ) {
@@ -722,13 +722,16 @@ export class MineflayerDriver {
         continue;
       }
       if (!reason) {
-        if (!noPath && arrived()) return;
+        // Without an arrival test the caller judges arrival once the pathfinder finishes.
+        if (!noPath && (arrived?.() ?? true)) return;
         if (!escapeWhenBlocked || !watch || watch.gaveUp(Date.now(), this.bot.entity.position) !== 'escape') {
           if (noPath) throw noPath;
           return;
         }
       }
+      // Only a real arrival test may end an escape early; an escape that arrived needs no further trip.
       await this.escape(watch, target, signal, arrived);
+      if (arrived?.()) return;
     }
   }
 
@@ -736,7 +739,7 @@ export class MineflayerDriver {
    * The one bounded escape after a stall: face the target and hold jump (swimming up in water), stepping forward in water
    * or onto safe footing only. Resolves once the player has made progress; throws StuckError when the escape runs out.
    */
-  async escape(watch, target, signal, arrived = () => false) {
+  async escape(watch, target, signal, arrived) {
     const notice = this.navigationNotice;
     notice?.escaping(this.bot.entity.position);
     // A pathfinder that found no path keeps its goal; clear it so only the escape moves the player.
@@ -747,7 +750,7 @@ export class MineflayerDriver {
           const position = this.bot.entity.position;
           const verdict = watch.sample(Date.now(), position, false, Boolean(this.bot.entity.isInWater));
           // A short escape can reach a goal under 2 blocks away; the trip's own arrival check then finishes it.
-          if (verdict === 'free' || arrived()) return;
+          if (verdict === 'free' || arrived?.()) return;
           if (verdict === 'stuck') throw new StuckError(position);
           const yaw = yawToward(position, target);
           await this.bot.look(yaw, 0, true);

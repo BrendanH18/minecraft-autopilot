@@ -591,6 +591,33 @@ test('an unopened chest is probed with a pickaxe the agent rules allow', async (
   assert.deepEqual(types(adapter), ['collect', 'withdraw', 'collect']);
 });
 
+test('a probe that finds an empty chest still lets a later probe withdraw that type from another', async () => {
+  const contents = { 3: [], 5: [{ name: WOODEN, count: 1 }] };
+  const adapter = fakeAdapter({
+    inventory: [{ name: WOODEN, count: 1 }],
+    containers: [{ ...CHEST }, { ...CHEST, x: 5 }],
+    behaviors: {
+      collect: breakPickaxe(),
+      withdraw(action, state) {
+        const holds = (container) => container.items?.some((stack) => stack.name === action.item);
+        const container = state.containers.find(holds) ?? state.containers.find((each) => !Array.isArray(each.items));
+        if (!Array.isArray(container.items)) container.items = contents[container.x];
+        if (!holds(container)) throw fail(`No ${action.item} in the chest at ${container.x}.`);
+        add(state, action.item, 1);
+        container.items = [];
+        return { container: { ...container, before: contents[container.x] } };
+      },
+    },
+  });
+  const report = await collectWithRecovery(
+    adapter,
+    { type: 'collect', block: 'cobblestone', count: 5 },
+    { replaceTool: true },
+  );
+  assert.equal(report.replacement.pickaxe, WOODEN);
+  assert.deepEqual(types(adapter), ['collect', 'withdraw', 'withdraw', 'collect']);
+});
+
 test('a refused recovery step counts as failed and is never executed', async () => {
   const adapter = fakeAdapter({
     inventory: [

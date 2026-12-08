@@ -255,7 +255,8 @@ export async function collectWithRecovery(
     // Withdraw first: the action prefers a container last seen holding the named pickaxe; an unopened one is opened
     // by asking it for the type that broke, and its recorded contents steer the next attempt.
     const reasons = [];
-    // A pickaxe the agent's rules refuse, or one a withdrawal already failed to find, is never asked for again.
+    // A pickaxe the agent's rules refuse, or one a withdrawal from its known container failed to get, is not asked for
+    // again. A probe of unopened storage doesn't count: a later probe may find that type in another container.
     const tried = new Set();
     const allowed = (pickaxe) =>
       !tried.has(pickaxe) && !refuse?.(normalizeAction({ type: 'withdraw', item: pickaxe, count: 1 }));
@@ -288,7 +289,7 @@ export async function collectWithRecovery(
         reasons.push('no pickaxe the task allows is left to ask storage for');
         break;
       }
-      tried.add(item);
+      if (known) tried.add(item);
       log(`No pickaxe remains: withdrawing a ${short(item)} from storage.`);
       const { job, error } = await step('withdraw', { item, count: 1 });
       if (!error) {

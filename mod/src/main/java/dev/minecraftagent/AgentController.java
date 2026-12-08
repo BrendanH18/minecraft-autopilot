@@ -550,8 +550,11 @@ public final class AgentController {
                 case FREE -> endEscape(type);
                 // A short escape can reach a goal under 2 blocks away; the walk's own arrival check then finishes it.
                 case STUCK -> {
-                    if (Set.of("goto", "home", "collect").contains(type) && nearDestination()) endEscape(type);
-                    else failStuck(type, position);
+                    if (Set.of("goto", "home", "collect").contains(type) && nearDestination()) {
+                        // A fresh watch next tick: the spent one would report stuck again before arrival is checked.
+                        stuckWatch = null;
+                        endEscape(type);
+                    } else failStuck(type, position);
                 }
                 default -> pressEscapeKeys(target);
             }
