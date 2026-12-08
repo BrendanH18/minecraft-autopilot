@@ -110,6 +110,8 @@ test('review-bot groups coverage and prefers the latest attempt over older attem
       'tool-loss-withdraw',
       'tool-loss-craft',
       'tool-loss-no-replacement',
+      'stuck-water',
+      'stuck-enclosure',
       'criteria-total',
       'criteria-total-stale',
       'criteria-waypoint',
