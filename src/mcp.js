@@ -1,7 +1,6 @@
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import { z } from 'zod';
-import { MOD_VERSION } from './bundle.js';
 import { actionSchema, positionSchema } from './protocol.js';
 import { collectWithRecovery, recoveryOptions } from './collect-recovery.js';
 import {
@@ -15,7 +14,7 @@ import {
 } from './cli-views.js';
 
 export async function serveMcp(adapter) {
-  const server = new McpServer({ name: 'minecraft-agent', version: MOD_VERSION });
+  const server = new McpServer({ name: 'minecraft-agent', version: '0.1.0' });
   const result = (value) => ({ content: [{ type: 'text', text: JSON.stringify(value, null, 2) }] });
   // A running collect with recovery; cancel, release, and stop end the whole sequence, including between its steps.
   let recovering = null;

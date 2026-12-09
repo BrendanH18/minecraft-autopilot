@@ -3,7 +3,6 @@ import { Command, Option, InvalidArgumentError } from 'commander';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { setTimeout as delay } from 'node:timers/promises';
 import { join } from 'node:path';
-import { MOD_VERSION } from './bundle.js';
 import { FabricAdapter } from './fabric-adapter.js';
 import { bridgeFile, dataDirectory } from './config.js';
 import { attachBridge, cleanupRuntime, assertBridgeNotRunning } from './runtime.js';
@@ -78,7 +77,7 @@ const program = new Command();
 program
   .name('mc-agent')
   .description('Let a local agent play your Minecraft Java character.')
-  .version(MOD_VERSION, '-V, --cli-version')
+  .version('0.1.0', '-V, --cli-version')
   .option('--bridge <file>', 'bridge discovery file', bridgeFile)
   .option('--json', 'print machine-readable results');
 
