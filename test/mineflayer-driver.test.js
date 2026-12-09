@@ -4,13 +4,56 @@ import { EventEmitter } from 'node:events';
 import { randomUUID } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
 import { setImmediate } from 'node:timers/promises';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import minecraftData from 'minecraft-data';
 import { Vec3 } from 'vec3';
 import windowLoader from 'prismarine-windows';
 import itemLoader from 'prismarine-item';
-import { MineflayerDriver } from '../src/mineflayer-driver.js';
+import { MineflayerDriver, readServerHomes } from '../src/mineflayer-driver.js';
 import { Harness } from '../src/harness.js';
 import { createObjective } from '../src/objective.js';
+
+test('readServerHomes returns an empty map when the file is missing', async (t) => {
+  const directory = await mkdtemp(join(tmpdir(), 'mineflayer-homes-'));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  assert.deepEqual(await readServerHomes(join(directory, 'server-homes.json')), {});
+});
+
+test('readServerHomes accepts finite homes without protocol position bounds', async (t) => {
+  const directory = await mkdtemp(join(tmpdir(), 'mineflayer-homes-'));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const path = join(directory, 'server-homes.json');
+  const homes = { 'h:1|uuid|minecraft:overworld': { x: 1, y: 400, z: -3 } };
+  await writeFile(path, JSON.stringify(homes));
+  assert.deepEqual(await readServerHomes(path), homes);
+});
+
+test('readServerHomes rejects invalid JSON without changing the file', async (t) => {
+  const directory = await mkdtemp(join(tmpdir(), 'mineflayer-homes-'));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const path = join(directory, 'server-homes.json');
+  await writeFile(path, '{"a":');
+  await assert.rejects(readServerHomes(path), /not valid JSON; fix or remove it/);
+  assert.equal(await readFile(path, 'utf8'), '{"a":');
+});
+
+test('readServerHomes rejects invalid shapes', async (t) => {
+  const directory = await mkdtemp(join(tmpdir(), 'mineflayer-homes-'));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const path = join(directory, 'server-homes.json');
+  await writeFile(path, '{"k": {"x": "1", "y": 2, "z": 3}}');
+  await assert.rejects(readServerHomes(path), /is invalid .*fix or remove it/);
+  await writeFile(path, '[]');
+  await assert.rejects(readServerHomes(path), /is invalid .*fix or remove it/);
+});
+
+test('readServerHomes reports read errors other than missing files', async (t) => {
+  const directory = await mkdtemp(join(tmpdir(), 'mineflayer-homes-'));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  await assert.rejects(readServerHomes(directory), /Cannot read homes at .*EISDIR/);
+});
 
 test('handoff during food equip prevents consumption and waits for the late inventory reply', async (t) => {
   const bot = new EventEmitter();

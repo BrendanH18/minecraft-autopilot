@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import mineflayer from 'mineflayer';
 import pathfinderPackage from 'mineflayer-pathfinder';
+import { z } from 'zod';
 import { setTimeout as delay } from 'node:timers/promises';
 import { mkdir, readFile } from 'node:fs/promises';
 import { join } from 'node:path';
@@ -60,6 +61,36 @@ const BESIDE = [
 ];
 const CLOCKWISE = { north: 'east', east: 'south', south: 'west', west: 'north' };
 const OFFSETS = { north: [0, 0, -1], east: [1, 0, 0], south: [0, 0, 1], west: [-1, 0, 0] };
+const serverHomesSchema = z.record(
+  z.string(),
+  z.object({ x: z.number().finite(), y: z.number().finite(), z: z.number().finite() }).strict(),
+);
+
+/** Returns saved homes, or {} when the file does not exist; a corrupt file is an error and is never overwritten. */
+export async function readServerHomes(path) {
+  let text;
+  try {
+    text = await readFile(path, 'utf8');
+  } catch (error) {
+    if (error.code === 'ENOENT') return {};
+    throw new Error(`Cannot read homes at ${path}: ${error.code || error.message}; fix or remove it.`);
+  }
+  let parsed;
+  try {
+    parsed = JSON.parse(text);
+  } catch {
+    throw new Error(`Home file ${path} is not valid JSON; fix or remove it.`);
+  }
+  const result = serverHomesSchema.safeParse(parsed);
+  if (!result.success) {
+    const [issue] = result.error.issues;
+    throw new Error(
+      `Home file ${path} is invalid (${issue.path.join('.') || 'root'}: ${issue.message}); fix or remove it.`,
+    );
+  }
+  return result.data;
+}
+
 // Contents of an open container window, one entry per item name.
 function windowContents(window) {
   const items = {};
@@ -219,10 +250,7 @@ export class MineflayerDriver {
         if (signal?.aborted) onAbort();
       });
       const homesFile = join(storageDirectory, 'server-homes.json');
-      let homes = {};
-      try {
-        homes = JSON.parse(await readFile(homesFile, 'utf8'));
-      } catch {}
+      const homes = await readServerHomes(homesFile);
       return new MineflayerDriver(bot, options, homes, homesFile);
     } catch (error) {
       // Ending an already closed connection arms a 30-second close timer that keeps the CLI alive.
