@@ -4,18 +4,20 @@ import { readFile, readdir, lstat } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import { promisify } from 'node:util';
 
-export const ARCHIVE_NAME = 'minecraft-agent-0.1.0.zip';
-export const modBundleFiles = [
-  { name: 'minecraft-agent-0.1.0.jar' },
-  {
-    name: 'baritone-api-fabric-1.11.3.jar',
-    sha256: 'f9a9b17a41d7d7ad22c759058b14fd01e3319663282e66f99e18153237fa6767',
-  },
-  {
-    name: 'fabric-api-0.116.19+1.21.1.jar',
-    sha256: '45eaea339da225d036151f1781566fd57359679f565e4677e040e448617db86d',
-  },
-];
+export const MOD_VERSION = '0.1.0';
+export const AGENT_JAR_NAME = `minecraft-agent-${MOD_VERSION}.jar`;
+export const ARCHIVE_NAME = `minecraft-agent-${MOD_VERSION}.zip`;
+export const BARITONE_JAR = {
+  name: 'baritone-api-fabric-1.11.3.jar',
+  sha256: 'f9a9b17a41d7d7ad22c759058b14fd01e3319663282e66f99e18153237fa6767',
+  url: 'https://github.com/cabaletta/baritone/releases/download/v1.11.3/baritone-api-fabric-1.11.3.jar',
+};
+export const FABRIC_API_JAR = {
+  name: 'fabric-api-0.116.19+1.21.1.jar',
+  sha256: '45eaea339da225d036151f1781566fd57359679f565e4677e040e448617db86d',
+  url: 'https://maven.fabricmc.net/net/fabricmc/fabric-api/fabric-api/0.116.19+1.21.1/fabric-api-0.116.19+1.21.1.jar',
+};
+export const modBundleFiles = [{ name: AGENT_JAR_NAME }, BARITONE_JAR, FABRIC_API_JAR];
 
 const execFileAsync = promisify(execFile);
 

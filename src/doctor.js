@@ -2,7 +2,7 @@ import { spawnSync } from 'node:child_process';
 import { access, readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { bridgeFile, projectRoot, readBridge, resolveBridgePath } from './config.js';
-import { verifyModBundle } from './bundle.js';
+import { AGENT_JAR_NAME, verifyModBundle } from './bundle.js';
 
 /** Accepts only credential-free HTTP(S) URLs on this machine, matching the planner's Ollama rule. */
 function localOllamaUrl(value) {
@@ -83,7 +83,7 @@ export async function inspectPrerequisites({
   const jdkReady = [java, javac, jar].every((tool) => tool.available && tool.major >= 21);
   let modBuilt = false;
   try {
-    await access(join(root, 'mod/build/libs/minecraft-agent-0.1.0.jar'));
+    await access(join(root, 'mod/build/libs', AGENT_JAR_NAME));
     modBuilt = true;
   } catch {}
   let bundleReady = false;
