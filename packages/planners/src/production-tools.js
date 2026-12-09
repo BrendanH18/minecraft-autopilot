@@ -1,44 +1,6 @@
 import { wholeFloor, wholeCeil } from './resource-rounding.js';
+import { checked, demand, read, same, sum } from './resource-inputs.js';
 // Pure offline calculations. All quantities and rates are supplied by the caller.
-const MAX = 1_000_000;
-function scalar(value, kind) {
-  if (!['number', 'string'].includes(typeof value) || String(value).trim() === '')
-    throw new Error('Expected a finite numeric value.');
-  const n = Number(value);
-  if (
-    !Number.isFinite(n) ||
-    n < 0 ||
-    n > MAX ||
-    ('PJW'.includes(kind) && n <= 0) ||
-    ('IJ'.includes(kind) && !Number.isSafeInteger(n)) ||
-    (kind === 'R' && n > 1)
-  )
-    throw new Error('Quantity outside the supported finite range.');
-  return n;
-}
-function read(value, kind) {
-  if (!['L', 'W', 'C'].includes(kind)) return scalar(value, kind);
-  if (typeof value !== 'string') throw new Error('Expected a comma-separated list.');
-  const parts = value.split(',');
-  if (!parts.length || parts.length > 1000) throw new Error('Lists are limited to 1000 entries.');
-  return parts.map((v) => scalar(v, kind === 'C' ? 'I' : kind === 'W' ? 'P' : 'N'));
-}
-const sum = (values) => values.reduce((n, v) => n + v, 0);
-function same(a, b) {
-  if (a.length !== b.length) throw new Error('Lists must have equal lengths.');
-}
-function demand(ok, message) {
-  if (!ok) throw new Error(message);
-}
-function checked(value) {
-  if (typeof value === 'number' && (!Number.isFinite(value) || Math.abs(value) > Number.MAX_SAFE_INTEGER))
-    throw new Error('Result exceeds supported numeric range.');
-  if (Array.isArray(value)) {
-    if (value.length > 1000) throw new Error('Output is limited to 1000 entries.');
-    value.forEach(checked);
-  } else if (value && typeof value === 'object') Object.values(value).forEach(checked);
-  return value;
-}
 
 const NOTE =
   'Offline production arithmetic from caller-supplied recipe inputs, yields, and rates. No Minecraft recipe, crafting ability, or machine behavior is assumed.';
