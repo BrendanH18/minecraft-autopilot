@@ -51,4 +51,16 @@ class JobMessagesTest {
         assertEquals(
                 "Only 4 oak_log in inventory; cannot deposit 8.", JobMessages.depositShort(4, "minecraft:oak_log", 8));
     }
+
+    @Test
+    void failureReasonFallsBackToTheExceptionName() {
+        assertEquals("Boom.", JobMessages.failureReason(new IllegalStateException("Boom.")));
+        assertEquals("NullPointerException", JobMessages.failureReason(new NullPointerException()));
+        assertEquals("IllegalStateException", JobMessages.failureReason(new IllegalStateException()));
+
+        Throwable anon = new RuntimeException() {};
+        String result = JobMessages.failureReason(anon);
+        assertEquals(anon.getClass().getName(), result);
+        assertFalse(result.isEmpty());
+    }
 }

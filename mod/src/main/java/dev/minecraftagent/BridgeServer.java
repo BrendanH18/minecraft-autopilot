@@ -109,7 +109,7 @@ public final class BridgeServer implements AutoCloseable {
             respond(exchange, 503, error("Minecraft did not respond in time. Resume the game and try again."));
         } catch (Exception exception) {
             Throwable cause = exception.getCause() == null ? exception : exception.getCause();
-            respond(exchange, 400, error(cause.getMessage() == null ? "Invalid request." : cause.getMessage()));
+            respond(exchange, 400, error(JobMessages.failureReason(cause)));
         } finally {
             exchange.close();
         }

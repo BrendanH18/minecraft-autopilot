@@ -7,6 +7,14 @@ package dev.minecraftagent;
 final class JobMessages {
     private JobMessages() {}
 
+    /** The exception's message, or its class name when it has none, so a failed job always says why. */
+    static String failureReason(Throwable throwable) {
+        String message = throwable.getMessage();
+        if (message != null) return message;
+        String name = throwable.getClass().getSimpleName();
+        return name.isEmpty() ? throwable.getClass().getName() : name;
+    }
+
     static String shortId(String id) {
         return id.replaceFirst("^minecraft:", "");
     }
