@@ -3,17 +3,9 @@ import assert from 'node:assert/strict';
 import { Command } from 'commander';
 import { SPATIAL_GROUPS } from '../src/planning-spatial.js';
 import { SPATIAL_CASES } from './planning-spatial-cases.js';
+import { close } from './assert-close.js';
 import { calculateOffline, registerOfflineGroups } from '../src/offline-kit.js';
 
-function close(actual, expected) {
-  if (typeof expected === 'number') {
-    assert.equal(typeof actual, 'number');
-    assert.ok(Math.abs(actual - expected) <= 1e-9 * Math.max(1, Math.abs(expected)), `${actual} != ${expected}`);
-  } else if (expected && typeof expected === 'object') {
-    assert.deepEqual(Object.keys(actual), Object.keys(expected));
-    for (const k of Object.keys(expected)) close(actual[k], expected[k]);
-  } else assert.equal(actual, expected);
-}
 const calculation = (group, command, args) =>
   calculateOffline(
     SPATIAL_GROUPS.find((g) => g.name === group),

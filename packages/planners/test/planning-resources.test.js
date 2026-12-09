@@ -3,20 +3,9 @@ import assert from 'node:assert/strict';
 import { Command } from 'commander';
 import { RESOURCE_GROUPS } from '../src/planning-resources.js';
 import { RESOURCE_CASES } from './planning-resources-cases.js';
+import { close } from './assert-close.js';
 import { calculateOffline, registerOfflineGroups } from '../src/offline-kit.js';
 
-function close(actual, expected) {
-  if (typeof expected === 'number') {
-    assert.equal(typeof actual, 'number');
-    assert.ok(
-      Math.abs(actual - expected) <= 1e-9 * Math.max(1, Math.abs(expected)),
-      `${actual} differs from ${expected}`,
-    );
-  } else if (expected !== null && typeof expected === 'object') {
-    assert.deepEqual(Object.keys(actual), Object.keys(expected));
-    for (const key of Object.keys(expected)) close(actual[key], expected[key]);
-  } else assert.equal(actual, expected);
-}
 const groupMap = new Map(RESOURCE_GROUPS.map((group) => [group.name, group]));
 test('resource inventory has exactly 250 commands and independent examples', () => {
   assert.equal(RESOURCE_GROUPS.length, 10);

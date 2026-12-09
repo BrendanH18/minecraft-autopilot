@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import test from 'node:test';
 import { listPlanningExamples, runPlanningExample } from '../src/planning-examples.js';
-import { close } from './planning-study-workflow-checks.js';
+import { close } from './assert-close.js';
 import { CLI_PATH } from './cli-path.js';
 
 test('all worked examples have unique planner keys and reproduce their independently computed results', () => {

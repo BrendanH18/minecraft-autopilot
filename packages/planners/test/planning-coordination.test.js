@@ -4,16 +4,7 @@ import { Command } from 'commander';
 import { COORDINATION_GROUPS } from '../src/planning-coordination.js';
 import { calculateOffline, registerOfflineGroups } from '../src/offline-kit.js';
 import { COORDINATION_CASES } from './planning-coordination-cases.js';
-
-function close(actual, expected) {
-  if (typeof expected === 'number') {
-    assert.equal(typeof actual, 'number');
-    assert.ok(Math.abs(actual - expected) <= 1e-9 * Math.max(1, Math.abs(expected)), `${actual} != ${expected}`);
-  } else if (expected && typeof expected === 'object') {
-    assert.deepEqual(Object.keys(actual), Object.keys(expected));
-    for (const key of Object.keys(expected)) close(actual[key], expected[key]);
-  } else assert.equal(actual, expected);
-}
+import { close } from './assert-close.js';
 
 for (const [name, command, args, expected] of COORDINATION_CASES) {
   test(`${name} ${command}: expected result and parsed command`, async () => {

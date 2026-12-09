@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { Command } from 'commander';
 import { lightplanCalculation, registerLightplanTools, LIGHTPLAN_COMMANDS } from '../src/lightplan-tools.js';
+import { close } from './assert-close.js';
 import { CLI_PATH } from './cli-path.js';
 const cases = [
   ['falloff', ['15', '4'], 11],
@@ -99,15 +100,6 @@ const cases = [
     },
   ],
 ];
-function close(actual, expected) {
-  if (typeof expected === 'number') {
-    assert.equal(typeof actual, 'number');
-    assert.ok(Math.abs(actual - expected) <= 1e-8 * Math.max(1, Math.abs(expected)), `${actual} != ${expected}`);
-  } else if (expected && typeof expected === 'object') {
-    assert.deepEqual(Object.keys(actual), Object.keys(expected));
-    for (const k of Object.keys(expected)) close(actual[k], expected[k]);
-  } else assert.equal(actual, expected);
-}
 test('lightplan: 25 documented and distinct commands', () => {
   assert.equal(LIGHTPLAN_COMMANDS.length, 25);
   assert.equal(new Set(LIGHTPLAN_COMMANDS.map(([s]) => s.split(' ')[0])).size, 25);
@@ -115,7 +107,7 @@ test('lightplan: 25 documented and distinct commands', () => {
 for (const [command, args, expected] of cases) {
   test(`lightplan ${command}: direct expected result and Commander behavior`, async () => {
     const result = lightplanCalculation(command, args);
-    close(result.result, expected);
+    close(result.result, expected, 1e-8);
     assert.match(result.note, /Offline|Continuous|Abstract/);
     const program = new Command().exitOverride();
     let printed;
@@ -125,7 +117,7 @@ for (const [command, args, expected] of cases) {
       },
     });
     await program.parseAsync(['lightplan', command, ...args], { from: 'user' });
-    close(printed.result, expected);
+    close(printed.result, expected, 1e-8);
   });
   test(`lightplan ${command}: real CLI`, () => {
     const run = spawnSync(process.execPath, [CLI_PATH, 'lightplan', command, ...args], {
@@ -133,7 +125,7 @@ for (const [command, args, expected] of cases) {
       timeout: 15000,
     });
     assert.equal(run.status, 0, run.stderr);
-    close(JSON.parse(run.stdout).result, expected);
+    close(JSON.parse(run.stdout).result, expected, 1e-8);
   });
   test(`lightplan ${command}: malformed input rejected`, () => {
     assert.throws(() => lightplanCalculation(command, []));

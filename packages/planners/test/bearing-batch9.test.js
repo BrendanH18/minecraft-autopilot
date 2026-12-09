@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { Command } from 'commander';
 import { bearingCalculation, registerBearingTools, BEARING_COMMANDS } from '../src/bearing-tools.js';
+import { close } from './assert-close.js';
 import { CLI_PATH } from './cli-path.js';
 const cases = [
   [
@@ -81,15 +82,6 @@ const cases = [
   ],
   ['sweep-count', ['90', '0'], 4],
 ];
-function close(actual, expected) {
-  if (typeof expected === 'number') {
-    assert.equal(typeof actual, 'number');
-    assert.ok(Math.abs(actual - expected) <= 1e-8 * Math.max(1, Math.abs(expected)), `${actual} != ${expected}`);
-  } else if (expected && typeof expected === 'object') {
-    assert.deepEqual(Object.keys(actual), Object.keys(expected));
-    for (const k of Object.keys(expected)) close(actual[k], expected[k]);
-  } else assert.equal(actual, expected);
-}
 test('bearing: 25 documented and distinct commands', () => {
   assert.equal(BEARING_COMMANDS.length, 25);
   assert.equal(new Set(BEARING_COMMANDS.map(([s]) => s.split(' ')[0])).size, 25);
@@ -97,7 +89,7 @@ test('bearing: 25 documented and distinct commands', () => {
 for (const [command, args, expected] of cases) {
   test(`bearing ${command}: direct expected result and Commander behavior`, async () => {
     const result = bearingCalculation(command, args);
-    close(result.result, expected);
+    close(result.result, expected, 1e-8);
     assert.match(result.note, /Offline|Continuous|Abstract/);
     const program = new Command().exitOverride();
     let printed;
@@ -107,7 +99,7 @@ for (const [command, args, expected] of cases) {
       },
     });
     await program.parseAsync(['bearing', command, ...args], { from: 'user' });
-    close(printed.result, expected);
+    close(printed.result, expected, 1e-8);
   });
   test(`bearing ${command}: real CLI`, () => {
     const run = spawnSync(process.execPath, [CLI_PATH, 'bearing', command, ...args], {
@@ -115,7 +107,7 @@ for (const [command, args, expected] of cases) {
       timeout: 15000,
     });
     assert.equal(run.status, 0, run.stderr);
-    close(JSON.parse(run.stdout).result, expected);
+    close(JSON.parse(run.stdout).result, expected, 1e-8);
   });
   test(`bearing ${command}: malformed input rejected`, () => {
     assert.throws(() => bearingCalculation(command, []));
