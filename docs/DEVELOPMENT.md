@@ -173,6 +173,17 @@ Single-player automation needs the game running, unpaused, and the computer awak
 
 **November reliability changes** have automated regression scenarios for bot mining-timeout recovery and takeover during recovery, combined gather-and-store verification without duplicate quotas, refreshed storage baselines/final contents, failure to inspect storage, and handoff during storage opening. The planner refreshes known storage before its baseline and final deposit check; ordinary observations remain cached and carry read timestamps. Full Fabric controller/game behavior and these new failure scenarios still require the current packaged candidate's live acceptance in [RELEASE.md](RELEASE.md).
 
+**Recovery pre-checks on `81c9461` (9 December 2026).** After the recovery
+changes in #113, #115 and #116, Boat runs of the development client passed 42 of
+42 `acceptance:fabric --fast` scenarios and 36 of 36 `--takeover` scenarios.
+They include the collection-recovery scenarios, `stuck-water`, `stuck-enclosure`,
+`inventory-full-collect`, `tool-loss-collect`, `f8-goto-stuck`,
+`menu-storage-close` and `menu-storage-close-withdraw`. The five long-running
+offline bot scenarios that CI's `bot-acceptance` leaves out (the three
+`recovery-*` pits, `eat-timeout` and `eat-retreat-timeout`) also passed. No bugs
+turned up. These are pre-checks, not release evidence: the packaged Fabric and
+bot review boxes in [RELEASE.md](RELEASE.md) stay open.
+
 **Storage-screen close, scripted (27 November 2026).** The mod has an opt-in
 JVM argument, `-Dminecraftagent.storageStepDelayTicks=<n>` (default 0, clamped
 to 0 to 40, malformed values ignored). It holds each deposit or withdrawal
