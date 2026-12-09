@@ -301,6 +301,17 @@ the fix for [#78](https://github.com/BrendanH18/minecraft-autopilot/issues/78),
 of three and the `--fast` run, ending 0.75 blocks from home. These are pre-checks, not
 release evidence: the packaged Fabric boxes in [RELEASE.md](RELEASE.md) stay open.
 
+**Recovery pre-checks on `81c9461` (9 December 2026).** After the recovery
+changes in #112–#116, Boat runs of the development client passed 42 of 42
+`acceptance:fabric --fast` scenarios and 36 of 36 `--takeover` scenarios,
+including the collection-recovery, `stuck-water`, `stuck-enclosure`,
+`inventory-full-collect`, `tool-loss-collect` and `f8-goto-stuck` rows and both
+`menu-storage-close` rows. The five bot scenarios that CI's `bot-acceptance`
+leaves out (the three `recovery-*` pits, `eat-timeout` and
+`eat-retreat-timeout`) also passed. No bugs turned up. These are pre-checks, not
+release evidence: the packaged Fabric boxes in [RELEASE.md](RELEASE.md) stay
+open.
+
 **Acceptance tooling follow-up (21 November 2026).** All 11 new bot scenarios
 passed in Boat on vanilla Minecraft 1.21.1 with Mineflayer 4.39.0, Node 24.22.1,
 and OpenJDK 21.0.13.1 from a modified checkout. The eight new Fabric fixtures
