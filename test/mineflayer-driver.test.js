@@ -4,6 +4,9 @@ import { EventEmitter } from 'node:events';
 import { randomUUID } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
 import { setImmediate } from 'node:timers/promises';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import minecraftData from 'minecraft-data';
 import { Vec3 } from 'vec3';
 import windowLoader from 'prismarine-windows';
@@ -11,6 +14,45 @@ import itemLoader from 'prismarine-item';
 import { MineflayerDriver } from '../src/mineflayer-driver.js';
 import { Harness } from '../src/harness.js';
 import { createObjective } from '../src/objective.js';
+
+function homeBot(x) {
+  const bot = new EventEmitter();
+  Object.assign(bot, {
+    registry: minecraftData('1.21.1'),
+    entity: { position: new Vec3(x, 64, 0) },
+    player: { uuid: randomUUID() },
+    game: { dimension: 'overworld' },
+    pathfinder: { setMovements() {} },
+  });
+  return bot;
+}
+
+test('set_home keeps homes another session saved after this one connected', async (t) => {
+  const directory = await mkdtemp(join(tmpdir(), 'mineflayer-homes-'));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const file = join(directory, 'server-homes.json');
+  // Both sessions read the (empty) file when they connected, before either saved a home.
+  const first = new MineflayerDriver(homeBot(1), { host: 'fixture', port: 25565 }, {}, file);
+  const second = new MineflayerDriver(homeBot(2), { host: 'fixture', port: 25565 }, {}, file);
+  await first.perform({ type: 'set_home' }, {});
+  await second.perform({ type: 'set_home' }, {});
+  const saved = JSON.parse(await readFile(file, 'utf8'));
+  assert.deepEqual(saved[first.identity()], { x: 1, y: 64, z: 0 });
+  assert.deepEqual(saved[second.identity()], { x: 2, y: 64, z: 0 });
+  assert.deepEqual(second.homes, saved);
+});
+
+test('set_home refuses to overwrite an unreadable homes file', async (t) => {
+  const directory = await mkdtemp(join(tmpdir(), 'mineflayer-homes-'));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const file = join(directory, 'server-homes.json');
+  const driver = new MineflayerDriver(homeBot(1), { host: 'fixture', port: 25565 }, {}, file);
+  for (const contents of ['{"a":', '[]']) {
+    await writeFile(file, contents);
+    await assert.rejects(driver.perform({ type: 'set_home' }, {}), /Cannot save the home: .*fix or remove it/);
+    assert.equal(await readFile(file, 'utf8'), contents);
+  }
+});
 
 test('handoff during food equip prevents consumption and waits for the late inventory reply', async (t) => {
   const bot = new EventEmitter();

@@ -205,6 +205,8 @@ Changes being prepared for the initial experimental release. Acceptance is track
 
 ### Fixed
 
+- Saving a home keeps homes another session saved since this one connected. The server bot and the Fabric mod used to write back the whole map they loaded at start-up, so with two bots (or two clients) sharing a runtime directory, one session's `set_home` erased the other's saved home ([#127](https://github.com/BrendanH18/minecraft-autopilot/issues/127)). Both now re-read the file when saving and refuse to overwrite one they can't read.
+
 - When the last pickaxe breaks during a cobblestone collection, Fabric now picks up the drop of the block that broke it before returning. It used to start the return at once and could leave that cobblestone on the ground. On Fabric, the `collect-tool-loss` scenario and the `tool-loss-collect` takeover item now require both drops held and none on the ground. ([#112](https://github.com/BrendanH18/minecraft-autopilot/issues/112))
 
 - Fabric `home` now walks into the saved home block, and an inventory inspection walks back into the block it started in. Both used to stop as soon as the player was within 1.75 blocks, which could be half way up a step. The planner's final inspection then counted the step below as "returned", and each retried inspection started where the last stopped, so `inspect-preserves-home` ended five blocks from home ([#78](https://github.com/BrendanH18/minecraft-autopilot/issues/78)). If Baritone can't enter the home block, `home` still finishes beside it.

@@ -35,6 +35,19 @@ class SavedHomesTest {
     }
 
     @Test
+    void keepsHomesAnotherClientSavedAfterThisOneLoaded() throws IOException {
+        Path file = directory.resolve("homes.json");
+        SavedHomes first = new SavedHomes(file);
+        SavedHomes second = new SavedHomes(file);
+        first.save("world|first|overworld", position(1));
+        second.save("world|second|overworld", position(2));
+        SavedHomes restarted = new SavedHomes(file);
+        assertEquals(position(1), restarted.get("world|first|overworld"));
+        assertEquals(position(2), restarted.get("world|second|overworld"));
+        assertEquals(position(1), second.get("world|first|overworld"));
+    }
+
+    @Test
     void failedWriteCannotPublishAnInMemoryHomeOrLeakTemporaryFile() throws IOException {
         Path file = directory.resolve("homes.json");
         SavedHomes homes = new SavedHomes(file);
