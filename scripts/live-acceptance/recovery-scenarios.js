@@ -2,7 +2,7 @@
 // Each scenario drives src/collect-recovery.js through its own bridge client, as the CLI, MCP server and planner do,
 // and checks the outcome with independent server reads. Kept apart from scenarios.js, which spreads them in.
 import { collectWithRecovery } from '../../src/collect-recovery.js';
-import { bridgeItemTotals, distance, itemTotals, sameTotals } from './nbt-parse.js';
+import { bridgeItemTotals, distance, itemTotals, parseDataReply, sameTotals } from './nbt-parse.js';
 
 // Superflat 1.21.1 and lane spacing as in scenarios.js.
 const STAND = -60;
@@ -28,7 +28,8 @@ const forceload = (o, verb) => `forceload ${verb} ${o.x - 16} ${o.z - 16} ${o.x 
 const killDrops = (o) => `kill @e[type=item,x=${o.x},y=${STAND},z=${o.z},distance=..32]`;
 const resetPlayer = (bot) => [`clear ${bot}`, `effect clear ${bot}`];
 const teleport = (bot, p) => `tp ${bot} ${p.x} ${p.y} ${p.z}`;
-const groundItems = (o, id) => `@e[type=item,x=${o.x},y=${STAND},z=${o.z},distance=..32,nbt={Item:{id:"${id}"}}]`;
+const groundItems = (o, id, extra = '') =>
+  `@e[type=item,x=${o.x},y=${STAND},z=${o.z},distance=..32,nbt={Item:{id:"${id}"}}${extra}]`;
 const chestItems = (items) => items.map(([id, count], slot) => `{Slot:${slot}b,id:"${id}",count:${count}}`).join(',');
 
 /**
@@ -122,15 +123,35 @@ function toolPlan({ bot, lane }, source) {
   };
 }
 
+/** Total matching items on the ground, summing `Item.count` so merged item entities are not undercounted. */
+async function countGroundItems(ctx, origin, id) {
+  // `execute if entity` answers "Test passed, count: N" or "Test failed" (counting entities, not stack sizes).
+  const found = /count: (\d+)/.exec(await ctx.server.command(`execute if entity ${groundItems(origin, id)}`));
+  const entities = found ? Number(found[1]) : 0;
+  if (!entities) return 0;
+  const readCount = async (selector) =>
+    Number(parseDataReply(await ctx.server.command(`data get entity ${selector} Item.count`))?.value ?? 0);
+  if (entities === 1) return readCount(groundItems(origin, id, ',sort=nearest,limit=1'));
+  const tag = 'mca_counted';
+  let total = 0;
+  try {
+    for (let index = 0; index < entities; index++) {
+      const selector = groundItems(origin, id, `,tag=!${tag},sort=nearest,limit=1`);
+      if (!/^Test passed/.test(await ctx.server.command(`execute if entity ${selector}`))) break;
+      total += await readCount(selector);
+      await ctx.server.command(`tag ${selector} add ${tag}`);
+    }
+  } finally {
+    await ctx.server.command(`tag @e[tag=${tag}] remove ${tag}`).catch(() => {});
+  }
+  return total;
+}
+
 /** Independent server reads: Inventory, the chest, the target blocks still standing, ground drops, and Pos. */
 async function readWorld(ctx, plan) {
   const inventory = await ctx.server.inventory();
   let blocks = 0;
   for (const cell of plan.points.cells) if (await ctx.server.testBlock(cell, plan.target)) blocks++;
-  // `execute if entity` answers "Test passed, count: N" or "Test failed".
-  const ground = /count: (\d+)/.exec(
-    await ctx.server.command(`execute if entity ${groundItems(plan.origin, plan.target)}`),
-  );
   return {
     totals: itemTotals(inventory),
     stacks: inventory.length,
@@ -140,7 +161,7 @@ async function readWorld(ctx, plan) {
     chest: plan.points.chest ? itemTotals(await ctx.server.items(plan.points.chest)) : null,
     table: plan.points.table ? await ctx.server.testBlock(plan.points.table, 'minecraft:crafting_table') : null,
     blocks,
-    ground: ground ? Number(ground[1]) : 0,
+    ground: await countGroundItems(ctx, plan.origin, plan.target),
     position: await ctx.server.position(),
   };
 }
