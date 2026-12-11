@@ -376,8 +376,12 @@ export async function collectWithRecovery(
         state = now;
         continue;
       }
-      if (signal?.aborted) throw signal.reason;
-      report.collected += (await gained()).gain;
+      // Count pickups before Ctrl+C, but keep the cancellation reason even if the last read fails.
+      try {
+        report.collected += (await gained()).gain;
+      } finally {
+        signal?.throwIfAborted();
+      }
       state = await afterFailure(error);
       if (options?.storeWhenFull && isInventoryFull(error.message)) {
         if (report.storeTrips >= MAX_STORE_TRIPS)
