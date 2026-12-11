@@ -205,6 +205,8 @@ Changes being prepared for the initial experimental release. Acceptance is track
 
 ### Fixed
 
+- Server-bot collection now steps into the mined block's landing spot when headroom is clear, follows a scattered drop entity if it bounced out of pickup range, and sweeps nearby matching ground drops before reporting that no blocks remain. Drop pickup used to stop adjacent to the mined block (distance 1), leaving drops behind whenever they popped away from the bot, which caused `collect-overflow` to run out of blocks short of its quota. Recovery scenarios also now sum `Item.count` across ground item entities instead of counting entities, so merged stacks are not misreported as vanished items.
+
 - Saving a home keeps homes another session saved since this one connected. The server bot and the Fabric mod used to write back the whole map they loaded at start-up, so with two bots (or two clients) sharing a runtime directory, one session's `set_home` erased the other's saved home ([#127](https://github.com/BrendanH18/minecraft-autopilot/issues/127)). Both now re-read the file when saving and refuse to overwrite one they can't read.
 
 - When the last pickaxe breaks during a cobblestone collection, Fabric now picks up the drop of the block that broke it before returning. It used to start the return at once and could leave that cobblestone on the ground. On Fabric, the `collect-tool-loss` scenario and the `tool-loss-collect` takeover item now require both drops held and none on the ground. ([#112](https://github.com/BrendanH18/minecraft-autopilot/issues/112))

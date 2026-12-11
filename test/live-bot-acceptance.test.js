@@ -507,8 +507,38 @@ function fakeWorld({ start = { x: 0.5, y: -60, z: 0.5 } } = {}) {
     }
     if (verb === 'execute' && rest[0] === 'if' && rest[1] === 'block')
       return world.blocks[`${rest[2]} ${rest[3]} ${rest[4]}`] === rest[5] ? 'Test passed' : 'Test failed';
-    if (verb === 'execute' && rest[0] === 'if' && rest[1] === 'entity')
-      return world.groundDrops ? `Test passed, count: ${world.groundDrops}` : 'Test failed';
+    const groundStacks = () =>
+      (world.groundItems ?? Array.from({ length: world.groundDrops || 0 }, () => 1)).map((count, index) => ({
+        index,
+        count,
+        tagged: world.groundTags?.has(index) ?? false,
+      }));
+    const matchingGround = (selector) => {
+      const untagged = /tag=!mca_counted/.test(selector);
+      return groundStacks().filter((entry) => !untagged || !entry.tagged);
+    };
+    if (verb === 'execute' && rest[0] === 'if' && rest[1] === 'entity') {
+      const count = matchingGround(rest[2] || '').length;
+      return count ? `Test passed, count: ${count}` : 'Test failed';
+    }
+    if (verb === 'data' && rest[0] === 'get' && rest[1] === 'entity' && rest.at(-1) === 'Item.count') {
+      const next = matchingGround(rest[2] || '')[0];
+      return next ? `Oak Log has the following entity data: ${next.count}` : 'No entity was found';
+    }
+    if (verb === 'tag') {
+      world.groundTags ??= new Set();
+      if (rest[1] === 'add') {
+        const next = matchingGround(rest[0] || '')[0];
+        if (!next) return 'No entity was found';
+        world.groundTags.add(next.index);
+        return `Added tag '${rest[2]}' to Oak Log`;
+      }
+      if (rest[1] === 'remove') {
+        const had = world.groundTags.size;
+        world.groundTags.clear();
+        return had ? `Removed tag '${rest[2]}' from ${had} entities` : 'No entity was found';
+      }
+    }
     return {
       fill: 'Successfully filled 9 block(s)',
       setblock: 'Changed the block at 1, 2, 3',
@@ -1444,6 +1474,37 @@ test('collect-overflow passes when the server confirms the stored logs, the coll
   });
   assert.equal(half.status, 'fail');
   assert.match(half.reason, /64 stored in one trip/);
+  // Merged drops on the ground (two logs in one item entity, or three across two entities) are summed by Item.count.
+  for (const [groundItems, heldDrop] of [
+    [[2], 0],
+    [[2, 1], 1],
+  ]) {
+    const onGround = groundItems.reduce((sum, count) => sum + count, 0);
+    const merged = await runRecoveryScenario('collect-overflow', (world, x) => {
+      const behaviors = overflowWorld()(world, x);
+      const collect = behaviors.collect;
+      let calls = 0;
+      behaviors.collect = async (action) => {
+        const call = ++calls;
+        const result = await collect(action);
+        if (call === 2) {
+          if (heldDrop) adjust(world, 'minecraft:oak_log', -heldDrop);
+          for (const key of logCells(x)
+            .filter((cell) => world.blocks[cell])
+            .slice(0, onGround - heldDrop))
+            delete world.blocks[key];
+          world.groundItems = groundItems;
+        }
+        return result;
+      };
+      return behaviors;
+    });
+    const dropCheck = merged.checks.find(
+      (check) => check.name === 'every mined log is held, stored, or on the ground; none vanished',
+    );
+    assert.equal(dropCheck.pass, true, JSON.stringify(dropCheck));
+    assert.equal(dropCheck.ground, onGround);
+  }
 });
 
 test('collect-overflow-no-storage and -storage-full pass on clean failures that keep the progress', async () => {

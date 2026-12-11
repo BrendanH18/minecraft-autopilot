@@ -805,15 +805,49 @@ export class MineflayerDriver {
     }
   }
 
-  // A drop falls straight down from the mined block; walk to where it lands rather than to the block, which may be in the air.
+  /** Dropped item entities matching `name` within `maxDistance` of `from`, nearest first. */
+  nearbyDrops(name, maxDistance, from = this.bot.entity.position) {
+    return Object.values(this.bot.entities || {})
+      .filter((entity) => {
+        if (entity?.name !== 'item' || !entity.position) return false;
+        if (entity.position.distanceTo(from) > maxDistance) return false;
+        return entity.getDroppedItem?.()?.name === name;
+      })
+      .sort((a, b) => a.position.distanceTo(from) - b.position.distanceTo(from));
+  }
+
+  /** Walks into `target`'s block when headroom is clear (else adjacent), bounded so an unreachable drop never stalls. */
+  async walkToDrop(target, signal, timeoutMs = 5000) {
+    const cell = new Vec3(target.x, target.y, target.z).floored();
+    const standable =
+      this.bot.blockAt(cell)?.boundingBox !== 'block' &&
+      this.bot.blockAt(cell.offset(0, 1, 0))?.boundingBox !== 'block';
+    const bounded = AbortSignal.any([signal, AbortSignal.timeout(timeoutMs)]);
+    const thinkTimeout = this.bot.pathfinder.thinkTimeout;
+    if (thinkTimeout > 2000) this.bot.pathfinder.thinkTimeout = 2000;
+    try {
+      await this.goTo(cell, bounded, this.movements, standable ? { exactNode: cell } : {}).catch(() =>
+        signal.throwIfAborted(),
+      );
+    } finally {
+      if (thinkTimeout !== undefined) this.bot.pathfinder.thinkTimeout = thinkTimeout;
+    }
+  }
+
+  // A drop falls straight down from the mined block; walk onto where it lands rather than stopping adjacent to it.
+  // If it bounced out of pickup range, make one bounded walk to the nearest matching drop entity.
   // An uncollected drop is not a failure, so give up after a few seconds and keep collecting.
-  async pickUpDrop(position, collected, signal) {
+  async pickUpDrop(position, collected, signal, name) {
     let landing = position;
     while (landing.y > position.y - 16 && this.bot.blockAt(landing.offset(0, -1, 0))?.boundingBox === 'empty')
       landing = landing.offset(0, -1, 0);
-    const bounded = AbortSignal.any([signal, AbortSignal.timeout(5000)]);
-    await this.goTo(landing, bounded).catch(() => signal.throwIfAborted());
+    await this.walkToDrop(landing, signal);
     for (let waited = 0; !collected() && waited < 750; waited += 250) await delay(250, undefined, { signal });
+    if (collected() || !name) return;
+    const drop = this.nearbyDrops(name, 4, landing)[0];
+    if (!drop) return;
+    await this.walkToDrop(drop.position, signal, 3000);
+    for (let waited = 0; !collected() && waited < 500; waited += 250) await delay(250, undefined, { signal });
   }
 
   /** Returns null once back at the start, else why the bounded return failed. */
@@ -926,6 +960,7 @@ export class MineflayerDriver {
         const failed = new Set();
         // Blocks whose path took too long to plan; retried with the full planning budget once quicker ones run out.
         const slow = new Set();
+        const triedDrops = new Set();
         const exhausted = new Error('No reachable matching blocks remain in loaded chunks.');
         let collectionError;
         // Only the mining phase expires here. The session signal still cancels both mining and recovery immediately.
@@ -942,7 +977,17 @@ export class MineflayerDriver {
             positions.sort((a, b) => a.distanceTo(this.bot.entity.position) - b.distanceTo(this.bot.entity.position));
             const candidates = positions.filter((pos) => !failed.has(pos.toString()));
             const position = candidates.find((pos) => !slow.has(pos.toString())) || candidates[0];
-            if (!position) throw exhausted;
+            if (!position) {
+              const drop = this.nearbyDrops(name, 16).find((entity) => !triedDrops.has(entity.id));
+              if (!drop) throw exhausted;
+              triedDrops.add(drop.id);
+              const before = count();
+              await this.walkToDrop(drop.position, miningSignal);
+              for (let waited = 0; count() === before && this.bot.entities?.[drop.id] && waited < 750; waited += 250)
+                await delay(250, undefined, { signal: miningSignal });
+              onProgress(`Inventory: ${count()}/${target}`);
+              continue;
+            }
             const patient = slow.has(position.toString());
             // A single block can stall the pathfinder for a minute or more; skip it and try another.
             const step = AbortSignal.any([miningSignal, AbortSignal.timeout(20_000)]);
@@ -977,7 +1022,7 @@ export class MineflayerDriver {
               await this.abortable(() => this.bot.dig(block), step);
               if (lastUse) spent = { slot: held.slot, type: held.type, durabilityUsed: held.durabilityUsed };
               // A drop the inventory cannot take is not worth walking to; the next pass reports the full inventory.
-              if (hasRoom()) await this.pickUpDrop(position, () => count() > before, step);
+              if (hasRoom()) await this.pickUpDrop(position, () => count() > before, step, name);
               onProgress(`Inventory: ${count()}/${target}`);
             } catch (error) {
               miningSignal.throwIfAborted();

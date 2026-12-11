@@ -1317,6 +1317,104 @@ test('after mining a high log the bot walks to where its drop lands, not to the 
   );
 });
 
+test('pickUpDrop steps into the landing block when standable and follows a scattered matching drop', async (t) => {
+  const { driver, bot } = collectionFixture(t, { material: 'oak_log' });
+  const goalsSeen = [];
+  let held = 0;
+  bot.inventory.items = () => (held ? [{ name: 'oak_log', count: held, slot: 36 }] : []);
+  bot.entity.position = new Vec3(2.5, 64, 0.5);
+  bot.pathfinder.goto = async (goal) => {
+    goalsSeen.push({ kind: goal.constructor.name, x: goal.x, y: goal.y, z: goal.z });
+    bot.entity.position = new Vec3(goal.x + 0.5, goal.y, goal.z + 0.5);
+    if (goal.x === 3 && goal.y === 64 && goal.z === 0) held = 1;
+    if (goal.x === 4 && goal.y === 64 && goal.z === 1) {
+      delete bot.entities[52];
+      held = 2;
+    }
+  };
+  // Open headroom above (3, 64, 0): must step into the block (GoalBlock), not stop adjacent with GoalNear.
+  bot.blockAt = (pos) =>
+    pos.y < 64
+      ? { name: 'dirt', boundingBox: 'block', position: pos }
+      : { name: 'air', boundingBox: 'empty', position: pos };
+  await driver.pickUpDrop(new Vec3(3, 64, 0), () => held > 0, new AbortController().signal, 'oak_log');
+  assert.deepEqual(goalsSeen, [{ kind: 'GoalBlock', x: 3, y: 64, z: 0 }]);
+
+  // Blocked headroom above (3, 64, 0) while the drop scattered to (4.5, 64, 1.2): falls back to GoalNear, then walks to the drop entity.
+  goalsSeen.length = 0;
+  bot.entity.position = new Vec3(2.5, 64, 0.5);
+  bot.blockAt = (pos) =>
+    pos.y < 64 || (pos.x === 3 && pos.y === 65 && pos.z === 0)
+      ? { name: 'oak_log', boundingBox: 'block', position: pos }
+      : { name: 'air', boundingBox: 'empty', position: pos };
+  bot.entities = {
+    52: {
+      name: 'item',
+      id: 52,
+      position: new Vec3(4.5, 64, 1.2),
+      getDroppedItem: () => ({ name: 'oak_log', count: 1 }),
+    },
+    99: { name: 'item', id: 99, position: new Vec3(3.5, 64, 0.5), getDroppedItem: () => ({ name: 'dirt', count: 1 }) },
+  };
+  await driver.pickUpDrop(new Vec3(3, 64, 0), () => held > 1, new AbortController().signal, 'oak_log');
+  assert.deepEqual(goalsSeen, [
+    { kind: 'GoalNear', x: 3, y: 64, z: 0 },
+    { kind: 'GoalBlock', x: 4, y: 64, z: 1 },
+  ]);
+  assert.equal(held, 2);
+});
+
+test('collect sweeps reachable matching ground drops before reporting no blocks remain', async (t) => {
+  const { driver, bot, controller } = collectionFixture(t, { material: 'oak_log' });
+  let held = 0;
+  const visited = [];
+  bot.findBlocks = () => [];
+  bot.blockAt = (pos) =>
+    pos.y < 64
+      ? { name: 'dirt', boundingBox: 'block', position: pos }
+      : { name: 'air', boundingBox: 'empty', position: pos };
+  bot.inventory.items = () => (held ? [{ name: 'oak_log', count: held, slot: 36 }] : []);
+  bot.entities = {
+    10: {
+      name: 'item',
+      id: 10,
+      position: new Vec3(3.4, 64, 0.2),
+      getDroppedItem: () => ({ name: 'oak_log', count: 1 }),
+    },
+    11: {
+      name: 'item',
+      id: 11,
+      position: new Vec3(5.2, 64, 0.4),
+      getDroppedItem: () => ({ name: 'oak_log', count: 1 }),
+    },
+  };
+  bot.pathfinder.goto = async (goal) => {
+    visited.push(`${goal.x},${goal.y},${goal.z}`);
+    if (goal.x === 3) throw new Error('NoPath');
+    bot.entity.position = new Vec3(goal.x + 0.5, goal.y, goal.z + 0.5);
+    if (goal.x === 5) {
+      delete bot.entities[11];
+      held = 1;
+    }
+  };
+  const result = await driver.execute(
+    { type: 'collect', block: 'oak_log', count: 1 },
+    { signal: controller.signal, onProgress() {} },
+  );
+  assert.equal(result.message, 'Collected requested items and returned to the starting point.');
+  assert.equal(held, 1);
+  // Tried the unreachable closer drop once, then picked up the reachable one and returned home.
+  assert.deepEqual(visited, ['3,64,0', '5,64,0', '0,64,0']);
+
+  // With only the unreachable drop left, collect tries it once and fails cleanly instead of looping.
+  visited.length = 0;
+  await assert.rejects(
+    driver.execute({ type: 'collect', block: 'oak_log', count: 1 }, { signal: controller.signal, onProgress() {} }),
+    /No reachable matching blocks remain/,
+  );
+  assert.deepEqual(visited, ['3,64,0']);
+});
+
 test('the last mined drop can meet the quota during the return trip', async (t) => {
   const { driver, bot, controller } = collectionFixture(t);
   const position = new Vec3(3, 63, 0);

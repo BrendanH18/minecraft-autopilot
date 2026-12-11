@@ -43,6 +43,7 @@ export const REPLIES = {
   weather: /^(?:Set the weather to|Changing to)/,
   forceload: /force load/i,
   kill: /^(?:Killed |No entity was found)/,
+  tag: /^(?:Added tag |Removed tag |No entity was found)/,
   data: /has the following (?:block|entity) data:|^Modified (?:block|entity) data of|^Nothing changed/,
   list: /^There are \d+ of a max of \d+ players online/,
   kick: /^Kicked /,
