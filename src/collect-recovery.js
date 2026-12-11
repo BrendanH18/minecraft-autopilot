@@ -320,11 +320,11 @@ export async function collectWithRecovery(
     for (const { item, count } of plan.steps) {
       if (crafted.length) state = await controlled();
       beforeStep?.(state);
+      if (!crafted.length) Object.assign(report.replacement, { source: 'crafted', crafted });
       const { error } = await step('craft', { item, count });
       if (error) {
         if (signal?.aborted) throw signal.reason;
         await afterFailure(error);
-        Object.assign(report.replacement, { source: 'crafted', crafted });
         throw fail(`${cause.message} Could not craft a replacement ${short(plan.pickaxe)}: ${error.message}`, {
           cause: error,
         });
@@ -332,7 +332,7 @@ export async function collectWithRecovery(
       crafted.push({ item, count });
     }
     state = await controlled();
-    Object.assign(report.replacement, { pickaxe: plan.pickaxe, source: 'crafted', crafted });
+    report.replacement.pickaxe = plan.pickaxe;
     if (!heldPickaxes(state).length)
       throw fail(`${cause.message} The crafted ${short(plan.pickaxe)} is not in the inventory.`, { cause });
     return finish(state);
