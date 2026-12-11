@@ -59,6 +59,20 @@ jobs:
         with:
           distribution: temurin
           java-version: 21
+      # Restore read-only from the CI mod job's main-branch cache (same paths and key)
+      # so this workflow avoids Maven Central downloads without ever saving a thinner
+      # cache under mod-deps-. All runs use it (including schedule and release-candidate
+      # workflow_call): CI's weekly mod job already checks uncached downloads, and the
+      # runner hashes the server jar into the reviewed evidence.
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            .gradle-user/caches
+            .gradle-user/wrapper
+            .deps
+          key: mod-deps-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('mod/*.gradle', 'mod/gradle.properties', 'mod/gradle/wrapper/gradle-wrapper.properties', 'scripts/setup-mod.js', 'scripts/package-mod.js') }}
+          restore-keys: |
+            mod-deps-${{ runner.os }}-${{ runner.arch }}-
       - run: npm ci
       - name: Prepare the vanilla server jar through Loom
         timeout-minutes: ${{ inputs.suite == 'full' && 15 || 35 }}
