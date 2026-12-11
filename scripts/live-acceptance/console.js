@@ -1,16 +1,16 @@
 import { EventEmitter } from 'node:events';
 import { parseDataReply, stripLogPrefix } from './nbt-parse.js';
 
-export const READY = /^Done \(\d+(?:[.,]\d+)?s\)! For help, type "help"/;
+const READY = /^Done \(\d+(?:[.,]\d+)?s\)! For help, type "help"/;
 export const VERSION = /^Starting minecraft server version (\S+)/;
-export const STARTUP_FAILURES = [
+const STARTUP_FAILURES = [
   /You need to agree to the EULA/,
   /FAILED TO BIND TO PORT/,
   /Failed to start the minecraft server/,
   /Exception in server tick loop/,
 ];
 // Only first lines of vanilla errors: the following `...<--[HERE]` line would otherwise fail the next command.
-export const COMMAND_ERRORS = [
+const COMMAND_ERRORS = [
   /^Unknown or incomplete command/,
   /^Incorrect argument for command/,
   /^No (?:entity|player) was found/,

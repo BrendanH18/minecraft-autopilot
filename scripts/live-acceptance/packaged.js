@@ -19,7 +19,7 @@ export const PACKAGED_JARS = modBundleFiles.map(({ name }) => name);
 export const PACKAGED_MOD_IDS = ['minecraft_agent', 'fabric-api', 'baritone'];
 /** Nested jars that must load from inside a packaged jar: Baritone's nether-pathfinder library. */
 export const PACKAGED_NESTED_IDS = ['dev_babbaj_nether-pathfinder'];
-export const BUILD_FIRST = 'Run npm run build:mod first, or pass --archive.';
+const BUILD_FIRST = 'Run npm run build:mod first, or pass --archive.';
 
 /** `--archive` names the ZIP; its ARCHIVE_SHA256SUMS and BUILD.json sit next to it, as npm run build:mod leaves them. */
 export function archiveNameProblem(archive) {

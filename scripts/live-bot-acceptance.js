@@ -115,7 +115,7 @@ export const BACKENDS = {
 const PACKAGED_REVIEW_NOTE =
   "Fabric packaged-jar pre-check: the release archive's jars in Fabric Loader production mode, started by Loom's runProductionClient (the development toolchain's launcher) on Xvfb. These results find packaging bugs before the keyboard sessions; they are never evidence for a RELEASE.md box, which needs the packaged jars in a normal launcher.";
 /** `--backend fabric --packaged`: the same Fabric scenarios on the release archive's jars, labelled as such. */
-export const PACKAGED_FABRIC = {
+const PACKAGED_FABRIC = {
   ...BACKENDS.fabric,
   title: 'Live Fabric acceptance (packaged jars, development launcher)',
   schema: 'minecraft-agent/live-fabric-packaged-acceptance/1',
@@ -782,7 +782,7 @@ async function keepAlive(server, signal) {
   lines.close();
 }
 
-export const defaultDeps = {
+const defaultDeps = {
   now: Date.now,
   sleep: (ms, signal) => delay(ms, undefined, { signal }),
   connect: (path) => FabricAdapter.connect(path),
