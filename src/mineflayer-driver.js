@@ -841,12 +841,12 @@ export class MineflayerDriver {
   async perform(action, { signal, onProgress, collectionTimeoutMs = 180_000 }) {
     switch (action.type) {
       case 'set_home': {
+        // Take the identity and position before reading, and stop if a dimension change cancelled the save meanwhile.
+        const identity = this.identity();
+        const { x, y, z } = this.bot.entity.position;
         const homes = await readHomesForSave(this.homesFile);
-        homes[this.identity()] = {
-          x: this.bot.entity.position.x,
-          y: this.bot.entity.position.y,
-          z: this.bot.entity.position.z,
-        };
+        signal?.throwIfAborted();
+        homes[identity] = { x, y, z };
         await writePrivateJson(this.homesFile, homes);
         this.homes = homes;
         return;

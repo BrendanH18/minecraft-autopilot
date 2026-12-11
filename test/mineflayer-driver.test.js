@@ -42,6 +42,19 @@ test('set_home keeps homes another session saved after this one connected', asyn
   assert.deepEqual(second.homes, saved);
 });
 
+test('a set_home cancelled while reading the homes file writes nothing', async (t) => {
+  const directory = await mkdtemp(join(tmpdir(), 'mineflayer-homes-'));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const file = join(directory, 'server-homes.json');
+  await writeFile(file, '{}');
+  const driver = new MineflayerDriver(homeBot(1), { host: 'fixture', port: 25565 }, {}, file);
+  const controller = new AbortController();
+  const saving = driver.perform({ type: 'set_home' }, { signal: controller.signal });
+  controller.abort(new Error('Dimension changed.'));
+  await assert.rejects(saving, /Dimension changed/);
+  assert.equal(await readFile(file, 'utf8'), '{}');
+});
+
 test('set_home refuses to overwrite an unreadable homes file', async (t) => {
   const directory = await mkdtemp(join(tmpdir(), 'mineflayer-homes-'));
   t.after(() => rm(directory, { recursive: true, force: true }));
