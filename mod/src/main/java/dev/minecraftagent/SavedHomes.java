@@ -11,7 +11,7 @@ import java.nio.file.StandardCopyOption;
 /** Saves one position per world, player, and dimension, using the existing homes.json format. */
 final class SavedHomes {
     private final Path file;
-    private final IOException loadFailure;
+    private IOException loadFailure;
     private JsonObject entries;
 
     SavedHomes(Path file) {
@@ -71,6 +71,7 @@ final class SavedHomes {
             Files.writeString(temporary, next.toString());
             Files.move(temporary, file, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
             entries = next;
+            loadFailure = null;
         } finally {
             Files.deleteIfExists(temporary);
         }
