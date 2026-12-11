@@ -1,7 +1,7 @@
 import { open } from 'node:fs/promises';
 import { constants } from 'node:fs';
 
-export const maxTranscriptBytes = 10 * 1024 * 1024;
+const maxTranscriptBytes = 10 * 1024 * 1024;
 
 /** Reads a planner transcript from a regular file of at most 10 MiB without blocking on a FIFO or device. */
 export async function readTranscript(path) {

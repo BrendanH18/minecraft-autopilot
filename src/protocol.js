@@ -12,7 +12,7 @@ export const positionSchema = z
 /** The most containers one scoped inspect_storage may name. */
 export const MAX_INSPECT_CONTAINERS = 16;
 /** A container's block coordinates. */
-export const containerPositionSchema = z
+const containerPositionSchema = z
   .object({
     x: z.number().int().min(-29_999_984).max(29_999_984),
     y: z.number().int().min(-64).max(320),
