@@ -317,7 +317,8 @@ public final class AgentController {
                     break;
             }
         } catch (Exception exception) {
-            finish("failed", exception.getMessage());
+            AgentClient.LOGGER.warn("Job {} failed to start", type, exception);
+            finish("failed", JobMessages.failureReason(exception));
         }
         return job.deepCopy();
     }

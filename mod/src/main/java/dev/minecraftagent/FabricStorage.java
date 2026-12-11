@@ -428,7 +428,8 @@ final class FabricStorage {
                 progress = mode == Mode.WITHDRAW
                         ? " Confirmed withdrawn: " + transfer.confirmed() + " of " + withdrawTotal + "."
                         : " Confirmed deposited: " + transfer.confirmed() + " of " + amount + ".";
-            return new Result(false, exception.getMessage() + progress);
+            AgentClient.LOGGER.warn("Storage job failed", exception);
+            return new Result(false, JobMessages.failureReason(exception) + progress);
         }
     }
 
