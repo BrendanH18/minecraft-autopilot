@@ -11,7 +11,7 @@ import java.nio.file.StandardCopyOption;
 /** Saves one position per world, player, and dimension, using the existing homes.json format. */
 final class SavedHomes {
     private final Path file;
-    private final IOException loadFailure;
+    private IOException loadFailure;
     private JsonObject entries;
 
     SavedHomes(Path file) {
@@ -19,14 +19,23 @@ final class SavedHomes {
         JsonObject loaded = new JsonObject();
         IOException failure = null;
         try {
-            loaded = JsonParser.parseString(Files.readString(file)).getAsJsonObject();
-        } catch (NoSuchFileException ignored) {
-            // A new profile does not have saved homes yet.
-        } catch (IOException | RuntimeException exception) {
-            failure = new IOException("Could not read saved homes at " + file + ".", exception);
+            loaded = read(file);
+        } catch (IOException exception) {
+            failure = exception;
         }
         entries = loaded;
         loadFailure = failure;
+    }
+
+    private static JsonObject read(Path file) throws IOException {
+        try {
+            return JsonParser.parseString(Files.readString(file)).getAsJsonObject();
+        } catch (NoSuchFileException ignored) {
+            // A new profile does not have saved homes yet.
+            return new JsonObject();
+        } catch (IOException | RuntimeException exception) {
+            throw new IOException("Could not read saved homes at " + file + ".", exception);
+        }
     }
 
     IOException loadFailure() {
@@ -52,8 +61,9 @@ final class SavedHomes {
     }
 
     void save(String identity, JsonObject position) throws IOException {
-        if (loadFailure != null) throw loadFailure;
-        JsonObject next = entries.deepCopy();
+        // Re-read the file so homes another client saved since this one loaded are kept; an unreadable
+        // file is refused rather than overwritten.
+        JsonObject next = read(file);
         next.add(identity, position.deepCopy());
         Files.createDirectories(file.getParent());
         Path temporary = Files.createTempFile(file.getParent(), "homes-", ".tmp");
@@ -61,6 +71,7 @@ final class SavedHomes {
             Files.writeString(temporary, next.toString());
             Files.move(temporary, file, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
             entries = next;
+            loadFailure = null;
         } finally {
             Files.deleteIfExists(temporary);
         }

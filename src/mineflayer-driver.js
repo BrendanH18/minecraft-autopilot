@@ -60,6 +60,20 @@ const BESIDE = [
 ];
 const CLOCKWISE = { north: 'east', east: 'south', south: 'west', west: 'north' };
 const OFFSETS = { north: [0, 0, -1], east: [1, 0, 0], south: [0, 0, 1], west: [-1, 0, 0] };
+// Saving a home re-reads the file, so homes another session saved since this one connected are kept (#127).
+// Only a missing file counts as empty; an unreadable one is refused rather than overwritten.
+async function readHomesForSave(path) {
+  let homes;
+  try {
+    homes = JSON.parse(await readFile(path, 'utf8'));
+  } catch (error) {
+    if (error.code === 'ENOENT') return {};
+    throw new Error(`Cannot save the home: ${path} could not be read (${error.message}); fix or remove it.`);
+  }
+  if (homes === null || typeof homes !== 'object' || Array.isArray(homes))
+    throw new Error(`Cannot save the home: ${path} does not hold a map of homes; fix or remove it.`);
+  return homes;
+}
 // Contents of an open container window, one entry per item name.
 function windowContents(window) {
   const items = {};
@@ -826,14 +840,17 @@ export class MineflayerDriver {
 
   async perform(action, { signal, onProgress, collectionTimeoutMs = 180_000 }) {
     switch (action.type) {
-      case 'set_home':
-        this.homes[this.identity()] = {
-          x: this.bot.entity.position.x,
-          y: this.bot.entity.position.y,
-          z: this.bot.entity.position.z,
-        };
-        await writePrivateJson(this.homesFile, this.homes);
+      case 'set_home': {
+        // Take the identity and position before reading, and stop if a dimension change cancelled the save meanwhile.
+        const identity = this.identity();
+        const { x, y, z } = this.bot.entity.position;
+        const homes = await readHomesForSave(this.homesFile);
+        signal?.throwIfAborted();
+        homes[identity] = { x, y, z };
+        await writePrivateJson(this.homesFile, homes);
+        this.homes = homes;
         return;
+      }
       case 'home': {
         const home = this.homes[this.identity()];
         if (!home) throw new Error('No home saved for this server, player, and dimension.');
