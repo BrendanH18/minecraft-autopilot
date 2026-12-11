@@ -1,9 +1,15 @@
+# Each ecosystem waits a week after a release before proposing it (cooldown),
+# so a version pulled in its first days never reaches a pull request. One that
+# stays published can still be proposed after the week. Security updates still
+# arrive at once.
 version: 2
 updates:
   - package-ecosystem: npm
     directory: /
     schedule:
       interval: weekly
+    cooldown:
+      default-days: 7
     groups:
       npm:
         patterns: ['*']
@@ -20,6 +26,8 @@ updates:
     directory: /mod
     schedule:
       interval: weekly
+    cooldown:
+      default-days: 7
     groups:
       gradle:
         patterns: ['*']
@@ -28,6 +36,8 @@ updates:
     directory: /
     schedule:
       interval: weekly
+    cooldown:
+      default-days: 7
     groups:
       github-actions:
         patterns: ['*']
