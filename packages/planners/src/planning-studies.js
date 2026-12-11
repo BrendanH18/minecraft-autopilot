@@ -12,7 +12,7 @@ import { runSummarize } from './planning-study-summarize.js';
 import { runPareto } from './planning-study-pareto.js';
 import { findRecipe, listRecipes } from './planning-recipes.js';
 
-export const STUDY_LIMIT_BYTES = 1_000_000;
+const STUDY_LIMIT_BYTES = 1_000_000;
 export const STUDY_WORKFLOWS = Object.freeze({
   batch: runBatch,
   compare: runCompare,
