@@ -112,6 +112,7 @@ test('review-bot groups coverage and prefers the latest attempt over older attem
       'tool-loss-no-replacement',
       'stuck-water',
       'stuck-enclosure',
+      'stuck-pit',
       'criteria-total',
       'criteria-total-stale',
       'criteria-waypoint',
