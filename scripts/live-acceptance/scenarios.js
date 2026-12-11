@@ -45,7 +45,7 @@ export const RELEASE = {
     'docs/LIFECYCLE-SCENARIOS.md: tool-loss-collect (the last pickaxe breaks, the job fails on its own and the session keeps control; Fabric checklist item, the "tool loss" case of docs/ROADMAP.md v0.1 critical path item 3)',
   // Not a v0.1 gate: the month 4 roadmap item, checked against independent server reads.
   terrain:
-    'docs/ROADMAP.md: month 4 terrain recovery (stuck in water or a sealed space: one bounded escape, or fail with the position); supplemental, not a v0.1 release gate',
+    'docs/ROADMAP.md: month 4 terrain recovery (stuck in water, a pit or a sealed space: one bounded escape, or fail with the position); supplemental, not a v0.1 release gate',
   criteria:
     'docs/ROADMAP.md: month 4 richer criteria (item totals across inventory and storage, a waypoint radius, a time budget); supplemental, not a v0.1 release gate',
 };
@@ -1563,33 +1563,37 @@ const GROUND = STAND - 1;
 /**
  * Terrain fixtures on open ground, with a walk target eight blocks east. `water`: a 1×1 well three blocks deep in a
  * 3×3 stone plug, the player at its bottom, submerged. `enclose`: a bedrock box with a 1×1×2 interior around the
- * player, which neither backend may break out of.
+ * player, which neither backend may break out of. `pit`: the same plug with an open 1×1 shaft instead of the water, the
+ * player on its floor; neither backend breaks or places blocks on a walk, and a jump can't climb three blocks.
  */
-function terrainPlan({ bot, lane }, { water = false, enclose = false } = {}) {
+function terrainPlan({ bot, lane }, { water = false, enclose = false, pit = false } = {}) {
   const o = laneOrigin(lane);
   const target = point(o, 8, STAND, 0);
-  const start = center(point(o, 0, water ? GROUND - 2 : STAND, 0));
+  const start = center(point(o, 0, water || pit ? GROUND - 2 : STAND, 0));
   const area = `${at(o, -3, STAND, -3)} ${at(o, 12, STAND + 3, 3)}`;
   const loaded = (verb) => `forceload ${verb} ${o.x - 16} ${o.z - 16} ${o.x + 28} ${o.z + 16}`;
   const wall = point(o, 1, STAND, 0);
+  // The pit's east wall, which the escape faces and pushes into.
+  const pitWall = [0, 1, 2].map((dy) => point(o, 1, GROUND - 2 + dy, 0));
   return {
     origin: o,
-    points: { start, target, ...(enclose && { wall }) },
+    points: { start, target, ...(enclose && { wall }), ...(pit && { pitWall }) },
     ...(enclose && { reads: [`execute if block ${wall.x} ${wall.y} ${wall.z} minecraft:bedrock`] }),
+    ...(pit && { reads: pitWall.map(({ x, y, z }) => `execute if block ${x} ${y} ${z} minecraft:stone`) }),
     fixture: [
       loaded('add'),
       `fill ${area} air`,
-      ...(water
+      ...(water || pit
         ? [
             `fill ${at(o, -1, GROUND - 2, -1)} ${at(o, 1, GROUND, 1)} minecraft:stone`,
-            `fill ${at(o, 0, GROUND - 2, 0)} ${at(o, 0, GROUND, 0)} minecraft:water`,
+            `fill ${at(o, 0, GROUND - 2, 0)} ${at(o, 0, GROUND, 0)} minecraft:${pit ? 'air' : 'water'}`,
           ]
         : []),
       ...(enclose ? [`fill ${at(o, -1, GROUND, -1)} ${at(o, 1, STAND + 2, 1)} minecraft:bedrock hollow`] : []),
     ],
     prepare: [...resetPlayer(bot), teleport(bot, start)],
     cleanup: [
-      // Out of the well or the box before its blocks change.
+      // Out of the well, the pit or the box before its blocks change.
       teleport(bot, center(point(o, 4, STAND, 0))),
       ...resetPlayer(bot),
       `fill ${area} air`,
@@ -1689,6 +1693,63 @@ async function runStuckEnclosure(ctx, plan) {
     server: after,
   });
   ctx.check('the session kept control (mode agent)', state.mode === 'agent', { mode: state.mode });
+}
+
+/**
+ * The pit is open above, so the escape's jumps rise a block and more: the failure can come mid-jump, and its message
+ * then names the block above the floor. Positions are compared once the player has landed.
+ */
+async function runStuckPit(ctx, plan) {
+  const { start, target, pitWall } = plan.points;
+  const before = await ctx.step('independent Pos before the goto', () => ctx.server.position());
+  ctx.check('the player starts on the pit floor', distance(before, start) <= 0.5, { before });
+  const { outcome, state, timedOut, endedMs, changes } = await watchedJob(ctx, { type: 'goto', ...target });
+  // A last jump lands well within 1 s.
+  await ctx.sleep(1000);
+  const landed = await ctx.step('independent Pos 1 s after the job ended', () => ctx.server.position());
+  const observed = await ctx.step('bridge: observe', () => ctx.bridge.observe());
+  // Released controls: no jumping or walking once the job has failed.
+  await ctx.sleep(1500);
+  const later = await ctx.step('independent Pos 1.5 s later', () => ctx.server.position());
+  const intact = [];
+  for (const cell of pitWall)
+    intact.push(await ctx.step('a pit wall block is still stone', () => ctx.server.testBlock(cell, 'minecraft:stone')));
+  const floor = { x: Math.floor(landed.x), y: Math.floor(landed.y), z: Math.floor(landed.z) };
+  const named = /^Stuck at (-?\d+) (-?\d+) (-?\d+)\.$/
+    .exec(outcome.message ?? '')
+    ?.slice(1)
+    .map(Number);
+  const seen = escapes(changes);
+  ctx.note('goto', { outcome, changes, endedMs, landed, later });
+  ctx.check(
+    `the goto failed with the shared stuck message naming the server-read block ${floor.x} ${floor.y} ${floor.z}, or the one above it mid-jump`,
+    outcome.settled === 'rejected' &&
+      state.job?.status === 'failed' &&
+      named?.[0] === floor.x &&
+      named[2] === floor.z &&
+      (named[1] === floor.y || named[1] === floor.y + 1),
+    { outcome, job: state.job, floor },
+  );
+  ctx.check('one escape attempt was reported before the failure', seen.length >= 1, { escapes: seen });
+  ctx.check(
+    `it failed within the ${STALL_MS / 1000} s stall and ${ESCAPE_MS / 1000} s escape budgets (+ 10 s)`,
+    !timedOut && endedMs <= STUCK_BUDGET_MS + 10_000,
+    { endedMs },
+  );
+  ctx.check(
+    'the player is still on the pit floor, and the wall it faced is intact',
+    distance(landed, start) <= 0.5 && intact.every(Boolean),
+    { distance: distance(landed, start), intact },
+  );
+  ctx.check('the player stays still after landing (≤ 0.05 blocks in 1.5 s)', distance(landed, later) <= 0.05, {
+    landed,
+    later,
+  });
+  ctx.check('bridge and server positions agree', distance(observed.player?.position ?? {}, landed) <= 0.5, {
+    bridge: observed.player?.position,
+    server: landed,
+  });
+  ctx.check('the session kept control (mode agent)', observed.mode === 'agent', { mode: observed.mode });
 }
 
 /** An oak-log patch five blocks west; the player holds an axe, 34 cobblestone stacks, and 58 logs in the last slot. */
@@ -2855,6 +2916,23 @@ export const scenarios = [
       'the job reports one escape ("Stuck at X Y Z; trying to get free."), then fails with "Stuck at X Y Z." naming the block of the server-read Pos',
       `the failure comes within ${STALL_MS / 1000} s + ${ESCAPE_MS / 1000} s (+ 10 s), long before the 180 s action timeout`,
       'the player stays still inside the intact box; the bridge agrees and the session keeps control',
+    ],
+  },
+  {
+    id: 'stuck-pit',
+    lane: 98,
+    title: 'Goto from the floor of a stone pit three blocks deep: one bounded escape, then "Stuck at X Y Z."',
+    release: [RELEASE.terrain],
+    plan: (args) => terrainPlan(args, { pit: true }),
+    run: runStuckPit,
+    actions: (plan) => [
+      `bridge: goto ${plan.points.target.x} ${STAND} ${plan.points.target.z} (eight blocks east) from the floor of a 1×1 stone pit three blocks deep`,
+      'watch the bridge until the job ends; read Pos 1 s later, once the player has landed, and 1.5 s after that',
+    ],
+    expect: [
+      'the job reports one escape ("Stuck at X Y Z; trying to get free."), then fails with "Stuck at X Y Z." naming the server-read block, or the one above it if the last jump was in the air',
+      `the failure comes within ${STALL_MS / 1000} s + ${ESCAPE_MS / 1000} s (+ 10 s), long before the 180 s action timeout`,
+      'no block broken or placed: the player stays still on the pit floor and the stone wall it faced is intact; the bridge agrees and the session keeps control',
     ],
   },
   {

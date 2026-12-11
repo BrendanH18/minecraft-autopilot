@@ -2083,6 +2083,7 @@ test('--fast dry-run includes short offline scenarios and excludes pits and mode
       'tool-loss-no-replacement',
       'stuck-water',
       'stuck-enclosure',
+      'stuck-pit',
       'criteria-total',
       'criteria-total-stale',
       'criteria-waypoint',

@@ -167,6 +167,7 @@ Ctrl+C stops the current scenario, cleans up its fixture even with `--keep-serve
 | `collect-tool-loss` | Five cobblestone blocks in a row seven blocks west, out of reach from the start; the player holds only a wooden pickaxe with two uses left (`minecraft:wooden_pickaxe[minecraft:damage=57]`). `collect cobblestone 5`, then `wait 1` with the same bridge client. | The pickaxe breaks on the second block, which still drops. The job fails on its own with "Collection stopped because no pickaxe remains. Inventory: N/5." long before the 180 s mining deadline; the reported return agrees with server `Pos`; the server shows no pickaxe, the reported cobblestone count, and 3 of the 5 row blocks; on Fabric it holds both drops and none is left on the ground, and on the bot held plus dropped is 2; the bridge agrees; inventory, row and `Pos` are unchanged 5 s later; mode stays `agent` and the same lease runs `wait 1`. | Both backends of the [`tool-loss-collect`](LIFECYCLE-SCENARIOS.md) row. |
 | `stuck-water` | A 1×1 water well three blocks deep in a 3×3 stone plug; the player starts submerged at its bottom. `goto` eight blocks east. | The goto completes within 60 s; server `Pos` is within 2 blocks of the target, on the ground; the bridge agrees. Any escape ("Stuck at X Y Z; trying to get free.") is recorded. | None: month 4 [terrain recovery](#terrain-recovery), supplemental. |
 | `stuck-enclosure` | A bedrock box with a 1×1×2 interior around the player. `goto` eight blocks east. | The job reports one escape, then fails with "Stuck at X Y Z." naming the block of the server-read `Pos`, within the 10 s stall and 5 s escape budgets (+10 s); the player is still in the intact box and hasn't moved 1.5 s later; the bridge agrees and mode stays `agent`. | None: month 4 [terrain recovery](#terrain-recovery), supplemental. |
+| `stuck-pit` | The same 3×3 stone plug as `stuck-water` with an open 1×1 shaft three blocks deep; the player starts on its floor. `goto` eight blocks east. | The job reports one escape, then fails with "Stuck at X Y Z." naming the column of the server-read `Pos` and its floor block, or the block above it when the last jump is still in the air; within the 10 s stall and 5 s escape budgets (+10 s). Once landed, the player is on the pit floor and hasn't moved 1.5 s later; the stone wall it faced is intact; the bridge agrees and mode stays `agent`. | None: month 4 [terrain recovery](#terrain-recovery), supplemental. |
 
 ### Eating, retreat, full inventory and tool loss
 
@@ -216,9 +217,9 @@ interruption half of the gate (F8 and stop while eating or retreating) is in the
 
 ### Terrain recovery
 
-`stuck-water` and `stuck-enclosure` check the roadmap's month 4 terrain
-recovery ([getting unstuck](USAGE.md#getting-unstuck)) on both backends, with
-independent `Pos` reads. Both are in `--fast`. They aren't a v0.1 gate, and
+`stuck-water`, `stuck-pit` and `stuck-enclosure` check the roadmap's month 4
+terrain recovery ([getting unstuck](USAGE.md#getting-unstuck)) on both backends,
+with independent `Pos` reads. All three are in `--fast`. They aren't a v0.1 gate, and
 `acceptance review-bot` lists them as supplemental. The stall and escape
 budgets come from [`src/stuck-watch.js`](../src/stuck-watch.js), which the
 Fabric mod mirrors in `StuckWatch.java`.
@@ -228,6 +229,11 @@ up at once. Before the walk has made progress, that is the trigger for the one
 escape: the player faces the target, holds jump and swims forward until it
 climbs out over the rim, and the walk then completes. In the box the escape
 can't help, so the job fails with the shared message at the player's block.
+The pit is the same: a `goto` may not break or place blocks, and a jump can't
+climb three blocks, so the escape runs out and the job fails, with the walls
+intact. The pit is open above, so the failure can come mid-jump, and the message
+then names the block above the floor. The scenario accepts either block and
+compares positions once the player has landed.
 The [takeover scenario](#takeover-scenarios) `f8-goto-stuck` presses F8 during
 that escape and checks that the player stops at once.
 
@@ -248,6 +254,12 @@ pits and the Fabric collection-return takeover items. The first Fabric
 fatigue stood still for over 10 s while `isBreakingBlock()` read false, so the
 return was cut short as stuck. Fabric now also counts a swinging hand as
 working, and the pit return again gets back to the start.
+
+On 10 December 2026 `stuck-pit` passed in Boat on the bot and the Fabric
+development client, with `stuck-water` and `stuck-enclosure` passing again
+alongside it. Both backends gave up at once and failed after the one escape:
+in 6.1 s on the bot, naming the floor block, and in 8.5 s on Fabric, naming the
+block above it mid-jump.
 
 ### Totals, waypoints and time budgets
 

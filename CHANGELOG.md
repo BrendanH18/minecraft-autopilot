@@ -32,6 +32,8 @@ Changes being prepared for the initial experimental release. Acceptance is track
 
 - Both recovery flags are opt-in and combine. They also work as `mc-agent agent --store-when-full --replace-tool` for planner collects and as the MCP `recovery` argument. They chain the existing collect, deposit, withdraw and craft actions on the client, so the bridge protocol is unchanged. Failures end with the progress so far, and cancel, stop, F8, lease expiry and death end the whole sequence.
 
+- New runner scenario `stuck-pit`, in `--fast` on both backends: a `goto` from the floor of a stone pit three blocks deep makes the one escape, then fails with "Stuck at X Y Z." without breaking a block. It's the pit fixture for the month 4 terrain recovery item.
+
 - New runner scenarios, in `--fast` on both backends: `collect-overflow`, `collect-overflow-no-storage`, `collect-overflow-storage-full`, `tool-loss-withdraw`, `tool-loss-craft`, `tool-loss-no-replacement`, `stuck-water` and `stuck-enclosure`, plus the scripted Fabric checklist item `f8-goto-stuck`, which presses F8 during an escape.
 
 - `mc-agent material-plan capacity RECIPE --inventory <file>` shows the maximum production from starting stock for all 1,000 catalog recipe IDs, including leftover inputs and which ingredients limit further production. [Capacity command](packages/planners/docs/MATERIAL-PLAN.md#find-your-production-capacity)
