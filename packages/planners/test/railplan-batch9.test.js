@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { Command } from 'commander';
 import { railplanCalculation, registerRailplanTools, RAILPLAN_COMMANDS } from '../src/railplan-tools.js';
+import { close } from './assert-close.js';
 import { CLI_PATH } from './cli-path.js';
 const cases = [
   ['powered-layout', ['10', '4'], [0, 4, 8, 9]],
@@ -82,15 +83,6 @@ const cases = [
   ['stopping-reserve', ['10', '2', '1'], 35],
   ['curve-arc', ['2', '180'], 6.283185307179586],
 ];
-function close(actual, expected) {
-  if (typeof expected === 'number') {
-    assert.equal(typeof actual, 'number');
-    assert.ok(Math.abs(actual - expected) <= 1e-8 * Math.max(1, Math.abs(expected)), `${actual} != ${expected}`);
-  } else if (expected && typeof expected === 'object') {
-    assert.deepEqual(Object.keys(actual), Object.keys(expected));
-    for (const k of Object.keys(expected)) close(actual[k], expected[k]);
-  } else assert.equal(actual, expected);
-}
 test('railplan: 25 documented and distinct commands', () => {
   assert.equal(RAILPLAN_COMMANDS.length, 25);
   assert.equal(new Set(RAILPLAN_COMMANDS.map(([s]) => s.split(' ')[0])).size, 25);
@@ -98,7 +90,7 @@ test('railplan: 25 documented and distinct commands', () => {
 for (const [command, args, expected] of cases) {
   test(`railplan ${command}: direct expected result and Commander behavior`, async () => {
     const result = railplanCalculation(command, args);
-    close(result.result, expected);
+    close(result.result, expected, 1e-8);
     assert.match(result.note, /Offline|Continuous|Abstract/);
     const program = new Command().exitOverride();
     let printed;
@@ -108,7 +100,7 @@ for (const [command, args, expected] of cases) {
       },
     });
     await program.parseAsync(['railplan', command, ...args], { from: 'user' });
-    close(printed.result, expected);
+    close(printed.result, expected, 1e-8);
   });
   test(`railplan ${command}: real CLI`, () => {
     const run = spawnSync(process.execPath, [CLI_PATH, 'railplan', command, ...args], {
@@ -116,7 +108,7 @@ for (const [command, args, expected] of cases) {
       timeout: 15000,
     });
     assert.equal(run.status, 0, run.stderr);
-    close(JSON.parse(run.stdout).result, expected);
+    close(JSON.parse(run.stdout).result, expected, 1e-8);
   });
   test(`railplan ${command}: malformed input rejected`, () => {
     assert.throws(() => railplanCalculation(command, []));

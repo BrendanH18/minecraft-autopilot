@@ -1,17 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { Command } from 'commander';
+import { close } from './assert-close.js';
 import { STUDY_WORKFLOWS, calculateStudy, registerPlanningStudies } from '../src/planning-studies.js';
-
-export function close(actual, expected) {
-  if (typeof expected === 'number') {
-    assert.equal(typeof actual, 'number');
-    assert.ok(Math.abs(actual - expected) <= 1e-9 * Math.max(1, Math.abs(expected)), `${actual} != ${expected}`);
-  } else if (expected !== null && typeof expected === 'object') {
-    assert.deepEqual(Object.keys(actual), Object.keys(expected));
-    for (const key of Object.keys(expected)) close(actual[key], expected[key]);
-  } else assert.equal(actual, expected);
-}
 
 // Reusing a baseline here tests identity invariants; focused workflow tests
 // separately exercise changing inputs, rankings, and nested deltas.
