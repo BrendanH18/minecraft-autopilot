@@ -2,12 +2,13 @@
 // `release` is the exact checkbox text (without its italic history note); tests compare it with RELEASE.md.
 // Tooling never closes a gate: closed entries mirror boxes a person ticked after reviewing evidence.
 
+import { ARCHIVE_NAME } from './bundle.js';
+
 const deep = (value) => {
   for (const child of Object.values(value)) if (child && typeof child === 'object') deep(child);
   return Object.freeze(value);
 };
-const PACKAGED =
-  'The packaged dist/minecraft-agent-0.1.0.zip rebuilt from a clean source commit (`npm run build:mod`), with dist/BUILD.json and dist/ARCHIVE_SHA256SUMS.';
+const PACKAGED = `The packaged dist/${ARCHIVE_NAME} rebuilt from a clean source commit (\`npm run build:mod\`), with dist/BUILD.json and dist/ARCHIVE_SHA256SUMS.`;
 const FABRIC_PROFILE =
   'Minecraft Java 1.21.1 with Fabric Loader 0.16.14 or newer and the three packaged jars installed in the profile mods directory.';
 const BOT = 'The standalone bot (`mc-agent server`) from the same commit on a Java 1.21.1 server.';

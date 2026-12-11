@@ -1,9 +1,17 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { mkdir, writeFile, unlink, symlink, rm } from 'node:fs/promises';
+import { mkdir, writeFile, unlink, symlink, rm, readFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import { ARCHIVE_NAME, verifyModArchive, verifyModBundle } from '../src/bundle.js';
+import {
+  MOD_VERSION,
+  AGENT_JAR_NAME,
+  ARCHIVE_NAME,
+  BARITONE_JAR,
+  FABRIC_API_JAR,
+  verifyModArchive,
+  verifyModBundle,
+} from '../src/bundle.js';
 import { archiveTest, zip } from './acceptance-zip.js';
 import { testDirectory } from './helpers.js';
 
@@ -19,6 +27,25 @@ async function fixture(t) {
   const expected = [{ name: 'app.jar' }, { name: 'dependency.jar', sha256: digest('upstream') }];
   return { directory, expected };
 }
+
+test('bundle metadata matches the package and mod build configuration', async () => {
+  const packageJson = JSON.parse(await readFile(new URL('../package.json', import.meta.url), 'utf8'));
+  const gradleProperties = Object.fromEntries(
+    (await readFile(new URL('../mod/gradle.properties', import.meta.url), 'utf8'))
+      .split(/\r?\n/)
+      .filter((line) => line && !line.startsWith('#') && line.includes('='))
+      .map((line) => {
+        const [key, ...value] = line.split('=');
+        return [key, value.join('=')];
+      }),
+  );
+
+  assert.equal(MOD_VERSION, packageJson.version);
+  assert.equal(MOD_VERSION, gradleProperties.mod_version);
+  assert.equal(AGENT_JAR_NAME, `${gradleProperties.archives_base_name}-${gradleProperties.mod_version}.jar`);
+  assert.equal(FABRIC_API_JAR.name, `fabric-api-${gradleProperties.fabric_version}.jar`);
+  for (const { name, url } of [BARITONE_JAR, FABRIC_API_JAR]) assert.ok(url.endsWith(`/${name}`));
+});
 
 test('a complete bundle verifies its manifest and pinned dependency', async (t) => {
   const { directory, expected } = await fixture(t);

@@ -4,10 +4,11 @@ import { fileURLToPath } from 'node:url';
 import { execFileSync } from 'node:child_process';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { join } from 'node:path';
+import { BARITONE_JAR } from '../src/bundle.js';
 
 const directory = fileURLToPath(new URL('../.deps/', import.meta.url));
-const name = 'baritone-api-fabric-1.11.3.jar';
-const expected = 'f9a9b17a41d7d7ad22c759058b14fd01e3319663282e66f99e18153237fa6767';
+const name = BARITONE_JAR.name;
+const expected = BARITONE_JAR.sha256;
 const checksum = (bytes) => createHash('sha256').update(bytes).digest('hex');
 await mkdir(directory, { recursive: true });
 let existing;
@@ -20,7 +21,7 @@ if (!existing || checksum(existing) !== expected) {
       `${name} is missing or failed verification. No download was made. Re-run setup:mod with --allow-downloads only after approving this dependency.`,
     );
   console.log(`Downloading ${name} from the official Baritone release…`);
-  const response = await fetch(`https://github.com/cabaletta/baritone/releases/download/v1.11.3/${name}`, {
+  const response = await fetch(BARITONE_JAR.url, {
     signal: AbortSignal.timeout(120_000),
   });
   if (!response.ok) throw new Error(`Baritone download failed: HTTP ${response.status}`);
