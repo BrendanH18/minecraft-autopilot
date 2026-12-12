@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { assertPlayable, normalizeAction } from './protocol.js';
 import { SMELT_BUDGET_MS } from './smelting.js';
+import { BUILD_BUDGET_MS } from './building.js';
 
 const COLLECT_RETURN_MS = 60_000;
 const COLLECT_MARGIN_MS = 15_000;
@@ -10,6 +11,13 @@ function reportContainer(job, container) {
   if (!container) return;
   const { name, x, y, z, before } = container;
   job.container = { name, x, y, z, before: before.map((item) => ({ name: item.name, count: item.count })) };
+}
+
+// A build names every cell the server showed its block in, on success and failure alike, so a planner can re-read only
+// those cells; inspect_blocks returns what each listed cell holds (name null when it is not loaded).
+function reportBuild(job, outcome) {
+  if (Array.isArray(outcome?.placed)) job.placed = outcome.placed.map(({ x, y, z }) => ({ x, y, z }));
+  if (Array.isArray(outcome?.blocks)) job.blocks = outcome.blocks.map(({ x, y, z, name }) => ({ x, y, z, name }));
 }
 
 /** Shared bridge lifecycle for the server bot and deterministic demo. */
@@ -98,6 +106,7 @@ export class Harness {
     if (parsed.type === 'wait') timeoutMs = parsed.seconds * 1000 + 5000;
     else if (parsed.type === 'collect') timeoutMs += COLLECT_RETURN_MS + COLLECT_MARGIN_MS;
     else if (parsed.type === 'smelt') timeoutMs += parsed.count * SMELT_BUDGET_MS;
+    else if (parsed.type === 'build') timeoutMs += parsed.cells.length * BUILD_BUDGET_MS;
     const deadline = setTimeout(() => controller.abort(new Error('Action timed out.')), timeoutMs);
     deadline.unref();
     this.task = Promise.resolve()
@@ -115,6 +124,7 @@ export class Harness {
       .then((result) => {
         // A transfer that finishes just after cancel, stop, or expiry still moved items.
         if (!job.container) reportContainer(job, result?.container);
+        reportBuild(job, result);
         if (controller.signal.aborted || job.status !== 'running') return;
         job.status = 'completed';
         job.message = result?.message || 'Completed.';
@@ -132,6 +142,7 @@ export class Harness {
         }
         // Cancel, stop, and expiry end the job before the driver settles; items may still have moved.
         if (!job.container) reportContainer(job, error?.container);
+        reportBuild(job, error);
         // An interrupted smelt says what reached the inventory and what the furnace keeps. Drivers set `progress`
         // only when an abort ended the action; it follows the reason the job ended, here and nowhere else.
         if (typeof error?.progress === 'string' && error.progress) job.message = `${job.message} ${error.progress}`;
