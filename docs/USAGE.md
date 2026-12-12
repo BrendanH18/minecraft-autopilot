@@ -21,6 +21,8 @@ npm start -- server --help
 | `withdraw ITEM [COUNT]` | Take an item (all of it in that container when COUNT is omitted) from a chest or barrel within 16 blocks; experimental |
 | `craft ITEM COUNT [--dry-run]` | Craft an [allowlisted item](#craft-items) in whole batches, or preview the ingredients against your inventory (experimental) |
 | `smelt ITEM COUNT` | Smelt 1–16 of an [allowlisted item](#smelt-items) in a furnace within 16 blocks, or a held one it places, and take the output (experimental) |
+| `build BLOCK SHAPE DIMS... --at X Y Z` / `build BLOCK --cells FILE --at X Y Z` | Place up to 64 held blocks of an [allowlisted type](#build-blocks) into empty cells, never breaking any (experimental) |
+| `inspect-blocks --at X Y Z [--cells FILE]` | Read what one cell, or the listed cells, hold without moving |
 | `eat [--until HUNGER]` / `home` | Eat supported food, optionally repeating up to a hunger level / navigate to the saved home |
 | `guard --seconds N` | Maintain a session with eating/retreat reflexes for 1–3600 seconds |
 | `agent [GOAL] --model MODEL` | Run a bounded local Ollama planner; `--goal-file` reads the goal from a file |
@@ -97,7 +99,7 @@ npm start -- agent "Collect eight additional oak logs and return home" \
 
 `--verify-collect` accepts `oak_log:8` or `minecraft:oak_log:8`, with 1–64 additional items. `--verify-home` requires a home saved before the task and checks the original waypoint within a two-block three-dimensional radius. The planner cannot replace a home saved before the task; move it yourself with `set-home`. `--verify-deposit oak_log:8` checks that storage holds at least 8 more of the item than before the task stored anything. On the Fabric mod, server bot, and demo, only the containers the task's own deposits used count: each deposit reports its container and the contents it read there just before transferring, and the first such read for each container is its baseline. Unrelated storage opened earlier in the session is neither counted nor reopened. A backend whose deposits do not report their container instead counts every known container against its contents when the task started; a container first opened during the task uses what it held when first opened as its baseline. It requires a bridge that reports container contents, including the current Fabric mod, server bot, and demo. When both collection and deposit criteria name the same item, collection checks the net increase across inventory and storage: collecting eight new logs and storing those eight can satisfy both, while moving eight pre-existing logs cannot satisfy collection. Other players' contributions are not distinguished from gathering.
 
-`--verify-withdraw cobblestone:3` (1–2304) and `--verify-craft stone_pickaxe:1` (1–64, allowlisted outputs only) check that the player finally holds at least that many more of the item than at the start of the task, however it got there. The gain is the final held count minus the starting held count, so items a later craft consumes no longer count: planks turned into sticks reduce a planks gain. Put the craft criterion on the final product, or craft enough extra. `--verify-smelt charcoal:4` (1–16, [smeltable outputs](#smelt-items) only) checks a smelted item's gain the same way; charcoal that later burns as fuel no longer counts. When `--verify-deposit` names the same item as `--verify-craft` or `--verify-smelt`, stored items count toward that gain, as with collection. One item can be the target of only one of `--verify-collect`, `--verify-withdraw`, `--verify-craft`, and `--verify-smelt`, and `--verify-withdraw` cannot name the `--verify-deposit` item; those combinations are rejected before the task starts. During a task the planner refuses a `collect`, `withdraw`, `craft`, or `smelt` that would supply another gain criterion's item (for example withdrawing the logs a collection criterion counts), and refuses withdrawing the deposit criterion's item. Withdrawals are never added to deposit-tracked storage; a withdrawal from a container the task deposited into lowers that container's stored count.
+`--verify-withdraw cobblestone:3` (1–2304) and `--verify-craft stone_pickaxe:1` (1–64, allowlisted outputs only) check that the player finally holds at least that many more of the item than at the start of the task, however it got there. The gain is the final held count minus the starting held count, so items a later craft consumes no longer count: planks turned into sticks reduce a planks gain. Put the craft criterion on the final product, or craft enough extra. `--verify-smelt charcoal:4` (1–16, [smeltable outputs](#smelt-items) only) checks a smelted item's gain the same way; charcoal that later burns as fuel no longer counts. `--verify-build cobblestone:9` (1–2304, [buildable blocks](#build-blocks) only) counts cells instead of items: the cells this task's builds placed that hold the block when they are read again at `done`. When `--verify-deposit` names the same item as `--verify-craft` or `--verify-smelt`, stored items count toward that gain, as with collection. One item can be the target of only one of `--verify-collect`, `--verify-withdraw`, `--verify-craft`, and `--verify-smelt`, and `--verify-withdraw` cannot name the `--verify-deposit` item; those combinations are rejected before the task starts. During a task the planner refuses a `collect`, `withdraw`, `craft`, or `smelt` that would supply another gain criterion's item (for example withdrawing the logs a collection criterion counts), and refuses withdrawing the deposit criterion's item. Withdrawals are never added to deposit-tracked storage; a withdrawal from a container the task deposited into lowers that container's stored count.
 
 With deposit criteria on the Fabric mod, server bot, and demo, the planner runs `inspect_storage` with `containers` before accepting `done`, reopening only the containers the task deposited into, including inventories a merge or split derived from them. It may walk to reach them and returns near its inspection starting point without digging. Keep those containers within 16 blocks; a blocked, missing, distant, or unreachable task container prevents verified success. A failed deposit that moved some items still counts its container. A completed deposit that does not report its container, or a task container that merges with, or had already split from, other known storage whose starting contents the task never read, also prevents verified success. On a backend whose deposits do not report their container, the planner instead runs `inspect_storage` for every container previously opened in the session before establishing the baseline and before accepting `done`, so all of them must be within 16 blocks. If that starting inspection is interrupted to eat successfully, it retries before establishing the baseline; takeover, cancellation, and other errors still stop it. Known chest halves that merge count as one inventory while retaining all starting stock, including stock first seen during the task. If they split or a former half becomes a barrel, current inventories are counted separately while historical baseline stock is subtracted once. These inspections use the overall task time budget and ordinary action limits, and remain cancellable; they do not consume model decisions. Final deposit evidence is labelled `refreshed`; progress/step-limit snapshots use `last_observed`. Inspection is a sequence of server reads, not an atomic snapshot or a guarantee that another player will leave items there afterward. All checks require the original player and dimension, a connected backend, and a living player. The model sees the check results each turn. A `done` while a check is unmet is sent back twice; the third ends the task as `criteria_unmet`.
 
@@ -153,7 +155,7 @@ Use observe → take control → action → observe → release. Keep `minecraft
 { "action": { "type": "collect", "block": "oak_log", "count": 8 } }
 ```
 
-Actions are `goto`, `home`, `set_home`, `collect`, `eat`, `deposit`, `withdraw`, `craft`, `smelt`, `inspect_storage`, and `wait`. `inspect_storage` refreshes previously opened storage, or with `containers` (1–16 block positions) only those; ordinary observations remain cached. A deposit or withdraw result names its `container` and that container's `before` contents. Ollama decisions limit withdraw counts to 64. Bridge waits allow 1–3600 seconds; Ollama decisions limit each wait to 60 seconds. A `collect` action also takes an optional `recovery` argument beside `action`, `{ "storeWhenFull": true, "ensurePickaxe": true, "replaceTool": true }`, which runs [collection recovery](#collection-recovery) and returns its report instead of the job; it is refused for other actions, and the bridge action itself is unchanged. MCP does not use CLI verification flags: compare initial/final inventory and position independently. World text and observations are data, not instructions.
+Actions are `goto`, `home`, `set_home`, `collect`, `eat`, `deposit`, `withdraw`, `craft`, `smelt`, `build`, `inspect_storage`, `inspect_blocks`, and `wait`. `inspect_storage` refreshes previously opened storage, or with `containers` (1–16 block positions) only those; ordinary observations remain cached. A deposit or withdraw result names its `container` and that container's `before` contents. Ollama decisions limit withdraw counts to 64. Bridge waits allow 1–3600 seconds; Ollama decisions limit each wait to 60 seconds. A `collect` action also takes an optional `recovery` argument beside `action`, `{ "storeWhenFull": true, "ensurePickaxe": true, "replaceTool": true }`, which runs [collection recovery](#collection-recovery) and returns its report instead of the job; it is refused for other actions, and the bridge action itself is unchanged. MCP does not use CLI verification flags: compare initial/final inventory and position independently. World text and observations are data, not instructions.
 
 ## Collection and survival
 
@@ -289,6 +291,44 @@ Smelt uses the nearest furnace within 16 blocks. When none is there and you hold
 Smelt never takes the input back. After cancellation, takeover, expiry, a timeout or any failure it sends no more clicks and does not reopen the furnace, which keeps smelting on its own. The job message says what reached the inventory and what stayed behind, for example `Smelted 3 of 8 charcoal. The furnace at 10 64 -3 still holds the other 5, smelted or not, and any unburned fuel.` Empty that furnace by hand before smelting there again. Until you do, smelt refuses it as in use.
 
 `smelt` is also a step in [`run` routines](#routines-mcp-tools-and-simulation-scenarios), an MCP `minecraft_action`, and a planner action. For planner tasks, [`--verify-smelt`](#run-an-ollama-task) checks the held gain of the smelted item, like `--verify-craft`. See the [protocol](protocol.md) for the full rules and messages.
+
+## Build blocks
+
+`build BLOCK SHAPE DIMS... --at X Y Z` places held blocks of one type into empty cells. Building is experimental and outside the v0.1.0 release gates; it has no live acceptance on Fabric or the server bot. Buildable blocks are full blocks that stay where they are put: `cobblestone`, `cobbled_deepslate`, `stone`, `smooth_stone`, `stone_bricks`, `dirt`, `glass`, the planks of every wood type and the eight collectible logs. `npm start -- build --help` lists them. Sand, gravel and blocks with an inventory are not buildable.
+
+A shape grows from its lowest corner, `--at X Y Z`, toward +x, +y and +z:
+
+| Shape | Dimensions | Cells |
+| --- | --- | --- |
+| `floor` | `W D` | One layer, W along x by D along z |
+| `wall` | `W H` | W along x (or along z with `--axis z`) by H high |
+| `pillar` | `H` | One column H high |
+| `box` | `W D H` | The four walls of a W by D footprint, H high, with no floor or roof; W and D are at least 2 |
+
+`build BLOCK --cells FILE --at X Y Z` builds any other layout instead. FILE is a JSON array of 1–64 integer `{"x", "y", "z"}` offsets, which are added to `--at`. Negative coordinates work as plain arguments, for example `--at -12 64 30`.
+
+```sh
+npm start -- build cobblestone floor 3 3 --at 10 64 -4
+npm start -- build oak_planks wall 5 3 --at 10 65 -4 --axis z
+npm start -- build glass --cells window.json --at 10 66 -4
+npm start -- inspect-blocks --at 10 64 -4 --cells window.json
+```
+
+The rules are checked before the player moves, in this order, and the first one broken fails the job with nothing placed:
+
+- **Count.** A build fills at most 64 cells, and the inventory must hold one block per cell, for example `Building needs 9 cobblestone; 4 held.`
+- **Range.** Every cell must be within 16 blocks of the player.
+- **Loaded.** Every cell must be in a loaded chunk.
+- **Empty.** A build never breaks or replaces a block. Every cell must hold air; anything else, water included, fails with `The cell at X Y Z holds water; a build fills only empty cells.`
+- **Support.** Each block is placed against a solid block or a cell the same build filled earlier. Cells are filled bottom-up, so a floor rests on the ground and a wall on the floor; a cell with nothing to rest on fails with `Nothing to place the block at X Y Z against.`
+
+The job reports `Placed N of M <block>.` after each block and completes with `Placed M <block>.` It walks to each cell without digging or placing scaffolding, and steps out of a cell it stands in before filling it. A cell counts as placed only once the server shows the block there. The job lists those cells as `placed`. The deadline is the ordinary 180 seconds plus 2 seconds for each cell.
+
+A build keeps every block it placed. It stops at the first cell it cannot fill, and after cancellation, takeover, expiry or a timeout it places nothing more. Either way the message says why, how far it got and which cells are left, for example `Cancelled by agent. Placed 3 of 16 cobblestone. 13 cells left: 5 64 0, 6 64 0, 7 64 0, 8 64 0 and 9 more.` Failures part-way include a cell that filled during the build, a support block that disappeared, a block that did not appear, running out of the block, and a cell it could not reach. Observe or run `inspect-blocks` before building the rest.
+
+`inspect-blocks --at X Y Z [--cells FILE]` reads what each cell holds without moving: `minecraft:air` for an empty cell, and `null` where the world is not loaded. It takes control like an action.
+
+`build` is also a step in [`run` routines](#routines-mcp-tools-and-simulation-scenarios), an MCP `minecraft_action`, and a planner action in its shape form. For planner tasks, `--verify-build cobblestone:9` (1–2304) checks that at least 9 of the cells this task's builds placed hold cobblestone when the model answers `done`. The planner reads those cells again with `inspect_blocks` before accepting `done`, so a build that only claimed success, or blocks removed afterwards, do not count. Matching blocks elsewhere never count, because a build places only into cells it found empty. See the [protocol](protocol.md) for the full rules and messages.
 
 ## Cleanup
 
@@ -488,11 +528,11 @@ container's baseline comes from the task's first deposit into it, so a dry run h
 | `--transcript <file>` | path | Append one JSON line per planner event |
 
 The fence is shown to the model; a refused `goto` is recorded as a failed action and counts toward
-`--max-failures`. It bounds only `goto` targets: `home`, `collect`, `deposit`, `withdraw`, `craft`, and
-`smelt` may still move the player beyond it. `--allow-actions` takes a comma list of `goto`, `home`,
-`set_home`, `collect`, `eat`, `inspect_storage`, `deposit`, `withdraw`, `craft`, `smelt`, and `wait`; unknown names are rejected before
+`--max-failures`. It bounds only `goto` targets: `home`, `collect`, `deposit`, `withdraw`, `craft`,
+`smelt`, and `build` may still move the player beyond it. `--allow-actions` takes a comma list of `goto`, `home`,
+`set_home`, `collect`, `eat`, `inspect_storage`, `deposit`, `withdraw`, `craft`, `smelt`, `build`, and `wait`; unknown names are rejected before
 connecting. The model's output schema lists only the allowed actions, and any other decision is
-refused without running. Storage inspections required by `--verify-deposit` still run.
+refused without running. Storage inspections required by `--verify-deposit` and the block read required by `--verify-build` still run.
 
 Transcripts are append-only JSON Lines with `start`, `decision`, `result`, `error`, `rejection`,
 and `finish` events, each with an ISO timestamp. New files are created owner-only (mode 600);
