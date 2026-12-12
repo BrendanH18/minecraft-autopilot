@@ -941,6 +941,30 @@ test('cancel, takeover, and lease loss between steps end the sequence before the
   assert.deepEqual(types(died), ['collect', 'craft']);
 });
 
+test('handoff after crafting records the observed tool and cobblestone cost without starting mining', async () => {
+  const adapter = fakeAdapter({
+    inventory: [
+      { name: COBBLE, count: 3 },
+      { name: 'minecraft:stick', count: 2 },
+    ],
+    behaviors: {
+      craft(action, state) {
+        const result = craftLikeBackend(action, state);
+        state.mode = 'manual';
+        return result;
+      },
+    },
+  });
+  await assert.rejects(collectWithRecovery(adapter, { block: COBBLE, count: 5 }, { ensurePickaxe: true }), (error) => {
+    assert.match(error.message, /Control returned to the player/);
+    assert.equal(error.recovery.status, 'interrupted');
+    assert.equal(error.recovery.initialPickaxe.consumed, 3);
+    assert.equal(error.recovery.initialPickaxe.pickaxe, STONE);
+    return true;
+  });
+  assert.deepEqual(types(adapter), ['craft']);
+});
+
 test('replacement craft plans prefer stone, craft sticks and planks first, and explain a shortfall', () => {
   assert.deepEqual(
     replacementCraftPlan([

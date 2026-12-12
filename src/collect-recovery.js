@@ -182,12 +182,13 @@ export async function collectWithRecovery(
 
   // Never continue once control returned to the player; let automatic eating finish before the next step.
   let cancelled = null;
-  const controlled = async () => {
+  const controlled = async (recordProgress) => {
     signal?.throwIfAborted();
     if (cancelled) throw cancelled;
     if (adapter.leaseError) throw adapter.leaseError;
     let state = await adapter.observe();
     for (const until = Date.now() + SETTLE_MS; ; ) {
+      recordProgress?.(state);
       signal?.throwIfAborted();
       if (state.mode !== 'agent' || adapter.leaseError)
         throw adapter.leaseError || new Error('Control returned to the player.');
@@ -349,14 +350,16 @@ export async function collectWithRecovery(
       }
       crafted.push({ item, count });
     }
-    state = await controlled();
+    // The first observation confirming the craft can also report a handoff. Record it once, before checking control.
+    state = await controlled((after) => {
+      if (tool.pickaxe || !held(after, plan.pickaxe)) return;
+      tool.pickaxe = plan.pickaxe;
+      const used = Math.max(0, targetBefore - held(after, block));
+      consumed += used;
+      if (used) tool.consumed = used;
+    });
     if (!held(state, plan.pickaxe))
       throw fail(`${reason} The crafted ${short(plan.pickaxe)} is not in the inventory.`, { cause });
-    tool.pickaxe = plan.pickaxe;
-    // Only crafting consumes cobblestone. Stacks stored to make room for a withdrawal still count.
-    const used = Math.max(0, targetBefore - held(state, block));
-    consumed += used;
-    if (used) tool.consumed = used;
     return state;
   }
 
