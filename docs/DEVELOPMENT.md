@@ -173,6 +173,18 @@ Single-player automation needs the game running, unpaused, and the computer awak
 
 **November reliability changes** have automated regression scenarios for bot mining-timeout recovery and takeover during recovery, combined gather-and-store verification without duplicate quotas, refreshed storage baselines/final contents, failure to inspect storage, and handoff during storage opening. The planner refreshes known storage before its baseline and final deposit check; ordinary observations remain cached and carry read timestamps. Full Fabric controller/game behavior and these new failure scenarios still require the current packaged candidate's live acceptance in [RELEASE.md](RELEASE.md).
 
+**Collection and pickaxe setup (11 December 2026).** On Minecraft 1.21.1 in Boat
+(Node 24.22.1, Java 21.0.13.1), the Fabric development client and Mineflayer
+4.39.0 passed the two `ensure-pickaxe-*` cases, `tool-loss-return-blocked`,
+`tool-loss-withdraw`, `tool-loss-craft` and `collect-overflow`. Before the fix,
+the bot withdrew a pickaxe and resumed mining after failing to return. A second
+run caught the pathfinder spending one cobblestone on the way back. With
+automatic block placement disabled, server reads on both backends confirmed
+two cobblestone held and the stocked chest unchanged after the failed return.
+The bot also passed the three stuck scenarios and all five long recovery checks.
+The timeout case reported a failed return with 15 of 64 logs, matching the
+server. These development checks leave the packaged and handoff gates open.
+
 **Saved routines (11 December 2026).** A temporary Boat check ran `mc-agent run`
 with a collect step followed by a one-second wait in the six `collect-overflow*`
 and `tool-loss-*` recovery fixtures. On Minecraft 1.21.1 with Mineflayer 4.39.0

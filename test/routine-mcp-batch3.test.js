@@ -199,9 +199,9 @@ test('run CLI recovers a full inventory within one step and one lease', async (t
   const { directory, run, driver, harness, acquisitions } = await demoBridge(t, { scenario: 'full' });
   const file = join(directory, 'mining.json');
   await writeFile(file, JSON.stringify([{ type: 'collect', block: 'sand', count: 8 }, { type: 'set_home' }]));
-  const args = ['run', file, '--store-when-full', '--replace-tool', '--repeat', '2'];
+  const args = ['run', file, '--store-when-full', '--replace-tool', '--ensure-pickaxe', '--repeat', '2'];
   const dry = await run(...args, '--dry-run');
-  assert.deepEqual(dry.json.recovery, { storeWhenFull: true, replaceTool: true });
+  assert.deepEqual(dry.json.recovery, { storeWhenFull: true, replaceTool: true, ensurePickaxe: true });
   assert.equal(acquisitions(), 0);
 
   const { code, json, stderr } = await run(...args);

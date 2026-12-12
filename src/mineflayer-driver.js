@@ -146,13 +146,16 @@ export class MineflayerDriver {
     this.controlIdentity = null;
     this.movements = new Movements(bot);
     this.movements.canDig = false;
-    this.movements.allow1by1towers = false;
-    this.movements.allowParkour = false;
-    this.movements.allowSprinting = false;
-    bot.pathfinder.setMovements(this.movements);
     // Collection already permits breaking blocks; it may dig back out of the pits it creates.
     this.collectMovements = new Movements(bot);
-    Object.assign(this.collectMovements, { allow1by1towers: false, allowParkour: false, allowSprinting: false });
+    for (const movements of [this.movements, this.collectMovements]) {
+      movements.allow1by1towers = false;
+      movements.allowParkour = false;
+      movements.allowSprinting = false;
+      // Disabling towers still lets pathfinder spend dirt and cobblestone on steps and bridges.
+      movements.scafoldingBlocks = [];
+    }
+    bot.pathfinder.setMovements(this.movements);
     bot.on('end', (reason) => {
       this.connected = false;
       this.lastError = String(reason || 'Disconnected');
@@ -1042,7 +1045,9 @@ export class MineflayerDriver {
         if (collectionError === exhausted) progress = 'No reachable matching blocks remain';
         if (moved) onProgress(`${progress}; returning to where collection started.`);
         const returnFailure = await this.returnFromCollection(start, signal);
-        // The server may credit the last mined drop while the bot is returning.
+        // The server can credit a late drop or remove held items while the bot is returning.
+        if (!collectionError && count() < target)
+          collectionError = new Error('Inventory fell below the requested quota during the return.');
         if (collectionError && (collectionError !== exhausted || count() < target))
           throw new Error(
             `${collectionError.message} Inventory: ${count()}/${target}. ${returnFailure ?? 'Returned to the starting point.'}`,
