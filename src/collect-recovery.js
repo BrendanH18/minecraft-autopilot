@@ -1,4 +1,4 @@
-// Opt-in collection recovery shared by the CLI, the MCP server, and the planner. It composes the existing collect,
+// Opt-in collection recovery shared by the CLI, routines, the MCP server, and the planner. It composes the existing collect,
 // deposit, withdraw, and craft actions on the client side, so the bridge protocol and both backends stay unchanged.
 // Between steps it rechecks the abort signal, the lease, and the control mode, so cancel, stop, F8, expiry, and death
 // end the whole sequence and no step starts after control returns to the player.
@@ -118,6 +118,7 @@ export class CollectRecoveryError extends Error {
   constructor(message, { cause, recovery, container } = {}) {
     super(message, cause ? { cause } : undefined);
     this.name = 'CollectRecoveryError';
+    if (cause?.status === 'cancelled') this.status = 'cancelled';
     this.recovery = recovery;
     if (container) this.container = container;
   }
@@ -133,11 +134,12 @@ export class CollectRecoveryError extends Error {
  * whose message keeps the progress so far and whose `recovery` holds the partial report (its `stores` name every
  * container a deposit used). No step starts after control returned to the player.
  * `refuse(action)` may return a reason to skip a step (the agent's item-source rules); a refused step counts as failed.
+ * `beforeStep(state)` can throw to stop the sequence before the next action, using the latest observation.
  */
 export async function collectWithRecovery(
   adapter,
   action,
-  { storeWhenFull, replaceTool, signal, log = () => {}, refuse } = {},
+  { storeWhenFull, replaceTool, signal, log = () => {}, refuse, beforeStep } = {},
 ) {
   const options = recoveryOptions({ storeWhenFull, replaceTool });
   const parsed = normalizeAction({ ...action, type: 'collect' });
@@ -227,6 +229,7 @@ export async function collectWithRecovery(
     const amount = held(current, block);
     if (!amount)
       throw fail(`${cause.message} No ${name} is held to store; storing other items is not attempted.`, { cause });
+    beforeStep?.(current);
     report.storeTrips++;
     log(`Inventory full: storing ${amount} ${name} (trip ${report.storeTrips} of ${MAX_STORE_TRIPS}).`);
     const { job, error } = await step('deposit', { item: block });
@@ -290,6 +293,7 @@ export async function collectWithRecovery(
         break;
       }
       if (known) tried.add(item);
+      beforeStep?.(state);
       log(`No pickaxe remains: withdrawing a ${short(item)} from storage.`);
       const { job, error } = await step('withdraw', { item, count: 1 });
       if (!error) {
@@ -315,11 +319,12 @@ export async function collectWithRecovery(
     const crafted = [];
     for (const { item, count } of plan.steps) {
       if (crafted.length) state = await controlled();
+      beforeStep?.(state);
+      if (!crafted.length) Object.assign(report.replacement, { source: 'crafted', crafted });
       const { error } = await step('craft', { item, count });
       if (error) {
         if (signal?.aborted) throw signal.reason;
         await afterFailure(error);
-        Object.assign(report.replacement, { source: 'crafted', crafted });
         throw fail(`${cause.message} Could not craft a replacement ${short(plan.pickaxe)}: ${error.message}`, {
           cause: error,
         });
@@ -327,7 +332,7 @@ export async function collectWithRecovery(
       crafted.push({ item, count });
     }
     state = await controlled();
-    Object.assign(report.replacement, { pickaxe: plan.pickaxe, source: 'crafted', crafted });
+    report.replacement.pickaxe = plan.pickaxe;
     if (!heldPickaxes(state).length)
       throw fail(`${cause.message} The crafted ${short(plan.pickaxe)} is not in the inventory.`, { cause });
     return finish(state);
@@ -354,6 +359,7 @@ export async function collectWithRecovery(
     let state = await controlled();
     while (remaining() > 0) {
       if (report.steps.length) state = await controlled();
+      beforeStep?.(state);
       const before = held(state, block);
       const pickaxesBefore = heldPickaxes(state);
       const amount = Math.min(MAX_COLLECT, remaining());
@@ -370,8 +376,12 @@ export async function collectWithRecovery(
         state = now;
         continue;
       }
-      if (signal?.aborted) throw signal.reason;
-      report.collected += (await gained()).gain;
+      // Count pickups before Ctrl+C, but keep the cancellation reason even if the last read fails.
+      try {
+        report.collected += (await gained()).gain;
+      } finally {
+        signal?.throwIfAborted();
+      }
       state = await afterFailure(error);
       if (options?.storeWhenFull && isInventoryFull(error.message)) {
         if (report.storeTrips >= MAX_STORE_TRIPS)

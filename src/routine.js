@@ -1,5 +1,6 @@
 import { open } from 'node:fs/promises';
 import { constants } from 'node:fs';
+import { collectWithRecovery, recoveryOptions } from './collect-recovery.js';
 import { normalizeAction } from './protocol.js';
 
 export const MAX_ROUTINE_BYTES = 1024 * 1024;
@@ -65,7 +66,7 @@ export const MAX_ROUTINE_REPEAT = 20;
 export async function runRoutine(
   adapter,
   actions,
-  { signal, log = () => {}, fromStep, continueOnError = false, repeat = 1, stopBelowHealth } = {},
+  { signal, log = () => {}, fromStep, continueOnError = false, repeat = 1, stopBelowHealth, recovery } = {},
 ) {
   const start = fromStep ?? 1;
   if (!Number.isInteger(start) || start < 1 || start > actions.length)
@@ -74,6 +75,18 @@ export async function runRoutine(
     throw new Error(`Repeat must be an integer from 1 to ${MAX_ROUTINE_REPEAT}.`);
   if (stopBelowHealth !== undefined && !(stopBelowHealth >= 1 && stopBelowHealth <= 19))
     throw new Error('The health stop must be from 1 to 19.');
+  const options = recoveryOptions(recovery ?? {});
+  const checkHealth = (state) => {
+    if (stopBelowHealth === undefined) return;
+    const health = state.player?.health;
+    if (!Number.isFinite(health)) throw new Error('Health is unavailable from this backend.');
+    if (health < stopBelowHealth)
+      throw Object.assign(new Error(`health ${health} is below ${stopBelowHealth}.`), {
+        status: 'health_stop',
+        health,
+      });
+  };
+  const cancelled = (error) => signal?.aborted || error.status === 'cancelled';
   const results = [];
   const errors = [];
   let step = start,
@@ -100,34 +113,47 @@ export async function runRoutine(
         signal?.throwIfAborted();
         const state = await adapter.observe();
         if (adapter.leaseError || state.mode !== 'agent') throw new Error('Control returned to the player.');
-        if (stopBelowHealth !== undefined) {
-          const health = state.player?.health;
-          if (!Number.isFinite(health)) throw new Error('Health is unavailable from this backend.');
-          if (health < stopBelowHealth) {
-            log(`Stopped before step ${label()}: health ${health} is below ${stopBelowHealth}.`);
-            return report('health_stop', tag({ stoppedBeforeStep: step, health }));
-          }
-        }
+        checkHealth(state);
         log(`Step ${label()}: ${action.type}`);
         stepsRun++;
         try {
-          results.push(tag(await adapter.execute(action, { signal, onProgress: (job) => log(job.message) })));
+          const result =
+            options && action.type === 'collect'
+              ? await collectWithRecovery(adapter, action, { ...options, signal, log, beforeStep: checkHealth })
+              : await adapter.execute(action, { signal, onProgress: (job) => log(job.message) });
+          results.push(tag(result));
         } catch (error) {
-          if (!continueOnError || signal?.aborted || adapter.leaseError || (await adapter.observe()).mode !== 'agent')
+          if (
+            !continueOnError ||
+            cancelled(error) ||
+            error.recovery?.status === 'interrupted' ||
+            adapter.leaseError ||
+            (await adapter.observe()).mode !== 'agent'
+          )
             throw error;
           log(`Step ${label()} failed; continuing: ${error.message}`);
-          errors.push(tag({ step, error: error.message }));
+          errors.push(tag({ step, error: error.message, ...(error.recovery && { recovery: error.recovery }) }));
         }
       }
     }
     return report(errors.length ? 'completed_with_errors' : 'completed');
   } catch (error) {
+    const partial = error.recovery && { recovery: error.recovery };
+    if (error.status === 'health_stop') {
+      const during = error.recovery?.steps.length > 0;
+      log(`Stopped ${during ? 'during' : 'before'} step ${label()}: ${error.message}`);
+      return report(
+        'health_stop',
+        tag({ [during ? 'stoppedDuringStep' : 'stoppedBeforeStep']: step, health: error.health, ...partial }),
+      );
+    }
     const reason = signal?.aborted ? signal.reason?.message || error.message : error.message;
     log(`Stopped at step ${label()}: ${reason}`);
-    return report(signal?.aborted ? 'cancelled' : 'failed', {
+    return report(cancelled(error) ? 'cancelled' : 'failed', {
       failedStep: step,
       ...(repeat > 1 && { failedIteration: iteration }),
       error: reason,
+      ...partial,
     });
   } finally {
     await adapter.release();

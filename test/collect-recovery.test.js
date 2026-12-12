@@ -741,6 +741,7 @@ test('cancel, takeover, and lease loss between steps end the sequence before the
     ),
     /Stopped by user\.$/,
   );
+  assert.equal(controller.signal.reason.recovery.collected, 6);
   assert.deepEqual(types(cancelled), ['collect']);
 
   const takenOver = fakeAdapter({

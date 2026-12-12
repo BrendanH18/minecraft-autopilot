@@ -25,7 +25,7 @@ npm start -- server --help
 | `agent [GOAL] --model MODEL` | Run a bounded local Ollama planner; `--goal-file` reads the goal from a file |
 | `models` | List locally installed Ollama models |
 | `mcp` | Start the MCP stdio server |
-| `run FILE [--dry-run]` | Validate and run a JSON routine of 1–100 actions under one control session; `--from-step`, `--repeat`, `--continue-on-error`, `--stop-below-health` |
+| `run FILE [--dry-run]` | Validate and run a JSON routine of 1–100 actions under one control session with optional [routine controls and collection recovery](#routine-controls-mcp-overview-tools-and-diagnostics) |
 | `watch` / `wait-idle` | Stream compact observations / wait until no job is running, without taking control |
 | `waypoint add\|list\|remove\|goto` | Named waypoints in an owner-only local file; `goto` checks the dimension first |
 | `transcript-summary FILE` | Summarize a planner transcript offline |
@@ -488,10 +488,10 @@ npm start -- run routine.json
 Routines accept 1–100 actions and files up to 1 MiB. Every action is validated before control is
 taken; an invalid one is reported by step and index, and nothing runs. `--dry-run` prints the
 validated plan without contacting the bridge. Progress goes to stderr as `Step i/n`. The result
-reports `status`, `completed`, `total`, and each finished step's job in `results`. The first failure,
-cancellation, or return of control to the player stops the routine; the result adds `failedStep`
-and `error`, and the command exits 1. Later steps are not attempted. Control is released when the
-routine ends. Relative paths resolve from the checkout when run through `npm start`.
+reports `status`, `completed`, `total`, and the finished steps in `results`. By default, a failed
+action skips all remaining steps. Cancellation or loss of control always stops the routine.
+In these cases the result adds `failedStep` and `error`, and the command exits 1. Control is
+released when the routine ends. Relative paths resolve from the checkout when run through `npm start`.
 
 `goto X Y Z --relative` treats the coordinates as offsets from the currently observed position;
 `goto 0 0 -10 --relative` walks ten blocks north. The resulting target must satisfy the normal `goto`
@@ -670,33 +670,44 @@ result, else the start-to-finish time; `null` when the run has no `finish` event
 
 ## Routine controls, MCP overview tools, and diagnostics
 
-`run FILE` accepts four controls. Each is validated, together with the whole routine, before control
-is taken.
+`run FILE` validates the controls and the whole routine before taking control.
 
 ```sh
 npm start -- run routine.json --from-step 3
 npm start -- run routine.json --continue-on-error --repeat 5
 npm start -- run routine.json --stop-below-health 8
+npm start -- run mining.json --store-when-full --replace-tool
 ```
 
 `--from-step N` starts at step N (1-based, at most the routine length). Step numbers in progress,
 `failedStep`, and `errors` stay absolute. The result adds `startStep`; `total` stays the routine
 length and `completed` counts steps finished in this run.
 
-`--continue-on-error` records a failed action in `errors: [{ step, error }]` and moves on. When any
-step failed the status is `completed_with_errors` and the command exits 1. Loss of control, lease
-errors, and Ctrl+C still stop immediately with `failed` or `cancelled`.
+`--continue-on-error` records a failed action in `errors` with its `step` and `error`, then moves on.
+If the routine finishes with any failures, its status is `completed_with_errors` and the command
+exits 1. Cancelling an action ends the whole routine with status `cancelled` even if the agent
+still has control. Loss of control, lease errors, and Ctrl+C also stop the routine immediately.
 
 `--repeat N` (1–20, default 1) runs the selected steps N times under one control session. When N is
-above 1 the result adds `iterations` and `stepsRun` (actions dispatched), each `results` and `errors`
+above 1 the result adds `iterations` and `stepsRun` (routine steps started), each `results` and `errors`
 entry gains `iteration`, a failure adds `failedIteration`, and progress reads
 `Step i/n (iteration k/N)`. With N = 1 the output is unchanged.
 
-`--stop-below-health N` (1–19) checks observed health before every step. Below N, the routine stops
-with status `health_stop`, `stoppedBeforeStep`, and `health` (plus `iteration` when repeating),
-releases control, and exits 1. A backend without health readings fails the routine.
+`--stop-below-health N` (1–19) checks health before every step and before each recovery action.
+Below N, the routine releases control and exits 1 with status `health_stop`. The result reports
+`health` and `stoppedBeforeStep` (or `stoppedDuringStep` if collection was already underway),
+plus `iteration` when repeating. A backend without health readings fails the routine.
 
-`--dry-run` also checks these controls and reports `startStep` and `iterations` when set.
+`--store-when-full` and `--replace-tool` enable [collection recovery](#collection-recovery) for
+each `collect` step without changing the JSON file. Each step in each iteration gets up to three
+storage trips and one replacement pickaxe when both flags are enabled. Storage trips move all
+held stacks of the collected item, so a later `deposit` step may have fewer items left to move.
+
+Recovery actions count as part of the original step. Its entry in `results` holds the full
+collection report. If recovery fails or stops partway through, look for partial progress in
+`recovery` on the routine result or on the corresponding `errors` entry if the routine continued.
+
+`--dry-run` reports `startStep`, `iterations`, and the `recovery` settings when enabled.
 
 MCP clients get three more read-only tools that never take control. `minecraft_summary` returns the
 `summary` result. `minecraft_find_item` takes `item` and returns the `find-item` result.

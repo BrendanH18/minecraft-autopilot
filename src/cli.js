@@ -709,10 +709,16 @@ program
     'record failed actions in errors and continue; loss of control and cancellation still stop',
   )
   .option('--repeat <n>', 'run the selected steps 1 to 20 times under one control session', positiveInteger, 1)
-  .option('--stop-below-health <n>', 'stop before any step when observed health is below 1 to 19', number)
+  .option('--stop-below-health <n>', 'stop before a step or recovery action if health falls below N (1–19)', number)
+  .option(
+    '--store-when-full',
+    'when the inventory fills, store all held stacks of the collected item nearby (up to 3 trips per collect step)',
+  )
+  .option('--replace-tool', 'withdraw or craft a pickaxe when the last one breaks (once per collect step)')
   .action(async (file, options) => {
     const { loadRoutine, runRoutine, MAX_ROUTINE_REPEAT } = await import('./routine.js');
     const actions = await loadRoutine(file);
+    const recovery = recoveryOptions(options);
     if (options.fromStep > actions.length)
       throw new Error(`--from-step must be from 1 to ${actions.length}, the routine length.`);
     if (options.repeat > MAX_ROUTINE_REPEAT) throw new Error(`--repeat must be from 1 to ${MAX_ROUTINE_REPEAT}.`);
@@ -724,6 +730,7 @@ program
         total: actions.length,
         ...(options.fromStep !== undefined && { startStep: options.fromStep }),
         ...(options.repeat > 1 && { iterations: options.repeat }),
+        ...(recovery && { recovery }),
         actions,
       });
     const adapter = await connect();
@@ -735,6 +742,7 @@ program
         continueOnError: !!options.continueOnError,
         repeat: options.repeat,
         stopBelowHealth: options.stopBelowHealth,
+        recovery,
       });
       print(result);
       if (result.status !== 'completed') process.exitCode = 1;

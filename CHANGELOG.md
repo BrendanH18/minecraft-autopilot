@@ -6,6 +6,8 @@ Changes being prepared for the initial experimental release. Acceptance is track
 
 ### Changed
 
+- Cancelling an action now stops the entire routine, even with `run --continue-on-error` and an active control session.
+
 - Navigation notices when the player is stuck, on both the Fabric mod and the server bot. After 10 s without getting 2 blocks closer, `goto`, `home`, the return after collection and the walks to and from storage make one escape attempt of at most 5 s, facing the target and jumping or swimming up and out of water, never breaking or placing blocks. A `goto` or `home` whose path gives up before the player has moved, such as from a sealed space or the bottom of a well, gets the same attempt. If the player still can't move, the job fails promptly with "Stuck at X Y Z." on both backends, and a stuck collection return ends "Could not return to the starting point; stuck at X Y Z.". The bot's "Navigation got stuck near X Y Z." failure now reads "Stuck at X Y Z.", as on Fabric.
 
 - Fabric moves a pickaxe from the main inventory into the hotbar before mining cobblestone and whenever the hotbar pickaxe breaks. Baritone mines only with hotbar tools, so with the only pickaxe outside the hotbar, cobblestone used to break by hand and drop nothing.
@@ -25,6 +27,8 @@ Changes being prepared for the initial experimental release. Acceptance is track
 - Core commands such as `stop`, `observe` and `mcp` no longer load the 44 offline tool groups (supplies, survey, ledger and the rest). Those load only for their own commands, root help and unknown-command suggestions. Help output is unchanged.
 
 ### Added
+
+- `mc-agent run FILE` accepts `--store-when-full` and `--replace-tool`. Each `collect` step can make up to three storage trips and replace one broken pickaxe. The routine checks `--stop-below-health` before each recovery action and reports partial progress if interrupted. [Routine controls](docs/USAGE.md#routine-controls-mcp-overview-tools-and-diagnostics)
 
 - `mc-agent collect BLOCK COUNT --store-when-full` stores every held stack of the collected item in the nearest chest or barrel within 16 blocks when the inventory fills, then collects the rest (at most 3 trips). The result reports the amounts collected and stored and each container with its contents before the deposit, so `--verify-total` and scoped `inspect-storage` keep working. [Collection recovery](docs/USAGE.md#collection-recovery)
 

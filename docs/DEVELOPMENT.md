@@ -173,6 +173,14 @@ Single-player automation needs the game running, unpaused, and the computer awak
 
 **November reliability changes** have automated regression scenarios for bot mining-timeout recovery and takeover during recovery, combined gather-and-store verification without duplicate quotas, refreshed storage baselines/final contents, failure to inspect storage, and handoff during storage opening. The planner refreshes known storage before its baseline and final deposit check; ordinary observations remain cached and carry read timestamps. Full Fabric controller/game behavior and these new failure scenarios still require the current packaged candidate's live acceptance in [RELEASE.md](RELEASE.md).
 
+**Saved routines (11 December 2026).** A temporary Boat check ran `mc-agent run`
+with a collect step followed by a one-second wait in the six `collect-overflow*`
+and `tool-loss-*` recovery fixtures. On Minecraft 1.21.1 with Mineflayer 4.39.0
+and Node 24.22.1, all six passed. Server reads confirmed the stored logs,
+the withdrawn and crafted replacement pickaxes, and partial progress when
+recovery failed. The routine returned control in every case. These checks
+cover the offline server bot only.
+
 **Recovery pre-checks on `81c9461` (9 December 2026).** After the recovery
 changes in #113, #115 and #116, Boat runs of the development client passed 42 of
 42 `acceptance:fabric --fast` scenarios and 36 of 36 `--takeover` scenarios.

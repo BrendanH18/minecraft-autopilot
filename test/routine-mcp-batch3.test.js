@@ -77,8 +77,9 @@ test('runRoutine validates start, repeat, and health options before taking contr
     { repeat: 2.5 },
     { stopBelowHealth: 0 },
     { stopBelowHealth: 20 },
+    { recovery: { replaceTool: 'yes' } },
   ]) {
-    await assert.rejects(runRoutine(client, actions, options), /start step|Repeat|health stop/);
+    await assert.rejects(runRoutine(client, actions, options), /start step|Repeat|health stop|booleans/);
   }
   assert.equal(acquisitions(), 0);
 });
@@ -191,6 +192,74 @@ test('runRoutine continues past action failures but not loss of control or cance
     [cancelled.status, cancelled.failedStep, cancelled.error, cancelled.completed],
     ['cancelled', 1, 'Stopped by user.', 0],
   );
+  assert.equal(harness.observe().mode, 'manual');
+});
+
+test('run CLI recovers a full inventory within one step and one lease', async (t) => {
+  const { directory, run, driver, harness, acquisitions } = await demoBridge(t, { scenario: 'full' });
+  const file = join(directory, 'mining.json');
+  await writeFile(file, JSON.stringify([{ type: 'collect', block: 'sand', count: 8 }, { type: 'set_home' }]));
+  const args = ['run', file, '--store-when-full', '--replace-tool', '--repeat', '2'];
+  const dry = await run(...args, '--dry-run');
+  assert.deepEqual(dry.json.recovery, { storeWhenFull: true, replaceTool: true });
+  assert.equal(acquisitions(), 0);
+
+  const { code, json, stderr } = await run(...args);
+  assert.equal(code, 0, stderr);
+  assert.deepEqual([json.status, json.completed, json.stepsRun], ['completed', 4, 4]);
+  assert.deepEqual(json.results[0].recovery, dry.json.recovery);
+  assert.deepEqual(
+    json.results[0].steps.map(({ action }) => action.type),
+    ['collect', 'deposit', 'collect'],
+  );
+  assert.equal(json.results[0].stored, 320);
+  assert.deepEqual([json.results[2].iteration, json.results[2].storeTrips], [2, 0]);
+  assert.equal(driver.inventory.find((stack) => stack.name === 'minecraft:sand').count, 16);
+  assert.equal(acquisitions(), 1);
+  assert.equal(harness.observe().mode, 'manual');
+});
+
+test('a bridge cancellation stops even a repeated routine that continues on errors', async (t) => {
+  const { harness, adapter, driver } = await demoBridge(t, { scenario: 'full' });
+  const client = await adapter();
+  const execute = driver.execute.bind(driver);
+  const actions = routine([{ type: 'collect', block: 'sand', count: 1 }, { type: 'set_home' }]);
+  for (const cancelAt of ['collect', 'deposit']) {
+    driver.execute = (action, options) => {
+      if (action.type === cancelAt) harness.cancel();
+      return execute(action, options);
+    };
+    const result = await runRoutine(client, actions, {
+      continueOnError: true,
+      repeat: 2,
+      recovery: { storeWhenFull: cancelAt === 'deposit' },
+    });
+    assert.equal(result.status, 'cancelled');
+    assert.deepEqual([result.failedStep, result.failedIteration, result.stepsRun, result.errors], [1, 1, 1, []]);
+    if (cancelAt === 'deposit') assert.equal(result.recovery.stored, 0);
+    assert.equal(harness.observe().mode, 'manual');
+  }
+  assert.equal(driver.home, null);
+});
+
+test('a health stop before a recovery deposit keeps progress and skips later steps', async (t) => {
+  const { harness, adapter, driver } = await demoBridge(t, { scenario: 'full' });
+  driver.inventory.find((stack) => stack.name === 'minecraft:sand').count = 62;
+  const execute = driver.execute.bind(driver);
+  driver.execute = (action, options) => {
+    if (action.type === 'collect') driver.player.health = 6;
+    return execute(action, options);
+  };
+  const actions = routine([{ type: 'collect', block: 'sand', count: 8 }, { type: 'set_home' }]);
+  const result = await runRoutine(await adapter(), actions, {
+    continueOnError: true,
+    stopBelowHealth: 8,
+    recovery: { storeWhenFull: true },
+  });
+  assert.deepEqual([result.status, result.stoppedDuringStep, result.health], ['health_stop', 1, 6]);
+  assert.deepEqual([result.recovery.collected, result.recovery.storeTrips, result.errors], [2, 0, []]);
+  assert.equal(driver.chest.items, null);
+  assert.equal(driver.home, null);
   assert.equal(harness.observe().mode, 'manual');
 });
 
