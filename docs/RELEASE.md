@@ -1,6 +1,6 @@
 # v0.1 release checklist
 
-v0.1.0 is an **experimental preview** of the existing Minecraft 1.21.1 player harness. It includes Fabric control, the standalone bot, CLI, MCP, local Ollama planning, bounded collection/navigation/eating, chest deposits, and explicit handoff. Chest withdrawals and crafting from a bounded allowlist of basic items are also included as experimental actions; Fabric withdraw and craft need live acceptance. It does not include combat, other crafting, building, automatic reconnect transfer, or guaranteed survival.
+v0.1.0 is an **experimental preview** of the existing Minecraft 1.21.1 player harness. It includes Fabric control, the standalone bot, CLI, MCP, local Ollama planning, bounded collection/navigation/eating, chest deposits, and explicit handoff. Chest withdrawals and crafting from a bounded allowlist of basic items are also included as experimental actions; Fabric withdraw and craft need live acceptance. Smelting in a plain furnace from a bounded allowlist is included as an experimental action with headless pre-checks only; it has no live check below. It does not include combat, other crafting, building, automatic reconnect transfer, or guaranteed survival.
 
 ## Automated release checks
 

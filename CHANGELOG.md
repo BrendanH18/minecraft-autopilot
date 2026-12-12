@@ -32,6 +32,8 @@ Changes being prepared for the initial experimental release. Acceptance is track
 
 ### Added
 
+- Experimental `mc-agent smelt ITEM COUNT` makes 1–16 items in a plain furnace within 16 blocks, placing a held furnace if none is nearby. Outputs: `charcoal`, `stone`, `smooth_stone`, `glass`, `iron_ingot`, `cooked_beef`, `cooked_porkchop`, `cooked_chicken`, `cooked_mutton` and `baked_potato`. It burns coal, charcoal, planks or logs from the inventory, picking the fuel that wastes the least, and checks input, fuel, room and the furnace before inserting anything. It works on Fabric, the server bot and the demo, in routines, for the planner and through MCP, with a new `--verify-smelt item:count` criterion. A cancelled or interrupted smelt reports what it took and leaves the rest in the furnace, which must be emptied by hand before smelting there again. Smelt is outside the v0.1.0 release gates. [Smelt items](docs/USAGE.md#smelt-items)
+
 - `collect cobblestone COUNT --ensure-pickaxe` withdraws or crafts a pickaxe before mining if you have none. It also works with `run`, `agent` and MCP's `recovery.ensurePickaxe`. Use `--replace-tool` as well to replace a broken pickaxe once. [Collection recovery](docs/USAGE.md#collection-recovery)
 
 - `mc-agent run FILE` accepts `--store-when-full` and `--replace-tool`. Each `collect` step can make up to three storage trips and replace one broken pickaxe. The routine checks `--stop-below-health` before each recovery action and reports partial progress if interrupted. [Routine controls](docs/USAGE.md#routine-controls-mcp-overview-tools-and-diagnostics)
