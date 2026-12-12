@@ -115,10 +115,11 @@ const expiryFixture = (fixture, command, observe) => ({
   observe,
 });
 const TRANSFER_READS = 'Compare the log counts in the player inventory and both halves of the double chest.';
-// Smelt is experimental. Its rows are on the Fabric checklist only until the demo and mineflayer backends land.
-const SMELT_RIGS =
-  'The demo and mineflayer test rigs do not drive smelt yet; both are wired when the smelt backends are integrated.';
-const SMELT_FABRIC = { automated: [], manual: ['fabric'], gaps: { demo: SMELT_RIGS, mineflayer: SMELT_RIGS } };
+// Smelt is experimental. The mocked mineflayer bot has no furnace window, so the bot's interruptions are covered
+// elsewhere.
+const SMELT_BOT =
+  'The mocked mineflayer rig has no furnace window; test/smelt-bot.test.js interrupts a smelt on its own fake bot, and the smelt-cancel and smelt-stop runner scenarios interrupt one on a real server.';
+const SMELT_FABRIC = { automated: ['demo'], manual: ['fabric'], gaps: { mineflayer: SMELT_BOT } };
 const SMELT_SETUP =
   'Hold 6 oak logs within 16 blocks of an empty furnace (`/setblock <x> <y> <z> minecraft:furnace`): three are smelted and two are the fuel. ';
 const SMELT_EXPECTED =
