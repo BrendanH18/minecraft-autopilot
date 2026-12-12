@@ -76,6 +76,7 @@ public final class AgentController {
     private final Map<String, Object> savedSettings = new HashMap<>();
     private final SavedHomes homes;
     private final FabricStorage storage;
+    private final FabricBuilding building;
     private JsonObject job;
     private JsonObject action;
     private long jobStarted;
@@ -111,6 +112,7 @@ public final class AgentController {
     public AgentController(MinecraftClient client) {
         this.client = client;
         storage = new FabricStorage(client);
+        building = new FabricBuilding(client);
         homes = new SavedHomes(RuntimePaths.directory(client.runDirectory.toPath(), System.getenv("MC_AGENT_HOME"))
                 .resolve("homes.json"));
         if (homes.loadFailure() != null) AgentClient.LOGGER.warn("Saved homes unavailable", homes.loadFailure());
@@ -187,6 +189,7 @@ public final class AgentController {
         CraftingRecipes.Recipe recipe = null;
         SmeltingRecipes.Recipe smelt = null;
         List<BlockPos> inspectTargets = null;
+        List<BuildingRules.Cell> cells = null;
         switch (type) {
             case "goto":
                 goal = new BlockPos(
@@ -259,6 +262,19 @@ public final class AgentController {
             case "inspect_storage":
                 if (requested.has("containers")) inspectTargets = containerPositions(requested.get("containers"));
                 break;
+            case "build": {
+                String name = string(requested, "block");
+                if (!name.matches("(?:minecraft:)?[a-z0-9_]{1,100}"))
+                    throw new IllegalArgumentException("Invalid block identifier.");
+                block = name.contains(":") ? name : "minecraft:" + name;
+                if (!BuildingRules.isBuildable(block))
+                    throw new IllegalArgumentException(BuildingRules.notBuildable(block));
+                cells = cells(requested.get("cells"), true);
+                break;
+            }
+            case "inspect_blocks":
+                cells = cells(requested.get("cells"), false);
+                break;
             case "eat":
             case "set_home":
                 break;
@@ -275,12 +291,15 @@ public final class AgentController {
         job.addProperty("status", "running");
         job.addProperty("message", "Started " + type);
         jobStarted = System.nanoTime();
-        // A furnace takes 10 s for each item, so a smelt's budget grows with its count.
+        // A furnace takes 10 s for each item, so a smelt's budget grows with its count; a build's grows with its cells.
         timing.start(
                 jobStarted,
-                type.equals("wait")
-                        ? (long) (wait * 1e9) + 5_000_000_000L
-                        : type.equals("smelt") ? SmeltingRecipes.budgetNanos(count) : 180_000_000_000L);
+                switch (type) {
+                    case "wait" -> (long) (wait * 1e9) + 5_000_000_000L;
+                    case "smelt" -> SmeltingRecipes.budgetNanos(count);
+                    case "build" -> BuildingRules.budgetNanos(cells.size());
+                    default -> 180_000_000_000L;
+                });
         destination = goal;
         returning = false;
         collectionReturn = null;
@@ -335,6 +354,14 @@ public final class AgentController {
                 case "inspect_storage":
                     storage.beginInspect(identity(), inspectTargets);
                     break;
+                case "build":
+                    building.begin(block, cells);
+                    job.addProperty("message", building.progressMessage());
+                    break;
+                case "inspect_blocks":
+                    job.add("blocks", inspectBlocks(cells));
+                    finish("completed", BuildingRules.inspected(cells.size()));
+                    break;
             }
         } catch (Exception exception) {
             AgentClient.LOGGER.warn("Job {} failed to start", type, exception);
@@ -346,6 +373,7 @@ public final class AgentController {
     /** Check on requests as well as ticks, before an old lease can submit more work. */
     private void checkControl() {
         storage.maintain();
+        building.maintain();
         if (!lease.active()) return;
         if (lease.expired()) {
             release("Control lease expired; agent stopped responding.");
@@ -394,7 +422,7 @@ public final class AgentController {
             if (returning) finishCollectionReturn(false, "Could not return to the starting point in time.");
             else if (collecting())
                 beginReturn(now, CollectionReturn.failed("Collection timed out before reaching the requested quota."));
-            else finish("failed", storage.interruptionMessage("Action timed out."));
+            else finish("failed", interruptionMessage("Action timed out."));
             return;
         }
         if (eating) {
@@ -418,7 +446,7 @@ public final class AgentController {
         }
         // Reflexes run locally every tick, independent of model latency.
         if (client.player.getHungerManager().getFoodLevel() <= 16
-                && timing.canAutoEat(now, storage.active())
+                && timing.canAutoEat(now, storage.active() || building.active())
                 && beginEating()) {
             resumeAfterEating = running() || recovering;
             if (running()) job.addProperty("message", "Paused to eat.");
@@ -432,6 +460,12 @@ public final class AgentController {
                 String message = storage.interruptionMessage(
                         "Storage action interrupted for survival. Check inventory and storage before retrying.");
                 storage.cancel();
+                finishWithoutStopping("failed", message);
+            }
+            if (building.active()) {
+                String message =
+                        building.interruptionMessage("Build interrupted for survival. Check your health and shelter.");
+                building.cancel();
                 finishWithoutStopping("failed", message);
             }
             timing.retreatAttempted(now);
@@ -552,6 +586,12 @@ public final class AgentController {
                 }
                 break;
             }
+            case "build": {
+                FabricBuilding.Result result = building.tick(now);
+                if (result != null) finish(result.success() ? "completed" : "failed", result.message());
+                else if (building.active()) job.addProperty("message", building.progressMessage());
+                break;
+            }
         }
     }
 
@@ -664,7 +704,7 @@ public final class AgentController {
     private void failStuck(String type, Vec3d position) {
         if (type.equals("collect"))
             finishCollectionReturn(false, StuckWatch.returnStuck(position.x, position.y, position.z));
-        else finish("failed", storage.interruptionMessage(StuckWatch.stuck(position.x, position.y, position.z)));
+        else finish("failed", interruptionMessage(StuckWatch.stuck(position.x, position.y, position.z)));
     }
 
     private boolean beginEating() {
@@ -811,13 +851,22 @@ public final class AgentController {
         String type = job.get("type").getAsString();
         JsonObject container = type.equals("deposit") || type.equals("withdraw") ? storage.transferContainer() : null;
         if (container != null) job.add("container", container);
+        // A build names every cell the server showed its block in, whether it completed, failed or was interrupted.
+        JsonArray placed = type.equals("build") ? building.placedJson() : null;
+        if (placed != null) job.add("placed", placed);
     }
 
     private void finish(String status, String message) {
         stopMotion();
         endEating();
+        building.cancel();
         storage.cancel();
         finishWithoutStopping(status, message);
+    }
+
+    /** The reason a job stopped, with what a storage job or a build had done by then. */
+    private String interruptionMessage(String reason) {
+        return building.interruptionMessage(storage.interruptionMessage(reason));
     }
 
     private boolean running() {
@@ -825,7 +874,7 @@ public final class AgentController {
     }
 
     private void cancel(String message) {
-        message = storage.interruptionMessage(message);
+        message = interruptionMessage(message);
         try {
             stopMotion();
         } finally {
@@ -833,6 +882,7 @@ public final class AgentController {
                 endEating();
             } finally {
                 try {
+                    building.cancel();
                     storage.cancel();
                 } finally {
                     resumeAfterEating = false;
@@ -856,14 +906,14 @@ public final class AgentController {
     }
 
     boolean playerStorageInteraction() {
-        if (storage.agentOpening()) return true;
+        if (storage.agentOpening() || building.placing()) return true;
         // Navigation opens doors/gates with Baritone's forced use input, not physical player input.
         // Never exempt a click while an agent container opening is unresolved.
-        if (storage.navigating()
+        if ((storage.navigating() || building.walking())
                 && !storage.pendingOpen()
                 && baritone().getInputOverrideHandler().isInputForcedDown(Input.CLICK_RIGHT)) return true;
         boolean pending = storage.pendingOpen();
-        if (storage.active() || pending)
+        if (storage.active() || building.active() || pending)
             release("Player interacted with a block or entity. Control returned to the player.");
         // The vanilla server's ordered acknowledgement disambiguates late opening replies.
         return !pending;
@@ -1153,6 +1203,47 @@ public final class AgentController {
                     integer(position, "z", -29_999_984, 29_999_984)));
         }
         return positions;
+    }
+
+    /**
+     * A build's or inspect_blocks' cells: 1 to 64 integer block positions, each listed once for a build. The Node adapter
+     * validates them too, but the bridge does not rely on it.
+     */
+    private static List<BuildingRules.Cell> cells(JsonElement value, boolean unique) {
+        if (value == null
+                || !value.isJsonArray()
+                || value.getAsJsonArray().size() == 0
+                || value.getAsJsonArray().size() > BuildingRules.MAX_CELLS)
+            throw new IllegalArgumentException("cells must list 1 to " + BuildingRules.MAX_CELLS + " block positions.");
+        List<BuildingRules.Cell> cells = new ArrayList<>();
+        for (JsonElement element : value.getAsJsonArray()) {
+            JsonObject position = element.isJsonObject() ? element.getAsJsonObject() : null;
+            BuildingRules.Cell cell = new BuildingRules.Cell(
+                    integer(position, "x", -29_999_984, 29_999_984),
+                    integer(position, "y", -64, 320),
+                    integer(position, "z", -29_999_984, 29_999_984));
+            if (unique && cells.contains(cell)) throw new IllegalArgumentException("Each cell may appear once.");
+            cells.add(cell);
+        }
+        return cells;
+    }
+
+    /** What each listed cell holds, without moving: the block id, or null when its chunk is not loaded. */
+    private JsonArray inspectBlocks(List<BuildingRules.Cell> cells) {
+        JsonArray blocks = new JsonArray();
+        for (BuildingRules.Cell cell : cells) {
+            BlockPos pos = new BlockPos(cell.x(), cell.y(), cell.z());
+            JsonObject entry = position(pos);
+            entry.addProperty(
+                    "name",
+                    client.world.isChunkLoaded(pos)
+                            ? Registries.BLOCK
+                                    .getId(client.world.getBlockState(pos).getBlock())
+                                    .toString()
+                            : null);
+            blocks.add(entry);
+        }
+        return blocks;
     }
 
     /** A namespaced or bare item identifier that names a registered item. */

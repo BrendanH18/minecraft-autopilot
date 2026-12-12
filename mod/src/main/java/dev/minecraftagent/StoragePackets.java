@@ -14,9 +14,14 @@ public final class StoragePackets {
     private static ItemStack cursor = ItemStack.EMPTY;
 
     private static FabricStorage storage;
+    private static FabricBuilding building;
 
     static void attach(FabricStorage value) {
         storage = value;
+    }
+
+    static void attach(FabricBuilding value) {
+        building = value;
     }
 
     public static void screenOpened() {
@@ -29,10 +34,12 @@ public final class StoragePackets {
 
     public static void interactionSent(int sequence) {
         if (storage != null && storage.agentOpening()) storage.interactionSent(sequence);
+        if (building != null && building.placing()) building.interactionSent(sequence);
     }
 
     public static void acknowledged(int sequence) {
         if (storage != null) storage.acknowledged(sequence);
+        if (building != null) building.acknowledged(sequence);
     }
 
     private StoragePackets() {}

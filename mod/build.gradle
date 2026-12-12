@@ -91,6 +91,7 @@ test {
     useJUnitPlatform()
     inputs.file('../src/recipes.js')
     inputs.file('../src/smelting.js')
+    inputs.file('../src/building.js')
     systemProperty 'java.io.tmpdir', file('../.runtime/tmp').absolutePath
     doFirst { file('../.runtime/tmp').mkdirs() }
 }
