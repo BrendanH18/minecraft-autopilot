@@ -547,12 +547,15 @@ scripts/boat-check.sh --fetch .runtime/live-acceptance -- npm run acceptance:fab
   5 s later must match. If the click is never seen awaiting the server, or
   `stopping` never appears, the scenario fails with a check named
   `not observed: ...`; it never passes without seeing the window.
-- **What is checked.** The bridge mode and job message from the lifecycle
-  table; independent `data get` reads 1 s after the transition and 5 s later
-  (position, inventory, `foodLevel`, `Dimension`, both halves of the chest);
-  that the old lease can neither heartbeat nor act; and that a new session is
-  refused while the player is dead or disconnected, runs only when explicitly
-  started (`wait 1`), or, after a cancel, that the same lease goes on. After
+- **What is checked.** The runner checks the bridge mode and job message
+  against the lifecycle table and compares independent `data get` reads
+  (position, inventory, `foodLevel`, `Dimension`, both halves of the chest).
+  When the runner holds the old lease, it tests that the bridge refuses
+  heartbeats and actions after release. A suspended CLI keeps its own lease
+  ID private, so the runner checks that resuming the process leaves control
+  manual and starts no new work. A new session must be refused while the
+  player is dead or disconnected and otherwise run only when explicitly
+  started (`wait 1`). After an agent cancel the same lease stays active. After
   the rejoin, `disconnect-collect` also checks that the bridge shows the player
   again; that mode, job and independent reads (position, inventory and the
   target logs) at the rejoin, 1 s later and 5 s after that show nothing
