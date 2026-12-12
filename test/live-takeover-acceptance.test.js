@@ -58,15 +58,21 @@ test('--takeover selects the Fabric checklist scenarios and only with the Fabric
   assert.throws(() => parseOptions(['--takeover', '--fast', ...FABRIC]), /Choose only one/);
   assert.throws(() => parseOptions(['--scenario', 'f8-idle']), /f8-idle runs only with --backend fabric/);
   assert.deepEqual(
-    parseOptions(['--takeover', ...FABRIC]).scenarios.map(({ id }) => id),
+    parseOptions(['--takeover', '--experimental', ...FABRIC]).scenarios.map(({ id }) => id),
     takeoverIds,
   );
+  // Without --experimental the suite is what the packaged review requires: no smelt item.
+  assert.deepEqual(
+    parseOptions(['--takeover', ...FABRIC]).scenarios.map(({ id }) => id),
+    takeoverIds.filter((id) => !id.includes('smelt')),
+  );
+  assert.throws(() => parseOptions(['--experimental', '--scenario', 'f8-smelt', ...FABRIC]), /--experimental adds to/);
   // --fast stays the shared table on both backends; --all adds the takeover scenarios only on Fabric.
   const fast = parseOptions(['--fast', ...FABRIC]).scenarios;
   assert.ok(fast.length && fast.every((scenario) => !scenario.takeover));
   assert.ok(parseOptions(['--all']).scenarios.every((scenario) => !scenario.takeover));
   assert.deepEqual(
-    parseOptions(['--all', ...FABRIC])
+    parseOptions(['--all', '--experimental', ...FABRIC])
       .scenarios.filter((scenario) => scenario.takeover)
       .map(({ id }) => id),
     takeoverIds,
@@ -78,7 +84,7 @@ test('--takeover selects the Fabric checklist scenarios and only with the Fabric
 });
 
 test('the takeover dry run lists each scenario with known console replies, its own lane, and cleanup', async () => {
-  const plan = buildPlan(parseOptions(['--dry-run', '--takeover', ...FABRIC]));
+  const plan = buildPlan(parseOptions(['--dry-run', '--takeover', '--experimental', ...FABRIC]));
   assert.deepEqual(
     plan.scenarios.map(({ id }) => id),
     takeoverIds,
@@ -171,7 +177,10 @@ test('the takeover dry run lists each scenario with known console replies, its o
   assert.match(text, /never evidence for a RELEASE\.md box/);
 
   const printed = [];
-  assert.equal(await main(['--dry-run', '--json', '--takeover', ...FABRIC], { print: (t) => printed.push(t) }), 0);
+  assert.equal(
+    await main(['--dry-run', '--json', '--takeover', '--experimental', ...FABRIC], { print: (t) => printed.push(t) }),
+    0,
+  );
   assert.deepEqual(
     JSON.parse(printed[0]).scenarios.map(({ id }) => id),
     takeoverIds,

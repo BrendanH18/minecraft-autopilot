@@ -573,6 +573,8 @@ export const takeoverScenarios = TABLE.map((spec, index) => {
     lifecycle: spec.id,
     spec,
     ...(spec.storageStepDelayTicks && { storageStepDelayTicks: spec.storageStepDelayTicks }),
+    // Smelt is outside the release gates: a suite runs its items only with `--experimental`.
+    ...(spec.release === 'smelt' && { experimental: true }),
     release: [RELEASE_TAKEOVER[spec.release]],
     plan: (input) => ({ ...takeoverPlan(input, spec.fixture, spec), bot: input.bot }),
     during: (plan) => TRIGGERS[spec.trigger].during?.(plan) ?? [],

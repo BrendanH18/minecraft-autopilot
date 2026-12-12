@@ -398,7 +398,10 @@ const interrupted = (id, lane, mode, title) => ({
   ],
 });
 
-/** The smelt scenarios, spread into the scenario table. Lanes 110–117. */
+/**
+ * The smelt scenarios, spread into the scenario table. Lanes 110–117. They are `experimental`: a suite runs them only
+ * with `--experimental`, so the release candidate suites and their reviews leave them out.
+ */
 export const smeltScenarios = [
   {
     id: 'smelt-exact',
@@ -484,4 +487,4 @@ export const smeltScenarios = [
     'stop',
     'Emergency stop from a second CLI process after the first item is taken: the furnace keeps the rest',
   ),
-];
+].map((scenario) => ({ ...scenario, experimental: true }));

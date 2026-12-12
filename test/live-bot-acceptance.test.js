@@ -284,7 +284,7 @@ test('block and entity data helpers parse replies; a missing Items path is empty
 });
 
 test('dry-run plan covers every scenario with known reply patterns, separated lanes, and cleanup', () => {
-  const plan = buildPlan(parseOptions(['--dry-run', '--all']));
+  const plan = buildPlan(parseOptions(['--dry-run', '--all', '--experimental']));
   assert.deepEqual(
     plan.scenarios.map((scenario) => scenario.id),
     scenarioIds,
@@ -1673,10 +1673,12 @@ const SMELT_IDS = [
   'smelt-stop',
 ];
 
-test('smelt scenarios run in --fast on both backends, plan their furnace fixtures and add no release gate', () => {
+test('smelt scenarios join --fast only with --experimental, plan their furnace fixtures and add no release gate', () => {
   for (const backend of ['bot', 'fabric']) {
-    const fast = parseOptions(['--fast', '--backend', backend]).scenarios.map(({ id }) => id);
-    for (const id of SMELT_IDS) assert.ok(fast.includes(id), `${backend} --fast runs ${id}`);
+    const ids = (...argv) => parseOptions([...argv, '--backend', backend]).scenarios.map(({ id }) => id);
+    for (const id of SMELT_IDS) assert.ok(ids('--fast', '--experimental').includes(id), `${backend} runs ${id}`);
+    // The suites the release candidate reviews require leave them out.
+    for (const suite of ['--fast', '--all']) assert.ok(!ids(suite).some((id) => id.includes('smelt')), suite);
   }
   assert.deepEqual(scenarioIds.slice(-SMELT_IDS.length), SMELT_IDS);
   const plan = buildPlan(parseOptions(['--dry-run', ...SMELT_IDS.flatMap((id) => ['--scenario', id])]));
@@ -2505,7 +2507,6 @@ test('--fast dry-run includes short offline scenarios and excludes pits and mode
       'criteria-waypoint',
       'criteria-total-at-waypoint',
       'criteria-time-budget',
-      ...SMELT_IDS,
     ],
   );
   assert.throws(() => parseOptions(['--fast', '--all']), /Choose only one/);

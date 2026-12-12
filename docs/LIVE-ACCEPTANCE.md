@@ -47,8 +47,10 @@ runs.
 Agents run it in Boat through the [Boat check script](DEVELOPMENT.md#boat-checks),
 which also copies the results back:
 `scripts/boat-check.sh --fetch .runtime/live-acceptance -- npm run acceptance:bot -- --accept-eula --fast`.
-A `--fast` run includes the nine [collection recovery](#collection-recovery) scenarios and the eight
-[smelting](#smelting) scenarios, which add about two and a half minutes. Before the combined total-and-waypoint
+A `--fast` run includes the nine [collection recovery](#collection-recovery) scenarios. Adding `--experimental`
+to a suite also runs its scenarios for experimental actions: the eight [smelting](#smelting) scenarios, which add
+about two and a half minutes. Without it a suite leaves them out, so the
+[release candidate](#prechecking-a-release-candidate) suites and their reviews never depend on them. Before the combined total-and-waypoint
 scenario was added, a run took about 6 minutes in Boat: the 27 before the
 [richer-criteria scenarios](#totals-waypoints-and-time-budgets) took 4 min 12 s on
 26 November 2026, and those four add about 1 min 40 s. A full offline `--all` run took about 13.5 minutes with 28
@@ -58,7 +60,7 @@ seconds on the bot and about 1 and 1.5 minutes on Fabric. See the
 [observed results](DEVELOPMENT.md#validation).
 
 The [Bot acceptance workflow](../.github/workflows/bot-acceptance.yml) runs
-`--fast` weekly on a GitHub-hosted `ubuntu-24.04` runner, and on pull requests
+`--fast --experimental` weekly on a GitHub-hosted `ubuntu-24.04` runner, and on pull requests
 that change `src/`, the scenario runner (`scripts/live-bot-acceptance.js`,
 `scripts/live-acceptance/`), the server jar setup (including the `mod/` Gradle files), the npm dependencies or the
 workflow itself. `--fast` leaves out the five long-running scenarios: the
@@ -322,8 +324,9 @@ independent server reads: the player's `Inventory` and `Pos`, the furnace block
 (`execute if block … minecraft:furnace`) and the furnace block entity's `Items` (slot 0 input, 1
 fuel, 2 output). Every one also checks that the bridge inventory agrees with the server. The furnace
 stands two blocks east of the start, within reach, and the runner waits until the bridge lists it
-among nearby `blocks`. They run on both backends and in `--fast`, aren't a v0.1 gate, and
-`acceptance review-bot` lists them as supplemental. Their code is in
+among nearby `blocks`. They run on both backends, by name or with `--fast --experimental` (a suite
+without `--experimental` leaves them out), aren't a v0.1 gate, and `acceptance review-bot` lists them
+as supplemental. Their code is in
 `scripts/live-acceptance/smelt-scenarios.js`. A furnace takes 10 s an item, so the counts are small.
 
 | Scenario | Setup and actions | Pass |
@@ -573,7 +576,8 @@ scripts/boat-check.sh --fetch .runtime/live-acceptance -- npm run acceptance:fab
   item on its own (up to 30 s) and 2 s more: that item must still be in the
   furnace, the inventory unchanged and control as the transition left it.
   Smelt is outside the v0.1.0 release gates, so these map to no RELEASE.md
-  box.
+  box, and they run by name or with `--takeover --experimental`: plain
+  `--takeover`, which the packaged review requires in full, leaves them out.
 - **A pausable proxy for the server's replies.** The takeover scenarios' client
   joins through a loopback TCP forwarder
   ([`scripts/live-acceptance/proxy.js`](../scripts/live-acceptance/proxy.js))
