@@ -118,18 +118,12 @@ final class BuildingRules {
 
     /**
      * {@code Math.hypot} as V8 computes it (scaled by the largest value, with Kahan summation), so a cell exactly at the
-     * range limit is judged as the Node backends judge it.
+     * range limit is judged as the Node backends judge it. Inputs are finite: the protocol takes integer cells and the
+     * player's position.
      */
     static double hypot(double... values) {
         double max = 0;
-        boolean nan = false;
-        for (double value : values) {
-            double abs = Math.abs(value);
-            if (Double.isInfinite(abs)) return Double.POSITIVE_INFINITY;
-            if (Double.isNaN(abs)) nan = true;
-            else if (abs > max) max = abs;
-        }
-        if (nan) return Double.NaN;
+        for (double value : values) max = Math.max(max, Math.abs(value));
         if (max == 0) return 0;
         double sum = 0, compensation = 0;
         for (double value : values) {

@@ -77,6 +77,8 @@ final class FabricBuilding {
     private boolean placing;
     /** A placement was sent and the server has not yet shown its block. */
     private boolean awaiting;
+    /** An interruption left a placement awaiting its acknowledgement; this ends the job's message once it settles. */
+    private String stoppingReason;
 
     private long sentAt;
     private boolean walking;
@@ -108,8 +110,28 @@ final class FabricBuilding {
         placement.acknowledge(sequence);
     }
 
-    void maintain() {
-        if (placementWorld != client.world) placement.reset();
+    /** An interrupted build is waiting for its last placement's acknowledgement before its report is final. */
+    boolean stopping() {
+        return stoppingReason != null;
+    }
+
+    /**
+     * Settles a placement an interruption left awaiting the server, on every tick and request. Returns the job's final
+     * message once settled, else null: the block counts only if the acknowledgement arrived and the server state then
+     * shows it in the same world, for the same player, within {@link BuildingRules#CONFIRM_MS}.
+     */
+    String maintain(long now) {
+        if (stoppingReason == null) {
+            if (placementWorld != client.world) placement.reset();
+            return null;
+        }
+        boolean same = actionWorld == client.world && actionPlayer == client.player && client.world != null;
+        if (same && placement.pending() && now - sentAt <= BuildingRules.CONFIRM_MS * 1_000_000L) return null;
+        if (same && !placement.pending() && isBlockAt(order.get(index).cell())) confirm();
+        String message = stoppingReason + " " + interrupted();
+        stoppingReason = null;
+        cancel();
+        return message;
     }
 
     /**
@@ -156,16 +178,17 @@ final class FabricBuilding {
     }
 
     /**
-     * The reason a running build stopped, with what it had done. A placement still awaiting the server's
-     * acknowledgement counts when the client shows its block: the acknowledgement follows in the next tick and the
-     * server shows the same block unless it refused the click.
+     * The reason a running build stopped, with what it had done. An acknowledged placement counts if the server state
+     * shows its block. One still awaiting its acknowledgement is not counted yet: the build is {@link #stopping()}
+     * until {@link #maintain} settles it and returns the final message.
      */
     String interruptionMessage(String reason) {
         if (!active) return reason;
-        if (awaiting
-                && actionWorld == client.world
-                && actionPlayer == client.player
-                && isBlockAt(order.get(index).cell())) confirm();
+        if (awaiting) {
+            boolean same = actionWorld == client.world && actionPlayer == client.player && client.world != null;
+            if (same && placement.pending()) stoppingReason = reason;
+            else if (same && isBlockAt(order.get(index).cell())) confirm();
+        }
         return reason + " " + interrupted();
     }
 
@@ -183,12 +206,16 @@ final class FabricBuilding {
         return cells;
     }
 
-    /** Stops at once: nothing more is placed, and a late acknowledgement is ignored. Keeps {@code placed}. */
+    /**
+     * Stops at once: nothing more is placed. Keeps {@code placed}, and while {@link #stopping()} the placement awaiting
+     * its acknowledgement; otherwise a late acknowledgement is ignored.
+     */
     void cancel() {
         active = false;
-        awaiting = false;
         walking = false;
         placing = false;
+        if (stoppingReason != null) return;
+        awaiting = false;
         placement.reset();
         actionWorld = null;
         actionPlayer = null;

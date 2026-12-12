@@ -486,8 +486,6 @@ class BuildingRulesTest {
         assertEquals(16.0, BuildingRules.hypot(16, 0, 0));
         assertEquals(5.0, BuildingRules.hypot(3, 4, 0));
         assertEquals(0.0, BuildingRules.hypot(0, 0, 0));
-        assertTrue(Double.isNaN(BuildingRules.hypot(Double.NaN, 1, 1)));
-        assertEquals(Double.POSITIVE_INFINITY, BuildingRules.hypot(Double.NaN, Double.NEGATIVE_INFINITY, 1));
     }
 
     @Test

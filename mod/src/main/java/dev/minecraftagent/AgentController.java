@@ -71,6 +71,7 @@ public final class AgentController {
             Map.entry("cobblestone", "cobblestone"),
             Map.entry("sand", "sand"));
     private static final String BARITONE_DROP_LOADER = "baritone.api.utils.BlockOptionalMeta$ServerLevelStub";
+    private static final String BUILD_STOPPING = "Previous build placement is still awaiting the server.";
     private final MinecraftClient client;
     private final ControlLease lease = new ControlLease();
     private final Map<String, Object> savedSettings = new HashMap<>();
@@ -137,6 +138,7 @@ public final class AgentController {
                         else requireLivingPlayer();
                         if (storage.pendingOpen())
                             throw new IllegalStateException("Previous storage opening is still awaiting the server.");
+                        if (building.stopping()) throw new IllegalStateException(BUILD_STOPPING);
                         lease.acquire(id);
                         controlledWorld = client.world;
                         controlledPlayer = client.player;
@@ -165,6 +167,7 @@ public final class AgentController {
                 requirePlayable();
                 if (storage.pendingOpen())
                     throw new IllegalStateException("Previous storage opening is still awaiting the server.");
+                if (building.stopping()) throw new IllegalStateException(BUILD_STOPPING);
                 if (running()) throw new IllegalStateException("An action is already running. Cancel it first.");
                 if (recovering) throw new IllegalStateException("Survival retreat is in progress.");
                 return start(body.getAsJsonObject("action"));
@@ -373,7 +376,12 @@ public final class AgentController {
     /** Check on requests as well as ticks, before an old lease can submit more work. */
     private void checkControl() {
         storage.maintain();
-        building.maintain();
+        // An interrupted build's report is final once its last placement settles; no new job starts before then.
+        String settled = building.maintain(System.nanoTime());
+        if (settled != null && job != null && job.get("type").getAsString().equals("build")) {
+            job.addProperty("message", settled);
+            job.add("placed", building.placedJson());
+        }
         if (!lease.active()) return;
         if (lease.expired()) {
             release("Control lease expired; agent stopped responding.");
@@ -1069,7 +1077,7 @@ public final class AgentController {
         state.addProperty("focusPaused", focusPaused());
         state.addProperty("survival", survivalMessage);
         state.addProperty("recovering", recovering);
-        state.addProperty("stopping", storage.pendingOpen() && !storage.active());
+        state.addProperty("stopping", (storage.pendingOpen() && !storage.active()) || building.stopping());
         state.add("job", job == null ? null : job.deepCopy());
         if (client.player != null && client.world != null) {
             JsonObject player = new JsonObject();
