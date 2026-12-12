@@ -146,6 +146,10 @@ test('output room counts only slots the plan certainly frees', () => {
     ]),
     4,
   );
+  // Charcoal burned to make charcoal leaves that much room in its own stacks.
+  const own = { input: stack('oak_log', 8), fuel: stack('charcoal', 1) };
+  assert.equal(smeltRoom(own, 'minecraft:charcoal', [...filler, stack('charcoal', 57), stack('oak_log', 64)]), 8);
+  assert.equal(smeltRoom(own, 'minecraft:charcoal', [...filler, stack('charcoal', 1), stack('oak_log', 64)]), 64);
   // Input and fuel of one type free their slots only when together they use every item held.
   const logs = { input: stack('oak_log', 4), fuel: stack('oak_log', 3) };
   assert.equal(smeltRoom(logs, 'minecraft:charcoal', [...filler, stack('oak_log', 4), stack('oak_log', 3)]), 128);

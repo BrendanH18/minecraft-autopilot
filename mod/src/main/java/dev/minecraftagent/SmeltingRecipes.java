@@ -190,7 +190,11 @@ final class SmeltingRecipes {
             occupied++;
             if (stack.name().equals(output)) partial += Math.max(0, 64 - stack.count());
         }
-        return (InventoryRoom.MAIN_SLOTS - occupied) * 64 + partial;
+        // Fuel of the output's own type (charcoal burned to make charcoal) makes that much room wherever it is taken.
+        int burned = plan.fuel().name().equals(output) && plan.fuel().count() < held.get(output)
+                ? plan.fuel().count()
+                : 0;
+        return (InventoryRoom.MAIN_SLOTS - occupied) * 64 + partial + burned;
     }
 
     /**

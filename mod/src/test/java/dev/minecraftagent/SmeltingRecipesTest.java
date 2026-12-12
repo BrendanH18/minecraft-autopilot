@@ -369,6 +369,14 @@ class SmeltingRecipesTest {
         assertEquals(0, SmeltingRecipes.room(SmeltingRecipes.plan(stone, 8, full), stone.output(), full));
         full.set(0, stack("minecraft:stone", 60));
         assertEquals(4, SmeltingRecipes.room(SmeltingRecipes.plan(stone, 8, full), stone.output(), full));
+        // Charcoal burned to make charcoal leaves that much room in its own stack.
+        SmeltingRecipes.Recipe charcoal = SmeltingRecipes.get("charcoal");
+        full.set(0, stack("minecraft:dirt", 64));
+        full.set(34, stack("minecraft:charcoal", 57));
+        full.set(35, stack("minecraft:oak_log", 64));
+        SmeltingRecipes.Plan own = SmeltingRecipes.plan(charcoal, 8, full);
+        assertEquals(stack("minecraft:charcoal", 1), own.fuel());
+        assertEquals(8, SmeltingRecipes.room(own, charcoal.output(), full));
     }
 
     @Test

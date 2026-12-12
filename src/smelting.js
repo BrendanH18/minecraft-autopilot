@@ -93,7 +93,8 @@ export function planSmelt(recipe, count, inventory) {
 /**
  * Room for the output in the 36 main slots once an `ok` plan's input and fuel are in the furnace. `inventory` lists the
  * main slots' stacks ({ name, count }). A stack frees its slot only when the plan uses every held item of that type, so
- * the answer does not depend on which stacks a backend takes from. Every smeltable output stacks to 64.
+ * the answer does not depend on which stacks a backend takes from. Fuel of the output's own type (charcoal burned to make
+ * charcoal) makes that much room wherever it is taken from. Every smeltable output stacks to 64.
  */
 export function smeltRoom(plan, output, inventory) {
   const held = totals(inventory);
@@ -106,7 +107,8 @@ export function smeltRoom(plan, output, inventory) {
     occupied++;
     if (stack.name === output) partial += Math.max(0, 64 - stack.count);
   }
-  return (36 - occupied) * 64 + partial;
+  const burned = plan.fuel.name === output && plan.fuel.count < held.get(output) ? plan.fuel.count : 0;
+  return (36 - occupied) * 64 + partial + burned;
 }
 
 const contents = (stacks) => stacks.map(({ name, count }) => `${count} ${short(name)}`).join(', ');
