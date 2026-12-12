@@ -245,7 +245,8 @@ final class FabricBuilding {
                     stopWalking();
                     return null;
                 }
-                if (!player.isOnGround() || !pacing.ready()) return null;
+                // Not mid-jump or falling; a player flying in creative places from the air, as by hand.
+                if ((!player.isOnGround() && !player.getAbilities().flying) || !pacing.ready()) return null;
                 place(step, hit, now);
                 return null;
             }
@@ -411,13 +412,14 @@ final class FabricBuilding {
     }
 
     /**
-     * What the plan sees at a cell: null when its chunk is not loaded; solid for a full collision cube with no fluid
+     * What the plan sees at a cell: null when its chunk is not loaded or it is outside the dimension's build height
+     * (as on the bot, whose world has no blocks there); solid for a full collision cube with no fluid
      * and nothing a click would open or use instead of placing (the same ground rule as a placed crafting table).
      */
     private BuildingRules.Found found(BuildingRules.Cell cell) {
         ClientWorld world = client.world;
         BlockPos pos = pos(cell);
-        if (!world.isChunkLoaded(pos)) return null;
+        if (!world.isChunkLoaded(pos) || world.isOutOfHeightLimit(pos)) return null;
         BlockState state = world.getBlockState(pos);
         return new BuildingRules.Found(
                 Registries.BLOCK.getId(state.getBlock()).toString(), clickable(world, pos, state));

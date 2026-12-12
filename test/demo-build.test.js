@@ -472,6 +472,10 @@ test('MCP describes build and inspect_blocks, accepts them, and returns refusals
   assert.deepEqual(built.placed, FLOOR_CELLS);
   const read = await call({ type: 'inspect_blocks', cells: FLOOR_CELLS.slice(0, 1) });
   assert.deepEqual(read.blocks, [{ x: 2, y: 64, z: 0, name: 'minecraft:cobblestone' }]);
-  assert.deepEqual(await call({ ...floor, z: 3 }), { isError: true, error: 'Building needs 4 cobblestone; 0 held.' });
+  assert.deepEqual(await call({ ...floor, z: 3 }), {
+    isError: true,
+    error: 'Building needs 4 cobblestone; 0 held.',
+    placed: [],
+  });
   await client.callTool({ name: 'minecraft_release', arguments: {} });
 });

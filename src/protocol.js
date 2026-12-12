@@ -135,8 +135,8 @@ export const actionSchema = z.discriminatedUnion('type', [
       }
       try {
         const cells = shapeCells(build, build);
-        if (cells.some((cell) => cell.y > 320))
-          context.addIssue({ code: 'custom', message: 'The shape reaches above y 320.' });
+        if (cells.some((cell) => cell.y > 320 || Math.abs(cell.x) > 29_999_984 || Math.abs(cell.z) > 29_999_984))
+          context.addIssue({ code: 'custom', message: 'The shape reaches past the world limits.' });
       } catch (error) {
         context.addIssue({ code: 'custom', message: error.message });
       }

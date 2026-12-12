@@ -1888,8 +1888,11 @@ export class MineflayerDriver {
     return shapes.length === 1 && shapes[0].join(',') === '0,0,0,1,1,1';
   }
 
-  /** The world as src/building.js reads it: null for an unloaded cell, else its name and whether it is clickable. */
+  /** The world as src/building.js reads it: null for an unloaded or out-of-height cell, else its name and whether it is clickable. */
   buildingBlockAt(cell) {
+    // Outside the dimension's build height reads as not loaded, as on Fabric.
+    const { minY, height } = this.bot.game;
+    if (Number.isInteger(minY) && Number.isInteger(height) && (cell.y < minY || cell.y >= minY + height)) return null;
     const block = this.bot.blockAt(toVec3(cell));
     return block ? { name: `minecraft:${block.name}`, solid: this.clickable(block) } : null;
   }

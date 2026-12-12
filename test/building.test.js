@@ -56,6 +56,7 @@ test('build actions refuse unsupported blocks, mixed forms, duplicates and overs
     { block: 'cobblestone', shape: 'box', width: 1, depth: 4, height: 1, ...origin },
     { block: 'cobblestone', shape: 'wall', width: 3, height: 2, axis: 'y', ...origin },
     { block: 'cobblestone', shape: 'pillar', height: 4, x: 0, y: 318, z: 0 },
+    { block: 'cobblestone', shape: 'wall', width: 3, height: 1, x: 29_999_983, y: 64, z: 0 },
   ];
   for (const action of bad) assert.throws(() => normalizeAction({ type: 'build', ...action }), undefined, action);
   assert.throws(() => normalizeAction({ type: 'build', block: 'sand', cells: [origin] }), /not a supported building/);

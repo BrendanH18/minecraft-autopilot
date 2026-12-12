@@ -343,7 +343,7 @@ export class DemoDriver {
     const plan = planBuild({ block, cells, inventory: this.inventory, position: this.player.position }, (cell) =>
       this.blockAt(cell),
     );
-    if (!plan.ok) throw new Error(plan.message);
+    if (!plan.ok) throw Object.assign(new Error(plan.message), { placed: [] });
     const count = plan.order.length;
     const placed = [];
     const progress = (index) =>
