@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { assertPlayable, normalizeAction } from './protocol.js';
+import { SMELT_BUDGET_MS } from './smelting.js';
 
 const COLLECT_RETURN_MS = 60_000;
 const COLLECT_MARGIN_MS = 15_000;
@@ -92,12 +93,12 @@ export class Harness {
     this.abortController = controller;
     // Collection mines until jobTimeoutMs, then drivers allow up to 60 s to return; the margin keeps the job
     // deadline from cutting off a full-length return and its inventory progress report.
-    const deadline = setTimeout(
-      () => controller.abort(new Error('Action timed out.')),
-      parsed.type === 'wait'
-        ? parsed.seconds * 1000 + 5000
-        : this.jobTimeoutMs + (parsed.type === 'collect' ? COLLECT_RETURN_MS + COLLECT_MARGIN_MS : 0),
-    );
+    // A furnace takes 10 s for each item, so a smelt gets a budget for every item it was asked for.
+    let timeoutMs = this.jobTimeoutMs;
+    if (parsed.type === 'wait') timeoutMs = parsed.seconds * 1000 + 5000;
+    else if (parsed.type === 'collect') timeoutMs += COLLECT_RETURN_MS + COLLECT_MARGIN_MS;
+    else if (parsed.type === 'smelt') timeoutMs += parsed.count * SMELT_BUDGET_MS;
+    const deadline = setTimeout(() => controller.abort(new Error('Action timed out.')), timeoutMs);
     deadline.unref();
     this.task = Promise.resolve()
       .then(() => {
@@ -131,6 +132,9 @@ export class Harness {
         }
         // Cancel, stop, and expiry end the job before the driver settles; items may still have moved.
         if (!job.container) reportContainer(job, error?.container);
+        // An interrupted smelt says what reached the inventory and what the furnace keeps. Drivers set `progress`
+        // only when an abort ended the action; it follows the reason the job ended, here and nowhere else.
+        if (typeof error?.progress === 'string' && error.progress) job.message = `${job.message} ${error.progress}`;
       })
       .finally(() => {
         clearTimeout(deadline);
