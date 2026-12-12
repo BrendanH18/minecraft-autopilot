@@ -1709,12 +1709,19 @@ export class MineflayerDriver {
       await this.bot.clickWindow(slot, button, mode);
     };
     // Clicks on a furnace are predicted locally and the server only answers one it disagrees with, so ask it for
-    // the whole window before counting what moved.
+    // the whole window before counting what moved. Without its answer the prediction is not counted: the job fails.
     const confirm = async () => {
       signal.throwIfAborted();
       if (closed()) return;
       const bounded = AbortSignal.any([signal, AbortSignal.timeout(this.containerTimeoutMs)]);
-      await this.operations.withSignal(this.bot._syncWindow(window), bounded).catch(() => signal.throwIfAborted());
+      await this.operations.withSignal(this.bot._syncWindow(window), bounded).catch((error) => {
+        signal.throwIfAborted();
+        if (closed()) return;
+        throw new Error(
+          `The server did not confirm what moved in the furnace at ${at.x} ${at.y} ${at.z}; smelted ${job.taken} of ${count} ${item.replace('minecraft:', '')}.`,
+          { cause: error },
+        );
+      });
     };
     try {
       signal.throwIfAborted();

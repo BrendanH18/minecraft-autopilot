@@ -521,7 +521,7 @@ test('an output with no room left in the inventory stays in the furnace and the 
   assert.equal(partial.count('stone'), 64);
 });
 
-test('a furnace that produces nothing new for the stall time fails the job, as does one that closes on its own', async (t) => {
+test('a furnace that produces nothing new for the stall time fails the job, as does one that closes on its own or stops confirming', async (t) => {
   // The furnace is left with fuel for one item only.
   const stalled = furnaceFixture(t, {
     blocks: { '2,64,0': 'furnace' },
@@ -551,6 +551,17 @@ test('a furnace that produces nothing new for the stall time fails the job, as d
   });
   assert.deepEqual(closed.log.late, [], 'no click went to the player inventory after the furnace closed');
   assert.equal(closed.count('stone'), 1);
+  // The server stops answering window syncs after the first stone: the second, only predicted, is not counted.
+  const silent = furnaceFixture(t, { blocks: { '2,64,0': 'furnace' }, items: SUPPLIES });
+  const sync = silent.bot._syncWindow;
+  silent.bot._syncWindow = async (window) => {
+    if (silent.count('stone') > 1) throw new Error('no answer');
+    return sync(window);
+  };
+  await assert.rejects(run(silent.driver, stone(3)), {
+    message: `The server did not confirm what moved in the furnace at 2 64 0; smelted 1 of 3 stone.${keeps('2 64 0', 2)}`,
+  });
+  assert.equal(silent.log.windows[0].closed, true);
 });
 
 test('fuel an already lit furnace did not need is taken back, or reported when it has to stay', async (t) => {
