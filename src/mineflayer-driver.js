@@ -1771,6 +1771,8 @@ export class MineflayerDriver {
             throw new Error(smeltMessages.inventoryFull(job.taken, count, item));
           await click(FURNACE_OUTPUT, 0, 1);
           await confirm();
+          // A furnace that closed before the server answered confirmed nothing, so the predicted take is not counted.
+          if (closed()) throw new Error(smeltMessages.closed(at, job.taken, count, item));
           const now = taken();
           if (now > job.taken) {
             job.taken = now;

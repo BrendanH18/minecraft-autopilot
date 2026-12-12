@@ -562,6 +562,13 @@ test('a furnace that produces nothing new for the stall time fails the job, as d
     message: `The server did not confirm what moved in the furnace at 2 64 0; smelted 1 of 3 stone.${keeps('2 64 0', 2)}`,
   });
   assert.equal(silent.log.windows[0].closed, true);
+  // Nor is it when the furnace closes before the server confirms it.
+  const cut = furnaceFixture(t, { blocks: { '2,64,0': 'furnace' }, items: SUPPLIES });
+  const answer = cut.bot._syncWindow;
+  cut.bot._syncWindow = async (window) => (cut.count('stone') > 1 ? cut.serverClose() : answer(window));
+  await assert.rejects(run(cut.driver, stone(3)), {
+    message: `The furnace at 2 64 0 closed unexpectedly; smelted 1 of 3 stone.${keeps('2 64 0', 2)}`,
+  });
 });
 
 test('fuel an already lit furnace did not need is taken back, or reported when it has to stay', async (t) => {
