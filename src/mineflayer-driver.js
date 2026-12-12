@@ -9,6 +9,7 @@ import { Vec3 } from 'vec3';
 import { OperationGate } from './operation-gate.js';
 import { RECIPES, craftsFor, describeMissing, planCraft } from './recipes.js';
 import { SMELT_STALL_MS, SMELTS, planSmelt, smeltMessages, smeltRoom } from './smelting.js';
+import { BUILD_CONFIRM_MS, buildMessages, overlapsPlayer, planBuild } from './building.js';
 import { escapingMessage, ProgressWatch, returnStuckMessage, StuckError, safeStep, yawToward } from './stuck-watch.js';
 
 const { pathfinder, Movements, goals } = pathfinderPackage;
@@ -92,14 +93,80 @@ const withContainer = (error, container) =>
   container && error instanceof Error && !error.container
     ? Object.assign(new Error(error.message, { cause: error }), { container })
     : error;
-// A smelt that an abort stopped says what it had done. A new error for the same reason as above; the harness appends
-// `progress` to the reason the job ended.
-const withProgress = (error, progress) =>
+// A smelt or build that an abort stopped says what it had done. A new error for the same reason as above; the harness
+// appends `progress` to the reason the job ended, and reports a build's `placed` cells.
+const withProgress = (error, progress, placed) =>
   progress && error instanceof Error && !error.progress
-    ? Object.assign(new Error(error.message, { cause: error }), error.container && { container: error.container }, {
-        progress,
-      })
+    ? Object.assign(
+        new Error(error.message, { cause: error }),
+        error.container && { container: error.container },
+        Array.isArray(placed) && { placed },
+        { progress },
+      )
     : error;
+// Blocks with a screen or a use of their own: clicking one with a block in hand uses it instead of placing against it.
+const INTERACTIVE = new Set([
+  ...USABLE_SUPPORT,
+  'ender_chest',
+  'dispenser',
+  'dropper',
+  'crafter',
+  'note_block',
+  'jukebox',
+  'loom',
+  'cartography_table',
+  'smithing_table',
+  'respawn_anchor',
+  'chiseled_bookshelf',
+  'beehive',
+  'bee_nest',
+  'command_block',
+  'chain_command_block',
+  'repeating_command_block',
+  'structure_block',
+  'jigsaw',
+]);
+// A build's reach, from the eyes to a cell's centre. The server allows 5.5 blocks to the clicked block's nearest
+// point; the walk aims for 4 so a stop up to 0.35 blocks off the path's last node is still well within reach.
+const BUILD_REACH = 4.5;
+const BUILD_WALK_REACH = 4;
+const eyeDistance = (position, cell) =>
+  Math.hypot(position.x - (cell.x + 0.5), position.y + 1.62 - (cell.y + 0.5), position.z - (cell.z + 0.5));
+const cellKey = ({ x, y, z }) => `${x},${y},${z}`;
+const toVec3 = ({ x, y, z }) => new Vec3(x, y, z);
+/**
+ * A pathfinder goal for building one cell: a standing node within reach whose hitbox stays clear of the cell, even
+ * from 0.35 blocks off the node's centre, where the pathfinder may stop.
+ */
+class BuildSpot extends (goals.Goal ?? class {}) {
+  constructor(cell) {
+    super();
+    this.cell = cell;
+    Object.assign(this, { x: cell.x, y: cell.y, z: cell.z });
+  }
+  heuristic(node) {
+    return Math.hypot(node.x - this.x, node.z - this.z) + Math.abs(node.y - this.y);
+  }
+  isEnd(node) {
+    const { cell } = this;
+    const centre = { x: node.x + 0.5, y: node.y, z: node.z + 0.5 };
+    const near = 0.3 + 0.35;
+    const overlaps =
+      cell.x < centre.x + near &&
+      cell.x + 1 > centre.x - near &&
+      cell.z < centre.z + near &&
+      cell.z + 1 > centre.z - near &&
+      cell.y < centre.y + 1.8 &&
+      cell.y + 1 > centre.y;
+    return !overlaps && eyeDistance(centre, cell) <= BUILD_WALK_REACH;
+  }
+  hasChanged() {
+    return false;
+  }
+  isValid() {
+    return true;
+  }
+}
 // Room for an item in the 36 main slots of an open window. bot.inventory only catches up when the window closes.
 function windowRoom(window, type, stackSize) {
   let room = 0;
@@ -188,6 +255,9 @@ export class MineflayerDriver {
     this.smeltStallMs = SMELT_STALL_MS;
     // How often an open furnace is checked for output.
     this.smeltPollMs = 100;
+    // How long a build waits for the server to show a placed block, and how often it looks; tests shorten them.
+    this.buildConfirmMs = BUILD_CONFIRM_MS;
+    this.buildPollMs = 50;
     this.navigationNotice = null;
     // Stuck detection budgets (src/stuck-watch.js); tests shorten them.
     this.stuckTiming = {};
@@ -629,24 +699,23 @@ export class MineflayerDriver {
       const outcome = await this.perform(action, { signal: combined, onProgress: report, collectionTimeoutMs });
       return typeof outcome === 'object' && outcome ? outcome : { message: outcome || 'Completed.' };
     } catch (error) {
-      // A smelt interrupted here says what it had done in the failure itself; only an abort of the whole action
-      // leaves that to the harness.
+      // A smelt or build interrupted here says what it had done in the failure itself; only an abort of the whole
+      // action leaves that to the harness. A build's placed cells go with every failure.
       const said = (message) => (error?.progress ? `${message} ${error.progress}` : message);
+      const placed = Array.isArray(error?.placed) ? error.placed : undefined;
+      const fresh = (message) => Object.assign(new Error(said(message)), placed && { placed });
       if (interruptedForFood && !scopedSignal.aborted) {
         clearInterval(guard);
         await eatingTask.catch((eatingError) => {
-          if (scopedSignal.aborted) throw withProgress(scopedSignal.reason, error?.progress);
+          if (scopedSignal.aborted) throw withProgress(scopedSignal.reason, error?.progress, placed);
           throw withContainer(
-            new Error(said(`Interrupted to eat, but could not eat (${eatingError.message}). Replan from fresh state.`)),
+            fresh(`Interrupted to eat, but could not eat (${eatingError.message}). Replan from fresh state.`),
             error?.container,
           );
         });
         this.survival = 'Ate food; replan from current state';
         // Restart from the current inventory/position without duplicating a collection quota.
-        throw withContainer(
-          new Error(said('Interrupted to eat. Food consumed; replan from fresh state.')),
-          error?.container,
-        );
+        throw withContainer(fresh('Interrupted to eat. Food consumed; replan from fresh state.'), error?.container);
       }
       if (interruptedForSurvival && !scopedSignal.aborted) {
         clearInterval(guard);
@@ -661,20 +730,20 @@ export class MineflayerDriver {
             retreatSignal,
             action.type === 'collect' ? this.collectMovements : this.movements,
           ).catch((retreatError) => {
-            if (scopedSignal.aborted) throw withProgress(scopedSignal.reason, error?.progress);
+            if (scopedSignal.aborted) throw withProgress(scopedSignal.reason, error?.progress, placed);
             this.survival = `Retreat failed: ${retreatError.message}`;
           });
         } else this.survival = 'Low health; no saved shelter';
         throw withContainer(
-          new Error(said('Action interrupted for survival. Check health and shelter before continuing.')),
+          fresh('Action interrupted for survival. Check health and shelter before continuing.'),
           error?.container,
         );
       }
       // timers/promises rejects with a generic AbortError; report why control ended (e.g. death) instead.
       // A cancelled transfer keeps the container it reported, because items may already have moved, and an
-      // interrupted smelt keeps its progress.
+      // interrupted smelt or build keeps its progress.
       throw scopedSignal.aborted
-        ? withProgress(withContainer(scopedSignal.reason, error?.container), error?.progress)
+        ? withProgress(withContainer(scopedSignal.reason, error?.container), error?.progress, placed)
         : error;
     } finally {
       clearInterval(guard);
@@ -934,6 +1003,10 @@ export class MineflayerDriver {
         return this.craft(action, signal, onProgress);
       case 'smelt':
         return this.smelt(action, signal, onProgress);
+      case 'build':
+        return this.build(action, signal, onProgress);
+      case 'inspect_blocks':
+        return this.inspectBlocks(action.cells);
       case 'inspect_storage':
         return this.inspectStorage(signal, action.containers);
       case 'wait':
@@ -1801,6 +1874,123 @@ export class MineflayerDriver {
     } finally {
       if (!closed()) this.bot.closeWindow(window);
     }
+  }
+
+  /**
+   * Whether a placement may click `block`: a full, solid cube without a screen or a use of its own. Fluids, plants,
+   * slabs and other partial blocks are not.
+   */
+  clickable(block) {
+    if (block?.boundingBox !== 'block' || INTERACTIVE.has(block.name) || block.name.endsWith('shulker_box'))
+      return false;
+    const shapes = block.shapes;
+    if (!Array.isArray(shapes)) return true;
+    return shapes.length === 1 && shapes[0].join(',') === '0,0,0,1,1,1';
+  }
+
+  /** The world as src/building.js reads it: null for an unloaded cell, else its name and whether it is clickable. */
+  buildingBlockAt(cell) {
+    const block = this.bot.blockAt(toVec3(cell));
+    return block ? { name: `minecraft:${block.name}`, solid: this.clickable(block) } : null;
+  }
+
+  /** Reads the listed cells without moving; an unloaded cell's name is null. */
+  inspectBlocks(cells) {
+    const blocks = cells.map(({ x, y, z }) => ({ x, y, z, name: this.buildingBlockAt({ x, y, z })?.name ?? null }));
+    return { message: buildMessages.inspected(blocks.length), blocks };
+  }
+
+  /**
+   * Places one held block type into empty cells, in the order src/building.js plans (each against a solid block or a
+   * cell placed before it), walking without digging or placing anything else. It never breaks a block. Every result
+   * and failure carries `placed`, the cells the server showed the block in; a failure part-way says what was done and
+   * what is left, and an abort stops at once and rejects with the reason, carrying that as `progress`.
+   */
+  async build(action, signal, onProgress = () => {}) {
+    const { block, cells } = action;
+    const plan = planBuild({ block, cells, inventory: this.heldStacks(), position: this.bot.entity.position }, (cell) =>
+      this.buildingBlockAt(cell),
+    );
+    if (!plan.ok) throw Object.assign(new Error(plan.message), { placed: [] });
+    const count = plan.order.length;
+    const placed = [];
+    const done = new Set();
+    onProgress(buildMessages.started(count, block));
+    try {
+      for (const cell of plan.order) {
+        await this.buildCell(cell, block, done, signal);
+        placed.push({ x: cell.x, y: cell.y, z: cell.z });
+        done.add(cellKey(cell));
+        onProgress(buildMessages.progress(placed.length, count, block));
+      }
+    } catch (error) {
+      const remaining = plan.order.filter((cell) => !done.has(cellKey(cell))).map(({ x, y, z }) => ({ x, y, z }));
+      const progress = buildMessages.interrupted({ placed: placed.length, count, block, remaining });
+      if (signal.aborted) {
+        const reason = signal.reason instanceof Error ? signal.reason : error;
+        throw withProgress(reason, progress, placed);
+      }
+      if (!placed.length) throw Object.assign(new Error(error.message, { cause: error }), { placed });
+      throw Object.assign(new Error(`${error.message} ${progress}`, { cause: error }), { placed });
+    }
+    return { message: buildMessages.done(count, block), placed };
+  }
+
+  /** Walks into reach of one planned cell, checks it again, places the block and waits for the server to show it. */
+  async buildCell(cell, block, done, signal) {
+    const name = block.replace('minecraft:', '');
+    signal.throwIfAborted();
+    if (!(await this.reachCell(cell, signal))) throw new Error(buildMessages.unreachable(cell));
+    signal.throwIfAborted();
+    const here = this.bot.blockAt(toVec3(cell));
+    if (!here) throw new Error(buildMessages.unreachable(cell));
+    if (!AIR.has(here.name)) throw new Error(buildMessages.filled(cell, `minecraft:${here.name}`));
+    const support = this.bot.blockAt(toVec3(cell.against));
+    if (!this.clickable(support) && !(done.has(cellKey(cell.against)) && support?.name === name))
+      throw new Error(buildMessages.supportGone(cell));
+    const item = this.bot.inventory.items().find((stack) => stack.name === name);
+    if (!item) throw new Error(buildMessages.ranOut(block));
+    if (this.bot.heldItem?.name !== name) await this.abortable(() => this.bot.equip(item, 'hand'), signal);
+    if (this.bot.heldItem?.name !== name) throw new Error(buildMessages.ranOut(block));
+    if (overlapsPlayer(cell, this.bot.entity.position)) throw new Error(buildMessages.unreachable(cell));
+    // The last moment an abort can stop this block: after the click it is the server's, so its answer is awaited.
+    signal.throwIfAborted();
+    if (!(await this.placeAndConfirm(support, cell, name))) throw new Error(buildMessages.notPlaced(cell));
+  }
+
+  /** Walks (never digs, never places) until the cell is within reach and clear of the player's hitbox. */
+  async reachCell(cell, signal) {
+    const ready = () => {
+      const position = this.bot.entity.position;
+      return !overlapsPlayer(cell, position) && eyeDistance(position, cell) <= BUILD_REACH;
+    };
+    this.bot.pathfinder.setMovements(this.movements);
+    for (let attempt = 0; attempt < 2 && !ready(); attempt++) {
+      await this.navigate(new BuildSpot(cell), signal, { target: toVec3(cell), arrived: ready, watched: true }).catch(
+        (error) => {
+          if (signal.aborted) throw error;
+        },
+      );
+    }
+    return ready();
+  }
+
+  /**
+   * Clicks `support`'s face toward `cell` with the held block and resolves to whether the server showed `name` there
+   * within the confirmation time. The wait does not watch the abort signal, so an interrupted build counts a block the
+   * server placed after its click; mineflayer's own longer wait is left to settle by itself.
+   */
+  async placeAndConfirm(support, cell, name) {
+    const face = new Vec3(cell.x - cell.against.x, cell.y - cell.against.y, cell.z - cell.against.z);
+    Promise.resolve()
+      .then(() => this.bot.placeBlock(support, face))
+      .catch(() => {});
+    const deadline = Date.now() + this.buildConfirmMs;
+    while (this.bot.blockAt(toVec3(cell))?.name !== name) {
+      if (Date.now() >= deadline) return false;
+      await delay(this.buildPollMs);
+    }
+    return true;
   }
 
   close() {
