@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { MAX_CRAFT_COUNT, RECIPES } from './recipes.js';
+import { MAX_SMELT_COUNT, SMELTS } from './smelting.js';
 
 export const positionSchema = z
   .object({
@@ -78,6 +79,20 @@ export const actionSchema = z.discriminatedUnion('type', [
       count: z.number().int().min(1).max(MAX_CRAFT_COUNT),
     })
     .strict(),
+  z
+    .object({
+      type: z.literal('smelt'),
+      item: z
+        .string()
+        .regex(/^(?:minecraft:)?[a-z0-9_]+$/)
+        .max(100)
+        .refine((item) => !!SMELTS[item.includes(':') ? item : `minecraft:${item}`], {
+          message: 'Not a supported smelting output.',
+        }),
+      // The number of output items wanted; a furnace takes 10 s for each.
+      count: z.number().int().min(1).max(MAX_SMELT_COUNT),
+    })
+    .strict(),
   z.object({ type: z.literal('wait'), seconds: z.number().min(1).max(3600) }).strict(),
 ]);
 
@@ -86,7 +101,7 @@ export const terminalStatuses = new Set(['completed', 'failed', 'cancelled']);
 export function normalizeAction(action) {
   const parsed = actionSchema.parse(action);
   if (parsed.type === 'collect' && !parsed.block.includes(':')) parsed.block = `minecraft:${parsed.block}`;
-  if (['deposit', 'withdraw', 'craft'].includes(parsed.type) && !parsed.item.includes(':'))
+  if (['deposit', 'withdraw', 'craft', 'smelt'].includes(parsed.type) && !parsed.item.includes(':'))
     parsed.item = `minecraft:${parsed.item}`;
   return parsed;
 }
