@@ -85,7 +85,7 @@ jobs:
           SUITE: ${{ inputs.suite || 'fast' }}
         run: |
           case "$SUITE" in
-            fast) npm run acceptance:bot -- --accept-eula --fast ;;
+            fast) npm run acceptance:bot -- --accept-eula --fast --experimental ;;
             # Signal the runner directly so it can write partial results before the job deadline.
             full) timeout --foreground --signal=INT --kill-after=3m 40m node scripts/live-bot-acceptance.js --accept-eula --all ;;
             *) exit 2 ;;

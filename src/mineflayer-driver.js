@@ -8,6 +8,7 @@ import { dataDirectory, writePrivateJson } from './config.js';
 import { Vec3 } from 'vec3';
 import { OperationGate } from './operation-gate.js';
 import { RECIPES, craftsFor, describeMissing, planCraft } from './recipes.js';
+import { SMELT_STALL_MS, SMELTS, planSmelt, smeltMessages, smeltRoom } from './smelting.js';
 import { escapingMessage, ProgressWatch, returnStuckMessage, StuckError, safeStep, yawToward } from './stuck-watch.js';
 
 const { pathfinder, Movements, goals } = pathfinderPackage;
@@ -47,7 +48,11 @@ const SAFE_FOOD = new Set([
 const CONTAINERS = new Set(['chest', 'trapped_chest', 'barrel']);
 const AIR = new Set(['air', 'cave_air', 'void_air']);
 const USABLE_SUPPORT = new Set([...CONTAINERS, 'crafting_table', 'furnace', 'blast_furnace', 'smoker']);
-// Neighbours of the player's feet block tried for a crafting table, sides before corners.
+// Furnace window slots.
+const FURNACE_INPUT = 0;
+const FURNACE_FUEL = 1;
+const FURNACE_OUTPUT = 2;
+// Neighbours of the player's feet block tried for a crafting table or furnace, sides before corners.
 const BESIDE = [
   [1, 0],
   [0, 1],
@@ -86,6 +91,14 @@ function windowContents(window) {
 const withContainer = (error, container) =>
   container && error instanceof Error && !error.container
     ? Object.assign(new Error(error.message, { cause: error }), { container })
+    : error;
+// A smelt that an abort stopped says what it had done. A new error for the same reason as above; the harness appends
+// `progress` to the reason the job ended.
+const withProgress = (error, progress) =>
+  progress && error instanceof Error && !error.progress
+    ? Object.assign(new Error(error.message, { cause: error }), error.container && { container: error.container }, {
+        progress,
+      })
     : error;
 // Room for an item in the 36 main slots of an open window. bot.inventory only catches up when the window closes.
 function windowRoom(window, type, stackSize) {
@@ -171,6 +184,10 @@ export class MineflayerDriver {
     });
     bot.on('death', () => this.controlController?.abort(new Error('Player died.')));
     this.containerTimeoutMs = 5000;
+    // How long an open furnace may produce nothing new before a smelt fails; tests shorten it.
+    this.smeltStallMs = SMELT_STALL_MS;
+    // How often an open furnace is checked for output.
+    this.smeltPollMs = 100;
     this.navigationNotice = null;
     // Stuck detection budgets (src/stuck-watch.js); tests shorten them.
     this.stuckTiming = {};
@@ -317,11 +334,11 @@ export class MineflayerDriver {
     const bot = this.bot;
     if (!this.connected || !bot.entity)
       return { backend: 'mineflayer', connected: false, paused: false, error: this.lastError, player: null };
-    // Crafting tables are reported too, so a planner can see where table recipes will be crafted.
+    // Crafting tables and furnaces are reported too, so a planner can see where table recipes and smelts will run.
     // Up to three of each kind, as Fabric reports them, nearest first: the nearest of all kinds together are
     // nearly always the dirt underfoot, which hid every log and table from the planner.
     const here = bot.entity.position;
-    const positions = [...COLLECT_BLOCKS, 'crafting_table']
+    const positions = [...COLLECT_BLOCKS, 'crafting_table', 'furnace']
       .map((name) => bot.registry.blocksByName[name]?.id)
       .filter((id) => id !== undefined)
       .flatMap((id) => bot.findBlocks({ matching: id, maxDistance: 16, count: BLOCKS_PER_KIND }))
@@ -612,18 +629,24 @@ export class MineflayerDriver {
       const outcome = await this.perform(action, { signal: combined, onProgress: report, collectionTimeoutMs });
       return typeof outcome === 'object' && outcome ? outcome : { message: outcome || 'Completed.' };
     } catch (error) {
+      // A smelt interrupted here says what it had done in the failure itself; only an abort of the whole action
+      // leaves that to the harness.
+      const said = (message) => (error?.progress ? `${message} ${error.progress}` : message);
       if (interruptedForFood && !scopedSignal.aborted) {
         clearInterval(guard);
         await eatingTask.catch((eatingError) => {
-          if (scopedSignal.aborted) throw scopedSignal.reason;
+          if (scopedSignal.aborted) throw withProgress(scopedSignal.reason, error?.progress);
           throw withContainer(
-            new Error(`Interrupted to eat, but could not eat (${eatingError.message}). Replan from fresh state.`),
+            new Error(said(`Interrupted to eat, but could not eat (${eatingError.message}). Replan from fresh state.`)),
             error?.container,
           );
         });
         this.survival = 'Ate food; replan from current state';
         // Restart from the current inventory/position without duplicating a collection quota.
-        throw withContainer(new Error('Interrupted to eat. Food consumed; replan from fresh state.'), error?.container);
+        throw withContainer(
+          new Error(said('Interrupted to eat. Food consumed; replan from fresh state.')),
+          error?.container,
+        );
       }
       if (interruptedForSurvival && !scopedSignal.aborted) {
         clearInterval(guard);
@@ -638,18 +661,21 @@ export class MineflayerDriver {
             retreatSignal,
             action.type === 'collect' ? this.collectMovements : this.movements,
           ).catch((retreatError) => {
-            if (scopedSignal.aborted) throw scopedSignal.reason;
+            if (scopedSignal.aborted) throw withProgress(scopedSignal.reason, error?.progress);
             this.survival = `Retreat failed: ${retreatError.message}`;
           });
         } else this.survival = 'Low health; no saved shelter';
         throw withContainer(
-          new Error('Action interrupted for survival. Check health and shelter before continuing.'),
+          new Error(said('Action interrupted for survival. Check health and shelter before continuing.')),
           error?.container,
         );
       }
       // timers/promises rejects with a generic AbortError; report why control ended (e.g. death) instead.
-      // A cancelled transfer keeps the container it reported, because items may already have moved.
-      throw scopedSignal.aborted ? withContainer(scopedSignal.reason, error?.container) : error;
+      // A cancelled transfer keeps the container it reported, because items may already have moved, and an
+      // interrupted smelt keeps its progress.
+      throw scopedSignal.aborted
+        ? withProgress(withContainer(scopedSignal.reason, error?.container), error?.progress)
+        : error;
     } finally {
       clearInterval(guard);
       this.navigationNotice = null;
@@ -906,6 +932,8 @@ export class MineflayerDriver {
         return this.withdraw(action, signal);
       case 'craft':
         return this.craft(action, signal, onProgress);
+      case 'smelt':
+        return this.smelt(action, signal, onProgress);
       case 'inspect_storage':
         return this.inspectStorage(signal, action.containers);
       case 'wait':
@@ -1327,8 +1355,9 @@ export class MineflayerDriver {
       .map((item) => ({ slot: item.slot, name: `minecraft:${item.name}`, count: item.count }));
   }
 
-  nearestCraftingTable() {
-    const id = this.bot.registry.blocksByName.crafting_table?.id;
+  // The nearest block of one kind (`crafting_table`, `furnace`) within 16 blocks. A lit furnace is the same block.
+  nearestBlock(name) {
+    const id = this.bot.registry.blocksByName[name]?.id;
     if (id === undefined) return null;
     const here = this.bot.entity.position;
     const positions = this.bot.findBlocks({ matching: id, maxDistance: 16, count: 8 });
@@ -1336,9 +1365,10 @@ export class MineflayerDriver {
     return positions.find((position) => position.distanceTo(here) <= 16) ?? null;
   }
 
-  // Places a held crafting table on an empty block beside the player's feet, standing on solid ground.
-  async placeCraftingTable(signal) {
-    const item = this.bot.inventory.items().find((stack) => stack.name === 'crafting_table');
+  // Places a held crafting table or furnace on an empty block beside the player's feet, standing on solid ground.
+  async placeHeldBlock(name, signal) {
+    const label = name.replace('_', ' ');
+    const item = this.bot.inventory.items().find((stack) => stack.name === name);
     const at = this.bot.entity.position;
     const feet = at.floored();
     // The player is 0.6 wide; a block overlapping that box cannot be placed.
@@ -1348,16 +1378,15 @@ export class MineflayerDriver {
       (cell) =>
         AIR.has(this.bot.blockAt(cell)?.name) &&
         this.bot.blockAt(cell.offset(0, -1, 0))?.boundingBox === 'block' &&
-        // Clicking a block with a screen opens it instead of placing the table on it.
+        // Clicking a block with a screen opens it instead of placing the block on it.
         !USABLE_SUPPORT.has(this.bot.blockAt(cell.offset(0, -1, 0))?.name) &&
         clear(cell),
     );
-    if (!cell)
-      throw new Error('There is no free block with solid ground next to the player to place the crafting table on.');
+    if (!cell) throw new Error(`There is no free block with solid ground next to the player to place the ${label} on.`);
     await this.abortable(() => this.bot.equip(item, 'hand'), signal);
     await this.abortable(() => this.bot.placeBlock(this.bot.blockAt(cell.offset(0, -1, 0)), new Vec3(0, 1, 0)), signal);
-    if (this.bot.blockAt(cell)?.name !== 'crafting_table')
-      throw new Error(`The crafting table was not placed at ${cell.x} ${cell.y} ${cell.z}.`);
+    if (this.bot.blockAt(cell)?.name !== name)
+      throw new Error(`The ${label} was not placed at ${cell.x} ${cell.y} ${cell.z}.`);
     return cell;
   }
 
@@ -1390,8 +1419,9 @@ export class MineflayerDriver {
     };
   }
 
-  // One craft at a crafting table, opened within the container timeout. Closing the table returns grid and cursor items.
-  async craftAtTable(block, shaped, signal) {
+  // Opens a crafting table's or furnace's screen (`type` is the window type's prefix) within the container timeout,
+  // failing with `failure`. The caller closes the window it gets.
+  async openScreen(block, type, failure) {
     let timer;
     let onOpen;
     const window = await new Promise((resolve, reject) => {
@@ -1399,8 +1429,8 @@ export class MineflayerDriver {
       onOpen = resolve;
       this.bot.once('windowOpen', onOpen);
       timer = setTimeout(() => {
-        this.closeLateTable();
-        reject(new Error('The crafting table did not open.'));
+        this.closeLateScreen(type);
+        reject(new Error(failure));
       }, this.containerTimeoutMs);
       Promise.resolve()
         .then(() => this.bot.activateBlock(block))
@@ -1409,19 +1439,25 @@ export class MineflayerDriver {
       clearTimeout(timer);
       this.bot.removeListener('windowOpen', onOpen);
     });
+    if (window.type?.startsWith(type)) return window;
+    this.bot.closeWindow(window);
+    throw new Error(failure);
+  }
+
+  // One craft at a crafting table. Closing the table returns grid and cursor items.
+  async craftAtTable(block, shaped, signal) {
+    const window = await this.openScreen(block, 'minecraft:crafting', 'The crafting table did not open.');
     try {
-      if (!window.type?.startsWith('minecraft:crafting')) throw new Error('The crafting table did not open.');
       await this.craftInGrid(window, 3, shaped, signal);
     } finally {
       this.bot.closeWindow(window);
     }
   }
 
-  // A table that opens after its craft gave up is closed, unless another action has started and may own the window.
-  closeLateTable() {
+  // A screen that opens after its action gave up is closed, unless another action has started and may own the window.
+  closeLateScreen(type) {
     const late = (window) => {
-      if (!this.activeAction && !this.operations.busy && window.type?.startsWith('minecraft:crafting'))
-        this.bot.closeWindow(window);
+      if (!this.activeAction && !this.operations.busy && window.type?.startsWith(type)) this.bot.closeWindow(window);
     };
     this.bot.once('windowOpen', late);
     setTimeout(() => this.bot.removeListener('windowOpen', late), 3 * this.containerTimeoutMs).unref?.();
@@ -1542,11 +1578,11 @@ export class MineflayerDriver {
     let table = null;
     let placed = '';
     if (recipe.table) {
-      let position = this.nearestCraftingTable();
+      let position = this.nearestBlock('crafting_table');
       if (!position) {
         if (!this.bot.inventory.items().some((item) => item.name === 'crafting_table'))
           throw new Error(`Crafting ${name} needs a crafting table; none is within 16 blocks and none is held.`);
-        position = await this.placeCraftingTable(signal);
+        position = await this.placeHeldBlock('crafting_table', signal);
         placed = `Placed a crafting table at ${position.x} ${position.y} ${position.z}. `;
         onProgress(placed.trim());
       }
@@ -1588,6 +1624,183 @@ export class MineflayerDriver {
     for (let waited = 0; made() < action.count && waited < 1000; waited += 100) await delay(100, undefined, { signal });
     if (made() < action.count) throw new Error(`${placed}Crafted only ${made()} of ${action.count} ${name}.`);
     return `${placed}Crafted ${made()} ${name}.`;
+  }
+
+  /**
+   * Smelts `count` of an allowlisted output in a plain furnace and takes each one as it appears (src/smelting.js has
+   * the allowlist and every sentence). An abort at any point sends no more clicks, closes the furnace and rejects with
+   * the reason, carrying `progress`: what the job had placed, loaded and taken.
+   */
+  async smelt(action, signal, onProgress = () => {}) {
+    const { item, count } = action;
+    const recipe = SMELTS[item];
+    if (!recipe) throw new Error(`${item.replace('minecraft:', '')} is not a supported smelting output.`);
+    const stacks = this.heldStacks();
+    const plan = planSmelt(recipe, count, stacks);
+    if (!plan.ok) throw new Error(plan.message);
+    if (smeltRoom(plan, item, stacks) < count) throw new Error(smeltMessages.inventoryFull(0, count, item));
+    // What the job has done so far, for the sentence an interrupted smelt ends with.
+    const job = { item, count, placed: null, at: null, loaded: false, taken: 0 };
+    try {
+      return await this.smeltSteps(plan, job, signal, onProgress);
+    } catch (error) {
+      if (!signal.aborted) throw error;
+      const reason = signal.reason instanceof Error ? signal.reason : error;
+      throw withProgress(reason, smeltMessages.interrupted(job));
+    }
+  }
+
+  async smeltSteps(plan, job, signal, onProgress) {
+    const { item } = job;
+    let at = this.nearestBlock('furnace');
+    if (!at) {
+      if (!this.bot.inventory.items().some((stack) => stack.name === 'furnace'))
+        throw new Error(smeltMessages.noFurnace(item));
+      at = await this.placeHeldBlock('furnace', signal);
+      job.placed = { x: at.x, y: at.y, z: at.z };
+      onProgress(smeltMessages.placed(at).trim());
+    }
+    job.at = { x: at.x, y: at.y, z: at.z };
+    // Every later sentence of a job that placed its furnace starts with where it stands.
+    const placed = job.placed ? smeltMessages.placed(job.placed) : '';
+    if (!(await this.walkIntoReach(at, signal))) throw new Error(placed + smeltMessages.unreachable(at));
+    signal.throwIfAborted();
+    const block = this.bot.blockAt(at);
+    if (block?.name !== 'furnace') throw new Error(placed + smeltMessages.gone(at));
+    // The furnace session ends itself on an abort, as every wait in it is bounded and watches the signal, so it is
+    // awaited in full: the progress an interrupted smelt reports then counts what really moved.
+    const fuelLeft = await this.operations
+      .run(
+        () => this.smeltInFurnace(block, plan, job, signal, (message) => onProgress(placed + message)),
+        new AbortController().signal,
+      )
+      .catch((error) => {
+        if (signal.aborted || !placed) throw error;
+        throw new Error(placed + error.message, { cause: error });
+      });
+    return { message: placed + smeltMessages.done(job.count, item, at, fuelLeft) };
+  }
+
+  // Loads an empty furnace, keeps it open and shift-clicks each output into the inventory until `job.count` are taken.
+  // Resolves to whether unburned fuel stayed behind. The window is closed on every way out and never reopened, and
+  // input is never taken back; closing it returns anything on the cursor to the inventory.
+  async smeltInFurnace(block, plan, job, signal, report) {
+    const { at, item, count } = job;
+    const registry = this.bot.registry;
+    const id = (name) => registry.itemsByName[name.replace('minecraft:', '')].id;
+    const output = id(item);
+    const window = await this.openScreen(block, 'minecraft:furnace', smeltMessages.notOpened(at));
+    const held = () => {
+      let total = 0;
+      for (let slot = window.inventoryStart; slot < window.inventoryEnd; slot++)
+        if (window.slots[slot]?.type === output) total += window.slots[slot].count;
+      return total;
+    };
+    // Fuel of the output's own type (charcoal burnt to make charcoal) leaves the inventory without being smelted.
+    const before = held() - (plan.fuel.name === item ? plan.fuel.count : 0);
+    // The inventory's gain of the output, never a count of clicks. It means nothing until the furnace is loaded.
+    const taken = () => Math.min(count, Math.max(0, held() - before));
+    let loading = true;
+    const closed = () => this.bot.currentWindow !== window;
+    const click = async (slot, button, mode) => {
+      signal.throwIfAborted();
+      // mineflayer would send the click to the player's own inventory instead.
+      if (closed()) throw new Error(smeltMessages.closed(at, job.taken, count, item));
+      await this.bot.clickWindow(slot, button, mode);
+    };
+    // Clicks on a furnace are predicted locally and the server only answers one it disagrees with, so ask it for
+    // the whole window before counting what moved. Without its answer the prediction is not counted: the job fails.
+    const confirm = async () => {
+      signal.throwIfAborted();
+      if (closed()) return;
+      const bounded = AbortSignal.any([signal, AbortSignal.timeout(this.containerTimeoutMs)]);
+      await this.operations.withSignal(this.bot._syncWindow(window), bounded).catch((error) => {
+        signal.throwIfAborted();
+        if (closed()) return;
+        throw new Error(
+          `The server did not confirm what moved in the furnace at ${at.x} ${at.y} ${at.z}; smelted ${job.taken} of ${count} ${item.replace('minecraft:', '')}.`,
+          { cause: error },
+        );
+      });
+    };
+    try {
+      signal.throwIfAborted();
+      const inside = [FURNACE_INPUT, FURNACE_FUEL, FURNACE_OUTPUT].map((slot) => window.slots[slot]).filter(Boolean);
+      if (inside.length)
+        throw new Error(
+          smeltMessages.inUse(
+            at,
+            inside.map((stack) => ({ name: `minecraft:${stack.name}`, count: stack.count })),
+          ),
+        );
+      for (const [target, { name, count: amount }] of [
+        [FURNACE_INPUT, plan.input],
+        [FURNACE_FUEL, plan.fuel],
+      ]) {
+        const type = id(name);
+        for (let remaining = amount; remaining > 0; ) {
+          let source = null;
+          for (let slot = window.inventoryStart; slot < window.inventoryEnd && !source; slot++)
+            if (window.slots[slot]?.type === type) source = { slot, count: window.slots[slot].count };
+          if (!source) throw new Error(`The ${name.replace('minecraft:', '')} for the furnace went missing.`);
+          await click(source.slot, 0, 0);
+          // From the first item on the cursor, some of it may be in the furnace.
+          job.loaded = true;
+          if (source.count <= remaining) {
+            // The whole stack goes in with one click.
+            await click(target, 0, 0);
+            remaining -= source.count;
+          } else {
+            // One item per right-click, then the rest of the stack goes back where it came from.
+            for (; remaining > 0; remaining--) await click(target, 1, 0);
+            await click(source.slot, 0, 0);
+          }
+        }
+      }
+      await confirm();
+      loading = false;
+      report(smeltMessages.started(count, item, at));
+      const stackSize = registry.items[output].stackSize;
+      let lastGain = Date.now();
+      while (job.taken < count) {
+        signal.throwIfAborted();
+        if (closed()) throw new Error(smeltMessages.closed(at, job.taken, count, item));
+        if (window.slots[FURNACE_OUTPUT]?.type === output) {
+          // An output with no room in the main slots stays in the furnace.
+          if (windowRoom(window, output, stackSize) === 0)
+            throw new Error(smeltMessages.inventoryFull(job.taken, count, item));
+          await click(FURNACE_OUTPUT, 0, 1);
+          await confirm();
+          // A furnace that closed before the server answered confirmed nothing, so the predicted take is not counted.
+          if (closed()) throw new Error(smeltMessages.closed(at, job.taken, count, item));
+          const now = taken();
+          if (now > job.taken) {
+            job.taken = now;
+            lastGain = Date.now();
+            report(smeltMessages.progress(now, count, item));
+            continue;
+          }
+        }
+        if (Date.now() - lastGain >= this.smeltStallMs)
+          throw new Error(smeltMessages.stalled(at, job.taken, count, item));
+        await delay(this.smeltPollMs, undefined, { signal });
+      }
+      if (!window.slots[FURNACE_FUEL]) return false;
+      // Fuel the furnace did not need, because it was already lit, comes back when there is room for it.
+      await click(FURNACE_FUEL, 0, 1);
+      await confirm();
+      return !!window.slots[FURNACE_FUEL];
+    } catch (error) {
+      if (signal.aborted) {
+        // An interrupted smelt counts what the inventory shows as the window goes.
+        if (!loading && !closed()) job.taken = Math.max(job.taken, taken());
+        throw error;
+      }
+      if (!job.loaded) throw error;
+      throw new Error(error.message + smeltMessages.keeps(at, count - job.taken), { cause: error });
+    } finally {
+      if (!closed()) this.bot.closeWindow(window);
+    }
   }
 
   close() {

@@ -123,8 +123,9 @@ jobs:
             run_suite --packaged "--$1" --out ".runtime/live-acceptance/$1-results.json"
           }
           case "$SUITE" in
-            fast) run_suite --fast ;;
-            takeover) run_suite --takeover ;;
+            # The development-client suites also run the experimental (smelt) scenarios; the packaged ones do not.
+            fast) run_suite --fast --experimental ;;
+            takeover) run_suite --takeover --experimental ;;
             packaged) run_packaged_suite fast ;;
             packaged-takeover) run_packaged_suite takeover ;;
             packaged-recovery) run_packaged_suite recovery ;;

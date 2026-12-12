@@ -2,6 +2,7 @@ package dev.minecraftagent.mixin;
 
 import dev.minecraftagent.StoragePackets;
 import net.minecraft.client.network.ClientPlayNetworkHandler;
+import net.minecraft.network.packet.s2c.play.CloseScreenS2CPacket;
 import net.minecraft.network.packet.s2c.play.InventoryS2CPacket;
 import net.minecraft.network.packet.s2c.play.OpenScreenS2CPacket;
 import net.minecraft.network.packet.s2c.play.PlayerActionResponseS2CPacket;
@@ -16,6 +17,11 @@ public abstract class StoragePacketMixin {
     @Inject(method = "onOpenScreen", at = @At("TAIL"))
     private void minecraftAgentScreen(OpenScreenS2CPacket packet, CallbackInfo ci) {
         StoragePackets.screenOpened();
+    }
+
+    @Inject(method = "onCloseScreen", at = @At("TAIL"))
+    private void minecraftAgentClose(CloseScreenS2CPacket packet, CallbackInfo ci) {
+        StoragePackets.screenClosed(packet.getSyncId());
     }
 
     @Inject(method = "onPlayerActionResponse", at = @At("TAIL"))

@@ -1,5 +1,6 @@
 import { setTimeout as delay } from 'node:timers/promises';
 import { RECIPES, craftsFor, describeMissing, planCraft } from './recipes.js';
+import { FUELS, SMELTS, SMELT_TICKS, planSmelt, smeltMessages, smeltRoom } from './smelting.js';
 
 export const demoScenarios = ['default', 'hungry', 'hostile', 'stocked', 'full'];
 const MAIN_SLOTS = 36;
@@ -42,6 +43,8 @@ function removeItems(inventory, name, count) {
     remaining -= taken;
   }
 }
+// The one block the demo world starts with besides its chest.
+const OAK_LOG = Object.freeze({ name: 'minecraft:oak_log', x: 5, y: 64, z: 5 });
 const FULL_STACKS = [
   ['minecraft:cobblestone', 20],
   ['minecraft:dirt', 10],
@@ -67,6 +70,8 @@ export class DemoDriver {
     this.chest = { name: 'minecraft:chest', x: 3, y: 64, z: 3, items: null };
     // Set once a held crafting table is placed for a table recipe.
     this.craftingTable = null;
+    // Furnaces placed from the inventory, each { x, y, z, slots: { input, fuel, output } }; a slot is null or { name, count }.
+    this.furnaces = [];
     this.threats = [];
     this.stopCount = 0;
     if (scenario === 'hungry') Object.assign(this.player, { health: 10, hunger: 4 });
@@ -101,8 +106,9 @@ export class DemoDriver {
       threats,
       survival: 'Simulation only',
       blocks: [
-        { name: 'minecraft:oak_log', x: 5, y: 64, z: 5 },
+        OAK_LOG,
         ...(this.craftingTable ? [{ name: 'minecraft:crafting_table', ...this.craftingTable }] : []),
+        ...this.furnaces.map(({ x, y, z }) => ({ name: 'minecraft:furnace', x, y, z })),
       ],
       containers: [this.chest],
     });
@@ -174,6 +180,7 @@ export class DemoDriver {
     }
     if (action.type === 'withdraw') return this.withdraw(action, signal);
     if (action.type === 'craft') return this.craft(action, signal, onProgress);
+    if (action.type === 'smelt') return this.smelt(action, signal, onProgress);
     const target = action.type === 'home' ? this.home : { x: action.x, y: action.y, z: action.z };
     if (!target) throw new Error('No home saved.');
     const start = { ...this.player.position };
@@ -242,7 +249,7 @@ export class DemoDriver {
           throw new Error(`Crafting ${name} needs a crafting table; none is within 16 blocks and none is held.`);
         removeItems(this.inventory, 'minecraft:crafting_table', 1);
         this.inventory = this.inventory.filter((stack) => stack.count > 0);
-        this.craftingTable = { x: Math.floor(x) + 1, y: Math.floor(y), z: Math.floor(z) };
+        this.craftingTable = this.freeBlockBeside();
         placed = `Placed a crafting table at ${this.craftingTable.x} ${this.craftingTable.y} ${this.craftingTable.z}. `;
         onProgress(placed.trim());
       }
@@ -260,6 +267,92 @@ export class DemoDriver {
       made += addItems(this.inventory, recipe.output, recipe.yield);
     }
     return { message: `${placed}Simulated crafting ${made} ${name}.` };
+  }
+  /** The first block beside the player, east first, that holds no demo block. */
+  freeBlockBeside() {
+    const { x, y, z } = this.player.position;
+    const taken = [this.chest, OAK_LOG, this.craftingTable, ...this.furnaces].filter(Boolean);
+    return [
+      [1, 0],
+      [-1, 0],
+      [0, 1],
+      [0, -1],
+    ]
+      .map(([dx, dz]) => ({ x: Math.floor(x) + dx, y: Math.floor(y), z: Math.floor(z) + dz }))
+      .find((spot) => !taken.some((block) => block.x === spot.x && block.y === spot.y && block.z === spot.z));
+  }
+  // Follows the shared smelt rules and sentences in smelting.js; the furnace turns out one item every 50 ms.
+  async smelt(action, signal, onProgress) {
+    const recipe = SMELTS[action.item];
+    if (!recipe) throw new Error(`${short(action.item)} is not a supported smelting output.`);
+    const { item, count } = action;
+    this.inventory = this.inventory.filter((stack) => stack.count > 0);
+    const plan = planSmelt(recipe, count, this.inventory);
+    if (!plan.ok) throw new Error(plan.message);
+    if (smeltRoom(plan, recipe.output, this.inventory) < count)
+      throw new Error(smeltMessages.inventoryFull(0, count, item));
+    const { x, y, z } = this.player.position;
+    const distance = (block) => Math.hypot(block.x - x, block.y - y, block.z - z);
+    let furnace = this.furnaces.filter((block) => distance(block) <= 16).sort((a, b) => distance(a) - distance(b))[0];
+    const placed = !furnace;
+    if (placed) {
+      if (!this.inventory.some((stack) => stack.name === 'minecraft:furnace'))
+        throw new Error(smeltMessages.noFurnace(item));
+      removeItems(this.inventory, 'minecraft:furnace', 1);
+      furnace = { ...this.freeBlockBeside(), slots: { input: null, fuel: null, output: null } };
+      this.furnaces.push(furnace);
+    }
+    const at = { x: furnace.x, y: furnace.y, z: furnace.z };
+    const prefix = placed ? smeltMessages.placed(at) : '';
+    if (placed) onProgress(prefix.trim());
+    const { slots } = furnace;
+    const inside = [slots.input, slots.fuel, slots.output].filter(Boolean);
+    if (inside.length) throw new Error(smeltMessages.inUse(at, inside));
+    for (const { name, count: moved } of [plan.input, plan.fuel]) removeItems(this.inventory, name, moved);
+    this.inventory = this.inventory.filter((stack) => stack.count > 0);
+    slots.input = { ...plan.input };
+    slots.fuel = { ...plan.fuel };
+    onProgress(prefix + smeltMessages.started(count, item, at));
+    const less = (stack) => (stack.count > 1 ? { ...stack, count: stack.count - 1 } : null);
+    const burns = FUELS.find(({ items }) => items.includes(plan.fuel.name)).ticks;
+    let burning = 0;
+    let taken = 0;
+    while (taken < count) {
+      try {
+        await delay(50, undefined, { signal });
+      } catch (error) {
+        if (!signal.aborted) throw error;
+        // Cancellation, takeover, expiry, and stop land between items; what is in the furnace stays there.
+        const reason = signal.reason instanceof Error ? signal.reason : new Error('Aborted.', { cause: signal.reason });
+        const progress = smeltMessages.interrupted({
+          placed: placed ? at : null,
+          loaded: true,
+          taken,
+          count,
+          item,
+          at,
+        });
+        throw Object.assign(reason, { progress });
+      }
+      // A furnace lights the next fuel item only when the last one has burned out.
+      while (burning < SMELT_TICKS) {
+        burning += burns;
+        slots.fuel = less(slots.fuel);
+      }
+      burning -= SMELT_TICKS;
+      slots.input = less(slots.input);
+      // smeltRoom already made sure every output fits.
+      addItems(this.inventory, recipe.output, 1);
+      taken++;
+      onProgress(prefix + smeltMessages.progress(taken, count, item));
+    }
+    // Whole fuel items the furnace never lit come back. A plan loads exactly what the smelt burns, so none are left.
+    if (slots.fuel) {
+      const back = addItems(this.inventory, slots.fuel.name, slots.fuel.count);
+      slots.fuel = back < slots.fuel.count ? { ...slots.fuel, count: slots.fuel.count - back } : null;
+    }
+    const done = smeltMessages.done(count, item, at, Boolean(slots.fuel));
+    return { message: prefix + done.replace(/^Smelted/, 'Simulated smelting') };
   }
   stop() {
     this.stopCount++;

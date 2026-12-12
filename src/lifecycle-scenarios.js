@@ -12,7 +12,7 @@ export const BACKENDS = Object.freeze(['demo', 'mineflayer', 'fabric']);
 
 export const TRANSITIONS = deep({
   f8: 'The player presses F8 (the takeover binding), also while a screen is open.',
-  menu: 'The player opens or closes a game screen (pause menu, inventory, or the storage or crafting screen the agent opened).',
+  menu: 'The player opens or closes a game screen (pause menu, inventory, or the storage, crafting or furnace screen the agent opened).',
   stop: 'Emergency stop: `/v1/stop` (`mc-agent stop`, `minecraft_stop`) from any process.',
   cancel: 'Agent cancel: `/v1/cancel` (`minecraft_cancel`) with the session lease; control is kept.',
   expiry: 'Lease expiry: the controlling process stops heartbeating for the 8 s lease.',
@@ -35,6 +35,7 @@ export const ACTIVITIES = deep({
   deposit: 'Moving stacks into a chest or barrel.',
   withdraw: 'Taking stacks out of a chest or barrel.',
   craft: 'Repeating a crafting recipe in the inventory grid or at a crafting table.',
+  smelt: 'Smelting in a furnace the agent loaded, taking each output as it appears.',
   wait: 'A timed wait.',
 });
 
@@ -61,6 +62,11 @@ export const HALTS = deep({
     text: 'no further crafts',
     observe: '`data get entity <player> Inventory` item counts stay the same 5 s apart',
   },
+  smelting: {
+    text: 'nothing more taken from or put into the furnace',
+    observe:
+      '`data get entity <player> Inventory` item counts stay the same 5 s apart, and again after the furnace has finished another item on its own',
+  },
 });
 
 const M = {
@@ -74,6 +80,7 @@ const M = {
   menu: 'game menu was opened',
   storageScreen: 'Storage screen was closed or replaced',
   craftingScreen: '(?:Storage|Crafting(?: table)?) screen was closed or replaced',
+  furnaceScreen: 'Furnace screen was closed or replaced',
   inventoryFull: 'Inventory full; collected \\d+ of \\d+ \\w+\\.',
   toolLoss: 'Collection stopped because no pickaxe remains\\. Inventory: \\d+/\\d+\\.',
 };
@@ -108,6 +115,17 @@ const expiryFixture = (fixture, command, observe) => ({
   observe,
 });
 const TRANSFER_READS = 'Compare the log counts in the player inventory and both halves of the double chest.';
+// Smelt is experimental. The mocked mineflayer bot has no furnace window, so the bot's interruptions are covered
+// elsewhere.
+const SMELT_BOT =
+  'The mocked mineflayer rig has no furnace window; test/smelt-bot.test.js interrupts a smelt on its own fake bot, and the smelt-cancel and smelt-stop runner scenarios interrupt one on a real server.';
+const SMELT_FABRIC = { automated: ['demo'], manual: ['fabric'], gaps: { mineflayer: SMELT_BOT } };
+const SMELT_SETUP =
+  'Hold 6 oak logs within 16 blocks of an empty furnace (`/setblock <x> <y> <z> minecraft:furnace`): three are smelted and two are the fuel. ';
+const SMELT_EXPECTED =
+  'The job message ends with what was done, for example `Smelted 1 of 3 charcoal. The furnace at X Y Z still holds the other 2, smelted or not, and any unburned fuel.` The furnace screen is closed and never reopened, and the furnace goes on smelting by itself.';
+const SMELT_READS =
+  "Charcoal and log counts in `data get entity <player> Inventory`, and the furnace with `data get block <x> <y> <z> Items`: the charcoal held plus the furnace's input and output slots add up to 3.";
 
 const SCENARIOS = [
   // Fabric-only player input during inference, mining, eating, return, and storage transfers.
@@ -707,6 +725,85 @@ const SCENARIOS = [
     ...ALL,
     expect: released(M.expiry, ['crafting']),
     fabric: expiryFixture('craft-expiry', 'craft chest 64', 'Compare plank and chest counts in the inventory.'),
+  },
+
+  // Smelt (experimental): the furnace screen stays open for the whole job, and the furnace keeps what was loaded.
+  {
+    id: 'f8-smelt',
+    title: 'F8 while a furnace is smelting',
+    transition: 'f8',
+    interrupts: 'smelt',
+    ...FABRIC_ONLY(NO_INPUT),
+    expect: released(M.f8, ['smelting']),
+    fabric: {
+      setup: `${SMELT_SETUP}Run \`mc-agent smelt charcoal 3\`.`,
+      action: 'Press F8 once the first charcoal is in the inventory.',
+      expected: SMELT_EXPECTED,
+      observe: SMELT_READS,
+    },
+  },
+  {
+    id: 'menu-smelt-close',
+    title: 'Player closes the furnace screen the agent opened',
+    transition: 'menu',
+    interrupts: 'smelt',
+    ...FABRIC_ONLY(NO_INPUT),
+    expect: released(M.furnaceScreen, ['smelting']),
+    fabric: {
+      setup: `${SMELT_SETUP}Run \`mc-agent smelt charcoal 3\`.`,
+      action: 'Press Escape while the agent has the furnace screen open.',
+      expected: `${SMELT_EXPECTED} Closing the screen does not resume the smelt.`,
+      observe: SMELT_READS,
+    },
+  },
+  {
+    id: 'stop-smelt',
+    title: 'Emergency stop while a furnace is smelting',
+    transition: 'stop',
+    interrupts: 'smelt',
+    ...SMELT_FABRIC,
+    expect: released(M.stop, ['smelting']),
+    fabric: {
+      setup: `${SMELT_SETUP}Run \`mc-agent smelt charcoal 3\`.`,
+      action: 'Run `mc-agent stop` once the first charcoal is in the inventory.',
+      expected: SMELT_EXPECTED,
+      observe: SMELT_READS,
+    },
+  },
+  {
+    id: 'cancel-smelt',
+    title: 'Agent cancel while a furnace is smelting keeps control',
+    transition: 'cancel',
+    interrupts: 'smelt',
+    ...SMELT_FABRIC,
+    expect: {
+      mode: 'agent',
+      job: { status: 'cancelled', message: M.cancel },
+      halts: ['smelting'],
+      stoppingWindow: false,
+      next: { lease: 'same' },
+    },
+    fabric: {
+      setup: `${SMELT_SETUP}From an MCP client take control and call \`minecraft_action\` with \`{"type":"smelt","item":"charcoal","count":3}\`.`,
+      action: 'Cancel that call (or call `minecraft_cancel`) while the furnace is smelting.',
+      expected: SMELT_EXPECTED,
+      observe: `${SMELT_READS} \`mc-agent job\` shows \`agent\` and the next \`minecraft_action\` is accepted without taking control again.`,
+    },
+  },
+  {
+    id: 'expiry-smelt',
+    title: 'Lease expiry while a furnace is smelting',
+    transition: 'expiry',
+    interrupts: 'smelt',
+    ...SMELT_FABRIC,
+    expect: released(M.expiry, ['smelting']),
+    fabric: {
+      setup: `${SMELT_SETUP}Run \`mc-agent smelt charcoal 3\`.`,
+      action:
+        'Suspend the CLI (Ctrl+Z) once the first charcoal is in the inventory. After 10 s, run `mc-agent job` in another terminal and record the reads. Resume the old CLI with `fg` and repeat the reads 5 s later.',
+      expected: `${SMELT_EXPECTED} The resumed CLI cannot restart the job.`,
+      observe: SMELT_READS,
+    },
   },
 ];
 

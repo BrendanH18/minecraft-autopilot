@@ -14,6 +14,7 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import net.minecraft.block.Block;
 import net.minecraft.block.BlockState;
 import net.minecraft.block.Blocks;
 import net.minecraft.block.ChestBlock;
@@ -31,6 +32,7 @@ import net.minecraft.item.ItemStack;
 import net.minecraft.item.Items;
 import net.minecraft.registry.Registries;
 import net.minecraft.screen.CraftingScreenHandler;
+import net.minecraft.screen.FurnaceScreenHandler;
 import net.minecraft.screen.GenericContainerScreenHandler;
 import net.minecraft.screen.ScreenHandler;
 import net.minecraft.screen.slot.SlotActionType;
@@ -42,9 +44,9 @@ import net.minecraft.util.math.Vec3d;
 import net.minecraft.world.RaycastContext;
 
 /**
- * Bounded vanilla chest/barrel actions and crafting-table use; all access is on the Minecraft client thread. Deposit,
- * withdraw, and inspection open chests and barrels; craft opens a crafting table, or crafts in the player's own grid
- * without opening anything.
+ * Bounded vanilla chest/barrel actions and crafting-table and furnace use; all access is on the Minecraft client thread.
+ * Deposit, withdraw, and inspection open chests and barrels; craft opens a crafting table, or crafts in the player's own
+ * grid without opening anything; smelt opens a furnace and keeps it open until its output is taken.
  */
 final class FabricStorage {
     record Result(boolean success, String message) {}
@@ -53,15 +55,19 @@ final class FabricStorage {
         DEPOSIT,
         WITHDRAW,
         INSPECT,
-        CRAFT
+        CRAFT,
+        SMELT
     }
 
     private enum Phase {
-        PLACING_TABLE,
+        /** Waiting for the server to confirm the held crafting table or furnace this job placed. */
+        PLACING,
         APPROACH,
         OPENING,
         /** Crafting in the opened table's grid, or in the player's own grid with no screen. */
         CRAFTING,
+        /** Loading the opened furnace, then taking its output as it appears. */
+        SMELTING,
         RETURN
     }
 
@@ -77,8 +83,10 @@ final class FabricStorage {
     private Phase phase;
     private long phaseStarted;
     private long openingGeneration;
-    /** The chest/barrel or crafting-table handler bound to the agent's own opening. */
+    /** The chest/barrel, crafting-table or furnace handler bound to the agent's own opening. */
     private ScreenHandler owned;
+    /** The server closed the owned screen itself (its block was broken or went out of reach). */
+    private boolean closedByServer;
 
     private final StorageOpening opening = new StorageOpening();
     private final StoragePacing pacing = StoragePacing.fromSystemProperty();
@@ -93,8 +101,9 @@ final class FabricStorage {
 
     private int withdrawTotal;
     private FabricCrafting crafting;
-    /** Where this craft placed the held crafting table, or null. */
-    private BlockPos placedTable;
+    private FabricSmelting smelting;
+    /** Where this craft or smelt placed the held crafting table or furnace, or null. */
+    private BlockPos placed;
     /** A containers list was given: only those inventories are reopened and only they must be in range. */
     private boolean scoped;
     /**
@@ -141,7 +150,9 @@ final class FabricStorage {
         actionPlayer = client.player;
         transferContainer = null;
         crafting = null;
-        placedTable = null;
+        smelting = null;
+        placed = null;
+        closedByServer = false;
         scoped = false;
         this.mode = mode;
         this.identity = identity;
@@ -218,12 +229,28 @@ final class FabricStorage {
             phase = Phase.CRAFTING;
             return;
         }
-        BlockPos table = nearestCraftingTable();
+        BlockPos table = nearest(Blocks.CRAFTING_TABLE);
         if (table == null) {
-            placeCraftingTable(recipe.output());
+            placeHeld(Items.CRAFTING_TABLE, CraftingRecipes.noTableMessage(recipe.output()));
             return;
         }
         targets = new ArrayDeque<>(List.of(table));
+        nextTarget();
+    }
+
+    /**
+     * Smelts {@code count} of an allowlisted output in the nearest furnace within 16 blocks, placing a held one next to
+     * the player when none is in range. The input, the fuel and room for the output are checked before anything moves.
+     */
+    void beginSmelt(String identity, SmeltingRecipes.Recipe recipe, int count) {
+        reset(identity, Mode.SMELT, null, count);
+        smelting = new FabricSmelting(client, recipe, count);
+        BlockPos furnace = nearest(Blocks.FURNACE);
+        if (furnace == null) {
+            placeHeld(Items.FURNACE, SmeltingRecipes.noFurnace(recipe.output()));
+            return;
+        }
+        targets = new ArrayDeque<>(List.of(furnace));
         nextTarget();
     }
 
@@ -253,7 +280,9 @@ final class FabricStorage {
         ScreenHandler handler = client.player.currentScreenHandler;
         boolean container = handler instanceof GenericContainerScreenHandler;
         boolean table = handler instanceof CraftingScreenHandler;
-        if (!container && !table) return;
+        // A blast furnace's or smoker's handler is a different class, as its block is.
+        boolean furnace = handler instanceof FurnaceScreenHandler;
+        if (!container && !table && !furnace) return;
         if (!opening.mayOwnReply()) {
             owned = handler;
             closeOwned();
@@ -261,16 +290,24 @@ final class FabricStorage {
         }
         if (owned == null
                 && phase == Phase.OPENING
-                && (mode == Mode.CRAFT
-                        ? table
-                        : container
+                && switch (mode) {
+                    case CRAFT -> table;
+                    case SMELT -> furnace;
+                    default ->
+                        container
                                 && ((GenericContainerScreenHandler) handler).getRows()
-                                        == (members(target).size() == 2 ? 6 : 3))) owned = handler;
+                                        == (members(target).size() == 2 ? 6 : 3);
+                }) owned = handler;
     }
 
-    /** Only the handler bound to the agent's outstanding interaction (and, for a craft, still in use) is exempt. */
+    /** The server closed a screen; noted at packet delivery, as the opening is. */
+    void screenClosed(int syncId) {
+        if (owned != null && owned.syncId == syncId) closedByServer = true;
+    }
+
+    /** Only the handler bound to the agent's outstanding interaction (and, for a craft or smelt, still in use) is exempt. */
     boolean ownsScreen() {
-        return (phase == Phase.OPENING || phase == Phase.CRAFTING)
+        return (phase == Phase.OPENING || phase == Phase.CRAFTING || phase == Phase.SMELTING)
                 && owned != null
                 && client.player != null
                 && client.currentScreen instanceof HandledScreen<?> screen
@@ -278,31 +315,54 @@ final class FabricStorage {
                 && client.player.currentScreenHandler == owned;
     }
 
+    /** A furnace screen the server closed fails the smelt instead; it is not the player taking over. */
     boolean screenClosedByPlayer() {
-        return owned != null && !ownsScreen();
+        return owned != null && !ownsScreen() && !(mode == Mode.SMELT && closedByServer);
+    }
+
+    /** What the release message calls the agent's screen that the player closed. */
+    String screenName() {
+        return mode == Mode.SMELT ? "Furnace" : "Storage";
     }
 
     Result tick(long now) {
         if (!active()) return null;
         Result result = step(now);
-        if (result == null || placedTable == null) return result;
-        return new Result(result.success(), withTable(result.message()));
+        if (result == null || placed == null) return result;
+        return new Result(result.success(), withPlaced(result.message()));
     }
 
-    private String withTable(String message) {
-        return placedTable == null
-                ? message
-                : CraftingRecipes.placedTableMessage(
-                        placedTable.getX(), placedTable.getY(), placedTable.getZ(), message);
+    /** Prefixes where this job placed its crafting table or furnace. */
+    private String withPlaced(String message) {
+        if (placed == null) return message;
+        return mode == Mode.SMELT
+                ? SmeltingRecipes.placed(furnaceAt(placed)) + message
+                : CraftingRecipes.placedTableMessage(placed.getX(), placed.getY(), placed.getZ(), message);
+    }
+
+    /** A running smelt's message (the placed furnace, then what it is smelting or has taken); null for other jobs. */
+    String progressMessage() {
+        if (!active() || mode != Mode.SMELT) return null;
+        String message = smelting.message();
+        if (message == null)
+            return placed == null
+                    ? null
+                    : SmeltingRecipes.placed(furnaceAt(placed)).trim();
+        return withPlaced(message);
     }
 
     /** Read before cancel clears the crafting grid. Do not open a screen or send clicks to verify a final batch. */
     String interruptionMessage(String reason) {
         if (!active() || mode == Mode.INSPECT) return reason;
-        if (mode == Mode.CRAFT) {
-            if (phase == Phase.PLACING_TABLE)
-                reason += " Crafting table placement at " + describe(target) + " is unconfirmed.";
-            return reason + " " + withTable(crafting.interruptionProgress());
+        if (phase == Phase.PLACING)
+            reason += (mode == Mode.SMELT ? " Furnace" : " Crafting table") + " placement at " + describe(target)
+                    + " is unconfirmed.";
+        if (mode == Mode.CRAFT) return reason + " " + withPlaced(crafting.interruptionProgress());
+        if (mode == Mode.SMELT) {
+            String progress = smelting.interrupted(
+                    placed == null ? null : furnaceAt(placed),
+                    actionWorld == client.world && actionPlayer == client.player);
+            return progress.isEmpty() ? reason : reason + " " + progress;
         }
 
         // Each new inventory read confirms the previous batch and sends the next one in the same tick.
@@ -317,19 +377,18 @@ final class FabricStorage {
 
     private Result step(long now) {
         try {
-            if (phase == Phase.PLACING_TABLE) {
-                switch (opening.placement(isCraftingTable(target))) {
+            if (phase == Phase.PLACING) {
+                switch (opening.placement(isBlock(target, station()))) {
                     case WAITING -> {
                         if (now - phaseStarted > 5_000_000_000L)
-                            throw new IllegalStateException(
-                                    "Timed out waiting for the server to confirm the crafting table at "
-                                            + describe(target) + ".");
+                            throw new IllegalStateException("Timed out waiting for the server to confirm the "
+                                    + stationName() + " at " + describe(target) + ".");
                     }
                     case REJECTED ->
                         throw new IllegalStateException(
-                                "The server did not confirm a crafting table at " + describe(target) + ".");
+                                "The server did not confirm a " + stationName() + " at " + describe(target) + ".");
                     case CONFIRMED -> {
-                        placedTable = target;
+                        placed = target;
                         targets = new ArrayDeque<>(List.of(target));
                         nextTarget();
                     }
@@ -337,6 +396,7 @@ final class FabricStorage {
                 return null;
             }
             if (phase == Phase.CRAFTING) return crafting.tick(now);
+            if (phase == Phase.SMELTING) return smelting.tick(now, closedByServer);
             if (phase == Phase.RETURN) {
                 // Back in the start block, not merely near it: a step below counted as near, and repeated inspections
                 // crept away from a completed return home (#78). Near counts only once Baritone has stopped short.
@@ -359,26 +419,30 @@ final class FabricStorage {
                 };
             }
             if (target == null) return new Result(true, "No previously opened storage to refresh.");
-            if (mode == Mode.CRAFT ? !isCraftingTable(target) : !isContainer(target))
+            if (mode == Mode.CRAFT || mode == Mode.SMELT ? !isBlock(target, station()) : !isContainer(target))
                 throw new IllegalStateException(
-                        mode == Mode.CRAFT
-                                ? "The crafting table disappeared before it could be used."
-                                : "The container disappeared before it could be inspected.");
+                        switch (mode) {
+                            case CRAFT -> "The crafting table disappeared before it could be used.";
+                            case SMELT -> SmeltingRecipes.gone(furnaceAt(target));
+                            default -> "The container disappeared before it could be inspected.";
+                        });
             if (client.player.getPos().distanceTo(Vec3d.ofCenter(target)) > 16)
                 throw new IllegalStateException(
                         mode == Mode.CRAFT
                                 ? "Crafting requires the crafting table within 16 blocks."
-                                : scoped
-                                        ? "Storage inspection requires the requested containers to be within 16"
-                                                + " blocks; the "
-                                                + Registries.BLOCK
-                                                        .getId(client.world
-                                                                .getBlockState(target)
-                                                                .getBlock())
-                                                        .getPath()
-                                                + " at " + describe(target)
-                                                + " is farther. Return near it before finishing."
-                                        : "Storage requires containers within 16 blocks. Return near storage first.");
+                                : mode == Mode.SMELT
+                                        ? SmeltingRecipes.unreachable(furnaceAt(target))
+                                        : scoped
+                                                ? "Storage inspection requires the requested containers to be within 16"
+                                                        + " blocks; the "
+                                                        + Registries.BLOCK
+                                                                .getId(client.world
+                                                                        .getBlockState(target)
+                                                                        .getBlock())
+                                                                .getPath()
+                                                        + " at " + describe(target)
+                                                        + " is farther. Return near it before finishing."
+                                                : "Storage requires containers within 16 blocks. Return near storage first.");
             if (phase == Phase.APPROACH) {
                 if (opening.pending()) return null;
                 BlockHitResult hit = visibleHit();
@@ -390,23 +454,33 @@ final class FabricStorage {
                     open(hit);
                 } else if (now - phaseStarted > 3_000_000_000L && !pathing())
                     throw new IllegalStateException(
-                            mode == Mode.CRAFT
-                                    ? "Could not reach the crafting table."
-                                    : "Could not reach the container.");
+                            switch (mode) {
+                                case CRAFT -> "Could not reach the crafting table.";
+                                case SMELT -> SmeltingRecipes.unreachable(furnaceAt(target));
+                                default -> "Could not reach the container.";
+                            });
                 return null;
             }
             boolean fresh = owned != null && StoragePackets.ready(owned.syncId, openingGeneration, owned.slots.size());
             // Only the wait for the server counts; an opt-in pacing hold that began within it is not cut short.
             if (now - phaseStarted > 5_000_000_000L && (!fresh || !pacing.holding()))
                 throw new IllegalStateException(
-                        mode == Mode.CRAFT
-                                ? "The crafting table did not open."
-                                : "The container did not open with fresh server contents; its lid may be blocked.");
+                        switch (mode) {
+                            case CRAFT -> "The crafting table did not open.";
+                            case SMELT -> SmeltingRecipes.notOpened(furnaceAt(target));
+                            default -> "The container did not open with fresh server contents; its lid may be blocked.";
+                        });
             if (!fresh) return null;
             if ((mode == Mode.DEPOSIT || mode == Mode.WITHDRAW) && !pacing.ready()) return null;
             if (mode == Mode.CRAFT) {
                 phase = Phase.CRAFTING;
                 crafting.use(owned, 3, now);
+                return null;
+            }
+            if (mode == Mode.SMELT) {
+                // The furnace's slots are read from the fresh contents; the screen then stays open until the end.
+                phase = Phase.SMELTING;
+                smelting.use(owned, furnaceAt(target));
                 return null;
             }
             List<ItemStack> stacks = StoragePackets.contents();
@@ -447,6 +521,7 @@ final class FabricStorage {
             String progress = "";
             if (mode == Mode.CRAFT && crafting != null)
                 progress = " Crafted " + crafting.crafted() + " of " + crafting.requested() + ".";
+            else if (mode == Mode.SMELT && smelting != null) progress = smelting.failureProgress();
             else if (transfer != null)
                 progress = mode == Mode.WITHDRAW
                         ? " Confirmed withdrawn: " + transfer.confirmed() + " of " + withdrawTotal + "."
@@ -631,6 +706,7 @@ final class FabricStorage {
                 if (samePlayer) closeOwned();
             } finally {
                 crafting = null;
+                smelting = null;
                 owned = null;
                 phase = null;
                 targets = null;
@@ -649,49 +725,65 @@ final class FabricStorage {
         return transferContainer == null ? null : transferContainer.deepCopy();
     }
 
-    private BlockPos nearestCraftingTable() {
+    /** The crafting table a craft works at, or the furnace a smelt does. */
+    private Block station() {
+        return mode == Mode.SMELT ? Blocks.FURNACE : Blocks.CRAFTING_TABLE;
+    }
+
+    private String stationName() {
+        return mode == Mode.SMELT ? "furnace" : "crafting table";
+    }
+
+    /** The nearest block of exactly this type within 16 blocks; a lit furnace is the same block as an unlit one. */
+    private BlockPos nearest(Block block) {
         BlockPos nearest = null;
         for (BlockPos pos : BlockPos.iterate(
                 client.player.getBlockPos().add(-16, -16, -16),
                 client.player.getBlockPos().add(16, 16, 16)))
             if (pos.isWithinDistance(client.player.getPos(), 16)
-                    && isCraftingTable(pos)
+                    && isBlock(pos, block)
                     && (nearest == null
                             || pos.getSquaredDistance(client.player.getPos())
                                     < nearest.getSquaredDistance(client.player.getPos()))) nearest = pos.toImmutable();
         return nearest;
     }
 
-    private boolean isCraftingTable(BlockPos pos) {
+    private boolean isBlock(BlockPos pos, Block block) {
         return pos != null
                 && client.world.isChunkLoaded(pos)
-                && client.world.getBlockState(pos).isOf(Blocks.CRAFTING_TABLE);
+                && client.world.getBlockState(pos).isOf(block);
     }
 
-    /** Places a held crafting table on a free block next to the player, without digging; fails before moving otherwise. */
-    private void placeCraftingTable(String output) {
+    /**
+     * Places the held crafting table or furnace this job works at on a free block next to the player, without digging.
+     * Fails before moving with {@code noneHeld} when none is held, or when no block beside the player is free.
+     */
+    private void placeHeld(Item held, String noneHeld) {
         PlayerInventory inventory = client.player.getInventory();
         int slot = -1;
         for (int index = 0; index < InventoryRoom.MAIN_SLOTS && slot < 0; index++)
-            if (inventory.getStack(index).isOf(Items.CRAFTING_TABLE)) slot = index;
-        if (slot < 0) throw new IllegalStateException(CraftingRecipes.noTableMessage(output));
+            if (inventory.getStack(index).isOf(held)) slot = index;
+        if (slot < 0) throw new IllegalStateException(noneHeld);
         BlockPos spot = freeSpot();
         if (spot == null)
-            throw new IllegalStateException("No crafting table within 16 blocks, and no free block next to the player"
-                    + " has solid, non-interactive ground to place the held one on.");
+            throw new IllegalStateException("No " + stationName() + " within 16 blocks, and no free block next to the"
+                    + " player has solid, non-interactive ground to place the held one on.");
         int previous = inventory.selectedSlot;
         if (slot < 9) inventory.selectedSlot = slot;
         else
-            // Like eating, swap the table into the selected hotbar slot; the swapped item stays in the inventory.
+            // Like eating, swap the block into the selected hotbar slot; the swapped item stays in the inventory.
             client.interactionManager.clickSlot(
                     client.player.playerScreenHandler.syncId, slot, previous, SlotActionType.SWAP, client.player);
         BlockPos below = spot.down();
         BlockHitResult hit = new BlockHitResult(Vec3d.ofCenter(below).add(0, 0.5, 0), Direction.UP, below, false);
         target = spot;
-        phase = Phase.PLACING_TABLE;
+        phase = Phase.PLACING;
         phaseStarted = System.nanoTime();
         try {
-            interact(hit, "The crafting-table placement was not sent to the server.");
+            interact(
+                    hit,
+                    "The " + (mode == Mode.SMELT ? "furnace" : "crafting-table")
+                            + " placement was not sent to the server.");
         } finally {
             inventory.selectedSlot = previous;
         }
@@ -715,8 +807,7 @@ final class FabricStorage {
                     if (!client.world.isChunkLoaded(spot)
                             || !state.isReplaceable()
                             || !state.getFluidState().isEmpty()
-                            || !client.world.canPlace(
-                                    Blocks.CRAFTING_TABLE.getDefaultState(), spot, ShapeContext.absent())
+                            || !client.world.canPlace(station().getDefaultState(), spot, ShapeContext.absent())
                             || !ground.isSideSolidFullSquare(client.world, below, Direction.UP)
                             || ground.hasBlockEntity()
                             || ground.createScreenHandlerFactory(client.world, below) != null
@@ -907,6 +998,10 @@ final class FabricStorage {
 
     private static String describe(BlockPos pos) {
         return pos.getX() + " " + pos.getY() + " " + pos.getZ();
+    }
+
+    private static SmeltingRecipes.At furnaceAt(BlockPos pos) {
+        return new SmeltingRecipes.At(pos.getX(), pos.getY(), pos.getZ());
     }
 
     private static int count(List<ItemStack> stacks, Item item) {

@@ -95,7 +95,7 @@ Before packaged Fabric session 1, run `npm run acceptance:fabric -- --accept-eul
 ### Not in month 1
 
 - No new offline planner groups, recipe packs, or study combinations until v0.1.0 ships. Existing commands stay, and catalog counts are not release progress.
-- No new gameplay actions, recipes, or protocol features beyond the approved allowlist.
+- No new gameplay actions, recipes, or protocol features beyond the approved allowlist. **Exception (owner, 11 December):** the experimental `smelt` action from month 5 was brought forward. It adds no v0.1.0 release gate.
 
 ### Decisions for the owner
 
@@ -107,7 +107,7 @@ The first three affect month 1; the rest affect later months.
 3. Do the October bot Ollama and MCP ticks still stand? MCP has since grown from five tools to eleven, and RELEASE.md asks for the latest candidate.
 4. ~~Month 2: should the offline planners move to a workspace package in this repository or to a separate repository? Once moved, new planners go only there.~~ **Resolved (27 November):** a workspace package in this repository, `packages/planners/`. New planners go only there.
 5. Month 3: which Minecraft version to target, and does v0.1.x on 1.21.1 keep receiving fixes after the port?
-6. Month 5: are `smelt` and small `build` the right next actions, or should something else take that month?
+6. Month 5: are `smelt` and small `build` the right next actions, or should something else take that month? **Partly resolved (11 December):** the owner approved `smelt` and brought it forward. `build` is still open.
 
 ## v0.1 critical path
 
@@ -159,7 +159,7 @@ Decide whether 1.21.1 keeps receiving fixes after the port. The default is no: v
 
 | Item | Done when | Who and where |
 | --- | --- | --- |
-| `smelt ITEM COUNT` with a furnace within 16 blocks or a held one placed, fuel from inventory, and takeover between items. | Offline bot and scripted Fabric scenarios pass for exact counts, missing fuel, a full output slot, and F8 or stop mid-smelt. | Agents; Fabric on the Mac. |
+| `smelt ITEM COUNT` with a furnace within 16 blocks or a held one placed, fuel from inventory, and takeover between items. | Offline bot and scripted Fabric scenarios pass for exact counts, missing fuel, a full output slot, and F8 or stop mid-smelt. | Agents; Fabric on the Mac. **Brought forward (11 December):** `smelt` makes 1–16 of ten allowlisted outputs in a plain furnace on the demo, the bot and Fabric, with `--verify-smelt`, the planner and MCP ([usage](USAGE.md#smelt-items), [protocol](protocol.md)). It is experimental and outside the v0.1.0 gates. A furnace that already holds items is refused, which covers the full output slot, and an interrupted smelt leaves its items in the furnace for the player to empty. The [runner scenarios](LIVE-ACCEPTANCE.md) run headless in Boat on the bot and the Fabric development client. The real-model run on the Mac is still open. |
 | `build` from a small blueprint (at most 64 blocks) produced by the offline planners, placing only held blocks, never breaking blocks, and refusing occupied cells. | Scenarios verify every block with `execute if block`, and takeover leaves a partial build with an accurate report. | As above. |
 | Planner and MCP support for both, with `--verify-smelt` and `--verify-build`. | A real local model completes a smelt and a 3×3 build on the bot. | Person, Mac with Ollama. |
 

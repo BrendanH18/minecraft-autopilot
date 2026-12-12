@@ -5,6 +5,7 @@ import { constants } from 'node:fs';
 import { createObjective } from './objective.js';
 import { MAX_INSPECT_CONTAINERS, normalizeAction } from './protocol.js';
 import { CRAFTABLE_ITEMS, MAX_CRAFT_COUNT } from './recipes.js';
+import { MAX_SMELT_COUNT, SMELTABLE_ITEMS } from './smelting.js';
 import { collectWithRecovery, MAX_STORE_TRIPS, recoveryOptions, recoverySummary } from './collect-recovery.js';
 
 // The output schema bounds done's reason the same way, so a model writing its reasoning there must stop at this length.
@@ -26,6 +27,9 @@ const decisionSchema = z.discriminatedUnion('type', [
   z
     .object({ type: z.literal('craft'), item: z.string(), count: z.number().int().min(1).max(MAX_CRAFT_COUNT) })
     .strict(),
+  z
+    .object({ type: z.literal('smelt'), item: z.string(), count: z.number().int().min(1).max(MAX_SMELT_COUNT) })
+    .strict(),
   z.object({ type: z.literal('wait'), seconds: z.number().min(1).max(60) }).strict(),
 ]);
 
@@ -41,6 +45,7 @@ const actionFields = {
   deposit: ['item', 'count'],
   withdraw: ['item', 'count'],
   craft: ['item', 'count'],
+  smelt: ['item', 'count'],
   wait: ['seconds'],
 };
 export const plannerActions = Object.keys(actionFields).filter((type) => type !== 'done');
@@ -76,9 +81,13 @@ function parseDecision(content) {
   const output = JSON.parse(content);
   // Small models swap collect's block and deposit's item (seen live with qwen3.5:4b); both name a Minecraft item.
   const [alias, field] =
-    { collect: ['item', 'block'], deposit: ['block', 'item'], withdraw: ['block', 'item'], craft: ['block', 'item'] }[
-      output?.type
-    ] || [];
+    {
+      collect: ['item', 'block'],
+      deposit: ['block', 'item'],
+      withdraw: ['block', 'item'],
+      craft: ['block', 'item'],
+      smelt: ['block', 'item'],
+    }[output?.type] || [];
   if (alias && output[field] === undefined) output[field] = output[alias];
   // Fields belonging to other actions are ignored; missing or invalid fields for this action are rejected.
   const fields = Object.hasOwn(actionFields, output?.type) ? actionFields[output.type] : [];
@@ -90,12 +99,13 @@ function parseDecision(content) {
 }
 
 const systemPrompt = `You control a Minecraft Java player through a local harness. Choose one action per turn and output ONLY the required JSON.
-Available actions: goto(x,y,z), home, set_home, collect(block,count), eat, inspect_storage, deposit(item,count), withdraw(item,count), craft(item,count), wait(seconds), done(reason).
+Available actions: goto(x,y,z), home, set_home, collect(block,count), eat, inspect_storage, deposit(item,count), withdraw(item,count), craft(item,count), smelt(item,count), wait(seconds), done(reason).
 collect adds count items to the existing inventory. Supported blocks: oak_log, birch_log, spruce_log, jungle_log, acacia_log, dark_oak_log, cherry_log, mangrove_log, dirt, cobblestone, sand.
 deposit walks to the nearest chest or barrel within 16 blocks and stores the item there; omit count to store all of it. inspect_storage refreshes previously known storage contents without depositing; use it only when state.containers is an array. containers lists nearby storage and the contents last seen inside (items is null until opened).
 withdraw takes the item from the nearest chest or barrel within 16 blocks last seen holding it, else an unopened one; omit count to take all of it there.
 craft makes at least count of: ${CRAFTABLE_ITEMS.join(', ')}. chest, furnace, and tools need a crafting table within 16 blocks; a held one is placed automatically. Later crafts consume crafted planks and sticks.
-Use observations and the initial inventory to verify the requested quantity. Collect, withdraw, and craft criteria count the final held increase, so consumed items no longer count; with a deposit criterion for the same item, stored items count too. Storage is reopened automatically before final deposit or total verification; stay within 16 blocks of the storage you deposited into before answering done. Never repeat a full collection quota after partial progress.
+smelt makes count (1 to ${MAX_SMELT_COUNT}) of: ${SMELTABLE_ITEMS.join(', ')}, about 10 seconds each. It uses one input type and one fuel type (coal, charcoal, planks, or logs) from the inventory, in a furnace within 16 blocks; a held one is placed automatically. An interrupted or failed smelt leaves its items in the furnace, which must be emptied by hand before smelting there again.
+Use observations and the initial inventory to verify the requested quantity. Collect, withdraw, craft, and smelt criteria count the final held increase, so consumed items no longer count; with a deposit criterion for the same item, stored items count too. Storage is reopened automatically before final deposit or total verification; stay within 16 blocks of the storage you deposited into before answering done. Never repeat a full collection quota after partial progress.
 Save a home only if the user requested it or the goal needs it. set_home is refused when a home was saved before the task; only the player can move it.
 Nearby blocks and threats are partial observations of loaded chunks. Do not invent locations or capabilities.
 Prioritize eating and returning to saved shelter when health is low. A saved home is a waypoint, not a guarantee of safety.
@@ -511,15 +521,16 @@ export async function runAgent(
         unattributedDeposit = true;
       }
     };
-    // Collect, withdraw, and craft criteria count held gain from any source, so only the named action may supply that item.
+    // Collect, withdraw, craft, and smelt criteria count held gain from any source, so only the named action may supply that item.
     // Withdrawing a deposit criterion's item is refused too: moving stock between containers is not a new deposit.
     const sources = new Map();
     const description = objective?.description;
     if (description?.collect) sources.set(description.collect.block, 'collect');
     if (description?.withdraw) sources.set(description.withdraw.item, 'withdraw');
     if (description?.craft) sources.set(description.craft.item, 'craft');
+    if (description?.smelt) sources.set(description.smelt.item, 'smelt');
     const conflict = (decision) => {
-      if (!['collect', 'withdraw', 'craft'].includes(decision.type)) return null;
+      if (!['collect', 'withdraw', 'craft', 'smelt'].includes(decision.type)) return null;
       const action = normalizeAction(decision);
       const item = action.block ?? action.item;
       const source = sources.get(item);

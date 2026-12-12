@@ -125,13 +125,15 @@ const PACKAGED_FABRIC = {
   reviewNote: PACKAGED_REVIEW_NOTE,
   releasePrefix: 'pre-check only (Fabric packaged jars, development launcher)',
 };
-const USAGE = `Usage: node scripts/live-bot-acceptance.js (--scenario <id> ... | --all | --fast | --takeover | --recovery) [--accept-eula] [--server-jar <path>] [--dry-run [--json]]
+const USAGE = `Usage: node scripts/live-bot-acceptance.js (--scenario <id> ... | (--all | --fast | --takeover | --recovery) [--experimental]) [--accept-eula] [--server-jar <path>] [--dry-run [--json]]
   [--backend bot|fabric [--packaged [--archive <zip>]]] [--keep-server] [--port N] [--out <file>] [--account NAME] [--java <path>]
   [--model NAME [--ollama URL] [--no-thinking] [--model-timeout SECONDS]]
 --model-timeout (default 120, as for mc-agent agent) bounds each model decision; a CPU-only model may need more.
 --fast runs offline scenarios without the long-running ones (pit recovery, eat-timeout, eat-retreat-timeout)
   or the takeover scenarios.
 --recovery runs the three pit recovery scenarios, the eating timeout and the retreat timeout.
+--experimental adds a suite's scenarios for experimental actions (smelt). Without it a suite leaves them out, as the
+  release candidate workflow and its reviews do; --scenario runs any of them by name.
 --backend fabric starts a fresh Fabric development client per scenario instead of the bot (npm run acceptance:fabric);
   it needs a display (xvfb-run on a headless host) and the cached Minecraft assets, and is a pre-check, not release evidence.
 --packaged (Fabric only) runs the client in Fabric Loader production mode with only the release archive's three jars
@@ -156,6 +158,7 @@ export function parseOptions(argv, env = process.env) {
       fast: { type: 'boolean' },
       takeover: { type: 'boolean' },
       recovery: { type: 'boolean' },
+      experimental: { type: 'boolean' },
       backend: { type: 'string' },
       packaged: { type: 'boolean' },
       archive: { type: 'string' },
@@ -193,6 +196,9 @@ export function parseOptions(argv, env = process.env) {
   const selections = [values.scenario, values.all, values.fast, values.takeover, values.recovery].filter(Boolean);
   if (selections.length > 1)
     throw new Error('Choose only one of --scenario, --all, --fast, --takeover, and --recovery.');
+  const suite = values.all || values.fast || values.takeover || values.recovery;
+  if (values.experimental && !suite)
+    throw new Error('--experimental adds to --all, --fast, --takeover, or --recovery.');
   if (values.takeover && backend !== 'fabric')
     throw new Error('--takeover runs only with --backend fabric (npm run acceptance:fabric).');
   if (values.packaged && backend !== 'fabric')
@@ -212,6 +218,7 @@ export function parseOptions(argv, env = process.env) {
     throw new Error(`Choose --scenario <id> (repeatable), --all, --fast, --takeover, or --recovery.\n${USAGE}`);
   const selected = scenarios.filter((scenario) => {
     if (!runsOn(scenario, backend) || (scenario.packagedOnly && !values.packaged)) return false;
+    if (suite && scenario.experimental && !values.experimental) return false;
     if (values.fast) return !scenario.longRunning && !scenario.requiresModel && !scenario.takeover;
     if (values.takeover) return !!scenario.takeover;
     if (values.recovery) return recoveryIds.includes(scenario.id);

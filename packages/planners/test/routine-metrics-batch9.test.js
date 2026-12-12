@@ -113,6 +113,18 @@ test('routine metrics invalid, unknown deposit, revisit and reversal', () => {
     ).result,
     { 'minecraft:oak_planks': 2, 'minecraft:stick': 4 },
   );
+  // A smelt adds exactly its count of the output, and smelt is a known action type.
+  const smelting = [
+    { type: 'smelt', item: 'charcoal', count: 3 },
+    { type: 'deposit', item: 'charcoal', count: 2 },
+    { type: 'smelt', item: 'minecraft:charcoal', count: 16 },
+  ];
+  assert.deepEqual(routineMetricsReport(smelting, 'collection-pressure').result, { 'minecraft:charcoal': 17 });
+  assert.deepEqual(routineMetricsReport(smelting, 'type-coverage', ['smelt', 'craft']).result, {
+    share: 0.5,
+    missing: ['craft'],
+  });
+  assert.throws(() => routineMetricsReport([{ type: 'smelt', item: 'oak_planks', count: 1 }], 'collection-pressure'));
   const positions = [0, 2, 0].map((y) => ({ type: 'goto', x: 0, y, z: 0 }));
   assert.equal(routineMetricsReport(positions, 'vertical-reversals').result, 1);
   assert.deepEqual(routineMetricsReport(positions, 'goto-revisit').result, [{ step: 3, previousStep: 1 }]);

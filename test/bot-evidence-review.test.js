@@ -121,6 +121,14 @@ test('review-bot groups coverage and prefers the latest attempt over older attem
       'criteria-waypoint',
       'criteria-total-at-waypoint',
       'criteria-time-budget',
+      'smelt-exact',
+      'smelt-charcoal-logs',
+      'smelt-place-furnace',
+      'smelt-missing-fuel',
+      'smelt-no-furnace',
+      'smelt-furnace-in-use',
+      'smelt-cancel',
+      'smelt-stop',
     ],
   );
   assert.ok(report.gates.every(({ offline }) => offline.every(({ id }) => !id.startsWith('eat-'))));

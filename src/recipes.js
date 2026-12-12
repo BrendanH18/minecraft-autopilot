@@ -2,7 +2,8 @@
 // Each recipe is the vanilla 1.21.1 shape reduced to ingredient counts per craft. An ingredient lists
 // interchangeable items (a vanilla tag the recipe accepts); one craft consumes `count` of them in any mix.
 
-const WOODS = ['oak', 'birch', 'spruce', 'jungle', 'acacia', 'dark_oak', 'cherry', 'mangrove'];
+/** The eight overworld wood types whose logs can be collected. */
+export const WOODS = Object.freeze(['oak', 'birch', 'spruce', 'jungle', 'acacia', 'dark_oak', 'cherry', 'mangrove']);
 const id = (name) => `minecraft:${name}`;
 
 /** Every plank type the shared `#minecraft:planks` recipes accept here. */

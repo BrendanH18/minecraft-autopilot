@@ -573,8 +573,9 @@ test('a corrupt or invalid sessions file is reported and never overwritten', asy
 
 test('review-fabric verifies the downloaded candidate and reports coverage for each suite', archiveTest, async (t) => {
   const { parseOptions } = await import('../scripts/live-bot-acceptance.js');
-  const { takeoverIds } = await import('../scripts/live-acceptance/takeover-scenarios.js');
-  const fastIds = parseOptions(['--backend', 'fabric', '--packaged', '--fast'], {}).scenarios.map(({ id }) => id);
+  const suiteIds = (suite) =>
+    parseOptions(['--backend', 'fabric', '--packaged', suite], {}).scenarios.map(({ id }) => id);
+  const [fastIds, takeoverIds] = ['--fast', '--takeover'].map(suiteIds);
   const root = await distRoot(t);
   const { run, output } = cli({ root, git: cleanGit() });
   const candidateDir = join(root, 'dist');

@@ -11,6 +11,7 @@ import {
   nothingResumed,
   probeAcquire,
   serverAddress,
+  SMELT,
   STORAGE_STEP_DELAY_TICKS,
   takeoverIds,
   takeoverScenarios,
@@ -57,15 +58,21 @@ test('--takeover selects the Fabric checklist scenarios and only with the Fabric
   assert.throws(() => parseOptions(['--takeover', '--fast', ...FABRIC]), /Choose only one/);
   assert.throws(() => parseOptions(['--scenario', 'f8-idle']), /f8-idle runs only with --backend fabric/);
   assert.deepEqual(
-    parseOptions(['--takeover', ...FABRIC]).scenarios.map(({ id }) => id),
+    parseOptions(['--takeover', '--experimental', ...FABRIC]).scenarios.map(({ id }) => id),
     takeoverIds,
   );
+  // Without --experimental the suite is what the packaged review requires: no smelt item.
+  assert.deepEqual(
+    parseOptions(['--takeover', ...FABRIC]).scenarios.map(({ id }) => id),
+    takeoverIds.filter((id) => !id.includes('smelt')),
+  );
+  assert.throws(() => parseOptions(['--experimental', '--scenario', 'f8-smelt', ...FABRIC]), /--experimental adds to/);
   // --fast stays the shared table on both backends; --all adds the takeover scenarios only on Fabric.
   const fast = parseOptions(['--fast', ...FABRIC]).scenarios;
   assert.ok(fast.length && fast.every((scenario) => !scenario.takeover));
   assert.ok(parseOptions(['--all']).scenarios.every((scenario) => !scenario.takeover));
   assert.deepEqual(
-    parseOptions(['--all', ...FABRIC])
+    parseOptions(['--all', '--experimental', ...FABRIC])
       .scenarios.filter((scenario) => scenario.takeover)
       .map(({ id }) => id),
     takeoverIds,
@@ -77,7 +84,7 @@ test('--takeover selects the Fabric checklist scenarios and only with the Fabric
 });
 
 test('the takeover dry run lists each scenario with known console replies, its own lane, and cleanup', async () => {
-  const plan = buildPlan(parseOptions(['--dry-run', '--takeover', ...FABRIC]));
+  const plan = buildPlan(parseOptions(['--dry-run', '--takeover', '--experimental', ...FABRIC]));
   assert.deepEqual(
     plan.scenarios.map(({ id }) => id),
     takeoverIds,
@@ -146,12 +153,34 @@ test('the takeover dry run lists each scenario with known console replies, its o
   assert.ok(byId['tool-loss-collect'].verify.some((command) => command.startsWith('execute if entity @e[type=item,')));
   assert.match(byId['tool-loss-collect'].actions[1], /first cobblestone is held.*nothing is sent: the pickaxe breaks/);
   assert.match(byId['tool-loss-collect'].actions.at(-1), /the same lease then runs wait 1/);
+  // Smelt: one furnace, six logs, and the furnace block entity among the independent reads.
+  const smelts = ['f8-smelt', 'menu-smelt-close', 'stop-smelt', 'cancel-smelt', 'expiry-smelt'];
+  for (const id of smelts) {
+    const scenario = byId[id];
+    assert.equal(scenario.fixture.filter((command) => / minecraft:furnace\[facing=west\]$/.test(command)).length, 1);
+    assert.ok(scenario.prepare.includes('give LiveFabric minecraft:oak_log 6'), id);
+    assert.equal(scenario.verify.filter((command) => /^data get block .* Items$/.test(command)).length, 1, id);
+    assert.match(scenario.release[0], /RELEASE\.md has no box for this: smelt is experimental/);
+    assert.match(scenario.actions.join('\n'), /furnace has finished another item on its own/);
+    assert.ok(scenario.expect.some((text) => /nothing more taken from or put into the furnace/.test(text)));
+    assert.ok(scenario.expect.some((text) => /every input item is accounted for/.test(text)));
+  }
+  assert.match(byId['f8-smelt'].actions[0], /^bridge: smelt charcoal 3 with 6 oak logs held/);
+  assert.match(byId['f8-smelt'].actions[1], /first charcoal is held.*press F8$/);
+  assert.match(byId['menu-smelt-close'].actions[1], /furnace loaded.*press Escape/);
+  assert.match(byId['stop-smelt'].actions[1], /mc-agent stop/);
+  assert.match(byId['cancel-smelt'].actions.at(-1), /the same lease then runs wait 1/);
+  assert.equal(byId['expiry-smelt'].actions[0], 'second process: mc-agent smelt charcoal 3');
+  assert.match(byId['expiry-smelt'].actions[1], /SIGSTOP/);
   const text = formatPlan(plan);
   for (const id of takeoverIds) assert.ok(text.includes(`[${id}]`), id);
   assert.match(text, /never evidence for a RELEASE\.md box/);
 
   const printed = [];
-  assert.equal(await main(['--dry-run', '--json', '--takeover', ...FABRIC], { print: (t) => printed.push(t) }), 0);
+  assert.equal(
+    await main(['--dry-run', '--json', '--takeover', '--experimental', ...FABRIC], { print: (t) => printed.push(t) }),
+    0,
+  );
   assert.deepEqual(
     JSON.parse(printed[0]).scenarios.map(({ id }) => id),
     takeoverIds,
@@ -511,6 +540,247 @@ test('expiry-deposit requires partial progress, item conservation and no work af
   assert.match((await run({ confirmed: 512 }))[0], /unconfirmed batch/);
   assert.match((await run({ lost: 1 }))[0], /accounted for/);
   assert.match((await run({ resumed: 64 }))[0], /no further items/);
+});
+
+/**
+ * A fake client, server and furnace for one smelt takeover scenario. The furnace smelts one log every 10 s of the
+ * fake clock and burns a fuel log for every 15 s, as the real one does; a running smelt job takes each output.
+ */
+function fakeSmelt(plan, { keepsTaking = false, reports = (taken) => taken, loses = 0 } = {}) {
+  const { x, y, z } = plan.points.furnace;
+  let clock = 0;
+  let lease = 0;
+  let pending = null;
+  const world = { mode: 'manual', job: null, logs: SMELT.logs, charcoal: 0, presses: [], stops: 0 };
+  const furnace = { input: 0, fuel: 0, output: 0, cooked: 0, burning: 0 };
+  const checks = [];
+  let taking = keepsTaking;
+  const progress = (taken) =>
+    `Smelted ${taken} of 3 charcoal. The furnace at ${x} ${y} ${z} still holds the other ${3 - taken}, smelted or not, and any unburned fuel.`;
+  const take = () => {
+    world.charcoal += furnace.output;
+    furnace.output = 0;
+  };
+  const tick = (ms) => {
+    for (let left = ms; left > 0; left -= 100) {
+      clock += 100;
+      if (furnace.input > 0 && furnace.burning <= 0 && furnace.fuel > 0) {
+        furnace.fuel--;
+        furnace.burning = 15_000;
+      }
+      if (furnace.burning > 0) {
+        furnace.burning -= 100;
+        if (furnace.input > 0 && (furnace.cooked += 100) >= 10_000) {
+          furnace.cooked = 0;
+          furnace.input--;
+          furnace.output++;
+        }
+      }
+      if (furnace.output && (world.job?.status === 'running' || taking)) {
+        take();
+        if (world.job.status === 'running')
+          world.job = { ...world.job, message: `Smelted ${world.charcoal} of 3 charcoal.` };
+      }
+    }
+  };
+  const interrupt = (reason, { mode = 'manual', error = 'Control was returned to the player.' } = {}) => {
+    if (world.job?.status !== 'running') return;
+    world.mode = mode;
+    world.job = { ...world.job, status: 'cancelled', message: `${reason} ${progress(reports(world.charcoal))}` };
+    furnace.input -= loses;
+    pending?.reject(new Error(error));
+  };
+  const start = () => {
+    world.mode = 'agent';
+    world.job = {
+      id: 'job-1',
+      type: 'smelt',
+      status: 'running',
+      message: `Smelting 3 charcoal in the furnace at ${x} ${y} ${z}.`,
+    };
+    world.logs -= SMELT.count + SMELT.fuel;
+    furnace.input = SMELT.count;
+    furnace.fuel = SMELT.fuel;
+  };
+  const adapter = () => {
+    const self = {
+      leaseId: null,
+      async execute(action) {
+        if (action.type === 'wait') {
+          // A new session's wait ends with control released; the cancelled session keeps its lease.
+          if (!self.leaseId) world.lease = self.leaseId = `lease-${++lease}`;
+          return { status: 'completed', message: 'Wait finished.' };
+        }
+        assert.deepEqual(action, { type: 'smelt', item: 'charcoal', count: 3 });
+        world.lease = self.leaseId = `lease-${++lease}`;
+        start();
+        return new Promise((resolve, reject) => {
+          pending = { resolve, reject };
+        });
+      },
+      async cancel() {
+        interrupt('Cancelled by agent.', { mode: 'agent', error: 'Cancelled by agent.' });
+      },
+      async request(_path, body) {
+        if (body.leaseId !== world.lease || world.mode !== 'agent')
+          throw new Error('Control was released or expired. Explicitly start a new session.');
+        return { ok: true };
+      },
+      async close() {},
+    };
+    return self;
+  };
+  const stack = (Slot, id, count) => (count > 0 ? [{ Slot, id, count }] : []);
+  const ctx = {
+    bot: 'LiveFabric',
+    now: () => clock,
+    sleep: async (ms) => tick(ms),
+    step: async (_name, fn) => fn(),
+    note() {},
+    check: (name, pass, detail) => checks.push({ name, pass: !!pass, detail }),
+    connect: async () => adapter(),
+    cliStop: async () => {
+      world.stops++;
+      interrupt('Emergency stop requested.');
+      return { code: 0 };
+    },
+    keys: {
+      press: async (key) => {
+        world.presses.push(key);
+        if (key === 'f8') interrupt('Control returned to the player with F8.');
+        if (key === 'escape') interrupt('Furnace screen was closed or replaced. Control returned to the player.');
+        return { key };
+      },
+    },
+    bridge: {
+      observe: async () => ({
+        mode: world.mode,
+        stopping: false,
+        paused: false,
+        job: world.job,
+        inventory: [
+          ...(world.logs ? [{ name: 'minecraft:oak_log', count: world.logs }] : []),
+          ...(world.charcoal ? [{ name: 'minecraft:charcoal', count: world.charcoal }] : []),
+        ],
+      }),
+    },
+    server: {
+      position: async () => ({ x: plan.points.start.x, y: -60, z: plan.points.start.z }),
+      inventory: async () => [
+        ...(world.logs ? [{ id: 'minecraft:oak_log', count: world.logs }] : []),
+        ...(world.charcoal ? [{ id: 'minecraft:charcoal', count: world.charcoal }] : []),
+      ],
+      items: async (cell) => {
+        assert.deepEqual(cell, plan.points.furnace);
+        return [
+          ...stack(0, 'minecraft:oak_log', furnace.input),
+          ...stack(1, 'minecraft:oak_log', furnace.fuel),
+          ...stack(2, 'minecraft:charcoal', furnace.output),
+        ];
+      },
+      command: async () => 'ok',
+    },
+  };
+  const keepTaking = () => {
+    taking = true;
+  };
+  return { ctx, world, furnace, checks, start, interrupt, keepTaking };
+}
+
+const failures = (checks) => checks.filter((check) => !check.pass).map(({ name }) => name);
+const SMELT_REPORTED = 'the job message reports the interrupted progress and the furnace that keeps the rest';
+const SMELT_ACCOUNTED =
+  'independently: the reported count is the charcoal the server inventory holds, and every other input item is in the furnace';
+const SMELT_LEFT =
+  'independently: the furnace finished another item on its own, and it stayed in the furnace while the inventory did not change';
+
+test('smelt takeovers pass when the furnace keeps the rest, and fail on a wrong count, a lost item or a later take', async () => {
+  const run = async (id, options) => {
+    const scenario = takeoverScenarios.find((entry) => entry.id === id);
+    const plan = scenario.plan({ bot: 'LiveFabric', lane: scenario.lane });
+    const fake = fakeSmelt(plan, options);
+    await scenario.run(fake.ctx, plan);
+    return { ...fake, failed: failures(fake.checks), names: fake.checks.map(({ name }) => name) };
+  };
+  // F8 and stop interrupt after the first charcoal; Escape and cancel as soon as the furnace is loaded.
+  const f8 = await run('f8-smelt');
+  assert.deepEqual(f8.failed, []);
+  assert.deepEqual(f8.world.presses, ['f8']);
+  assert.match(f8.world.job.message, /^Control returned to the player with F8\. Smelted 1 of 3 charcoal\. /);
+  assert.deepEqual([f8.world.charcoal, f8.world.logs], [1, 1]);
+  for (const expected of [
+    /mode becomes manual/,
+    /job ends cancelled with a message matching/,
+    /nothing more taken from or put into the furnace/,
+    /started from an empty furnace with the six logs held/,
+    /old session cannot heartbeat or act/,
+    /new session starts only when explicitly requested/,
+    SMELT_REPORTED,
+    SMELT_ACCOUNTED,
+    SMELT_LEFT,
+    /after that item, mode is still manual/,
+  ])
+    assert.ok(
+      f8.names.some((name) => (expected instanceof RegExp ? expected.test(name) : name === expected)),
+      String(expected),
+    );
+  const closed = await run('menu-smelt-close');
+  assert.deepEqual(closed.failed, []);
+  assert.deepEqual(closed.world.presses, ['escape']);
+  assert.match(closed.world.job.message, /Smelted 0 of 3 charcoal\. .* still holds the other 3, /);
+  const stop = await run('stop-smelt');
+  assert.deepEqual(stop.failed, []);
+  assert.equal(stop.world.stops, 1);
+  const cancel = await run('cancel-smelt');
+  assert.deepEqual(cancel.failed, []);
+  assert.equal(cancel.world.mode, 'agent');
+  assert.ok(cancel.names.some((name) => /after that item, mode is still agent/.test(name)));
+  assert.ok(cancel.names.some((name) => /same session can start its next action/.test(name)));
+
+  // The message must carry the count the server holds.
+  assert.deepEqual((await run('f8-smelt', { reports: (taken) => taken + 1 })).failed, [SMELT_ACCOUNTED, SMELT_LEFT]);
+  assert.deepEqual((await run('f8-smelt', { reports: () => 3 })).failed, [SMELT_REPORTED, SMELT_ACCOUNTED, SMELT_LEFT]);
+  // An input item that is in neither the inventory nor the furnace.
+  assert.deepEqual((await run('stop-smelt', { loses: 1 })).failed, [SMELT_ACCOUNTED, SMELT_LEFT]);
+  // An agent that goes on taking outputs after the transition.
+  const taking = (await run('f8-smelt', { keepsTaking: true })).failed;
+  assert.ok(taking.includes(SMELT_LEFT), taking.join('\n'));
+});
+
+test('expiry-smelt compares the suspended job with the server and requires that the resumed CLI takes nothing', async () => {
+  const scenario = takeoverScenarios.find(({ id }) => id === 'expiry-smelt');
+  const plan = scenario.plan({ bot: 'LiveFabric', lane: scenario.lane });
+  const run = async ({ resumes = false, ...options } = {}) => {
+    const fake = fakeSmelt(plan, options);
+    const { ctx } = fake;
+    const { promise: exited, resolve } = Promise.withResolvers();
+    ctx.cli = {
+      run: async () => ({ code: 0, stdout: JSON.stringify(await ctx.bridge.observe()) }),
+      start(args) {
+        assert.deepEqual(args, ['smelt', 'charcoal', '3']);
+        fake.start();
+        return {
+          exited,
+          suspend() {
+            fake.interrupt('Lease expired. Control returned to the player.');
+          },
+          resume() {
+            // A resumed CLI that went on would take the next output.
+            if (resumes) fake.keepTaking();
+            resolve({ code: 1 });
+            return true;
+          },
+          async stop() {},
+        };
+      },
+    };
+    await scenario.run(ctx, plan);
+    return failures(fake.checks);
+  };
+  assert.deepEqual(await run(), []);
+  assert.deepEqual(await run({ reports: (taken) => taken + 1 }), [SMELT_ACCOUNTED, SMELT_LEFT]);
+  const resumed = await run({ resumes: true });
+  assert.ok(resumed.includes(SMELT_LEFT), resumed.join('\n'));
 });
 
 test('storage screen-close, emergency-stop and lease-expiry checks hold the screen open via a client property', () => {
