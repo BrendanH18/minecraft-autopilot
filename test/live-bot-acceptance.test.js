@@ -51,6 +51,8 @@ import {
   WORLD_SETUP,
 } from '../scripts/live-bot-acceptance.js';
 import { TakeoverSetupError } from '../scripts/live-acceptance/takeover-tools.js';
+import { ACCEPTANCE_GATES } from '../src/acceptance-gates.js';
+import { smeltMessages } from '../src/smelting.js';
 
 const LOG_PREFIX = '[12:34:56] [Server thread/INFO]: ';
 const BOT = 'LiveBot';
@@ -439,6 +441,8 @@ function fakeWorld({ start = { x: 0.5, y: -60, z: 0.5 } } = {}) {
     inventory: [],
     chest: [],
     blocks: {},
+    // Furnace block entities by "x y z": Items with their real Slot numbers, or a function returning them.
+    furnaces: {},
     containers: undefined,
     written: [],
     job: null,
@@ -450,6 +454,11 @@ function fakeWorld({ start = { x: 0.5, y: -60, z: 0.5 } } = {}) {
   };
   const reply = (command) => {
     const [verb, ...rest] = command.split(' ');
+    const furnace = world.furnaces[`${rest[2]} ${rest[3]} ${rest[4]}`];
+    if (verb === 'data' && rest[0] === 'get' && rest[1] === 'block' && furnace) {
+      const items = typeof furnace === 'function' ? furnace() : furnace;
+      return `${rest[2]}, ${rest[3]}, ${rest[4]} has the following block data: [${items.map((item) => `{count: ${item.count}, Slot: ${item.Slot}b, id: "${item.id}"}`).join(', ')}]`;
+    }
     if (verb === 'data' && rest[0] === 'get' && rest[1] === 'block')
       return `${rest[2]}, ${rest[3]}, ${rest[4]} has the following block data: [${world.chest.map((item, slot) => `{count: ${item.count}, Slot: ${slot}b, id: "${item.id}"}`).join(', ')}]`;
     if (verb === 'data' && rest[0] === 'get' && rest.at(-1) === 'Inventory')
@@ -504,6 +513,13 @@ function fakeWorld({ start = { x: 0.5, y: -60, z: 0.5 } } = {}) {
             { id: 'minecraft:cobblestone', count: 5 },
             { id: 'minecraft:oak_log', count: 3 },
           ];
+    }
+    if (verb === 'setblock' && /^minecraft:furnace/.test(rest[3] || '')) {
+      const key = `${rest[0]} ${rest[1]} ${rest[2]}`;
+      world.blocks[key] = 'minecraft:furnace';
+      world.furnaces[key] = [...rest[3].matchAll(/Slot:(\d+)b,id:"([^"]+)",count:(\d+)/g)].map(
+        ([, Slot, id, count]) => ({ Slot: Number(Slot), id, count: Number(count) }),
+      );
     }
     if (verb === 'execute' && rest[0] === 'if' && rest[1] === 'block')
       return world.blocks[`${rest[2]} ${rest[3]} ${rest[4]}`] === rest[5] ? 'Test passed' : 'Test failed';
@@ -563,6 +579,10 @@ function fakeWorld({ start = { x: 0.5, y: -60, z: 0.5 } } = {}) {
   });
   world.console = serverConsole;
   world.state = () => ({
+    blocks: Object.entries(world.blocks).map(([key, name]) => {
+      const [x, y, z] = key.split(' ').map(Number);
+      return { name, x, y, z };
+    }),
     ...world.onObserve?.(),
     connected: true,
     mode: world.mode,
@@ -1642,6 +1662,343 @@ test('tool-loss-no-replacement passes on a clear failure with no further mining'
   assert.match(nearby.reason, /recovery fails clearly with no replacement/);
 });
 
+const SMELT_IDS = [
+  'smelt-exact',
+  'smelt-charcoal-logs',
+  'smelt-place-furnace',
+  'smelt-missing-fuel',
+  'smelt-no-furnace',
+  'smelt-furnace-in-use',
+  'smelt-cancel',
+  'smelt-stop',
+];
+
+test('smelt scenarios run in --fast on both backends, plan their furnace fixtures and add no release gate', () => {
+  for (const backend of ['bot', 'fabric']) {
+    const fast = parseOptions(['--fast', '--backend', backend]).scenarios.map(({ id }) => id);
+    for (const id of SMELT_IDS) assert.ok(fast.includes(id), `${backend} --fast runs ${id}`);
+  }
+  assert.deepEqual(scenarioIds.slice(-SMELT_IDS.length), SMELT_IDS);
+  const plan = buildPlan(parseOptions(['--dry-run', ...SMELT_IDS.flatMap((id) => ['--scenario', id])]));
+  const planned = (id) => plan.scenarios.find((entry) => entry.id === id);
+  const lane = (id) => laneOrigin(byId(id).lane).x;
+  const exact = planned('smelt-exact');
+  const x = lane('smelt-exact');
+  assert.ok(exact.fixture.includes(`setblock ${x + 2} -60 0 minecraft:furnace[facing=west]`));
+  assert.deepEqual(exact.prepare.slice(-2), [
+    `give ${BOT} minecraft:cobblestone 3`,
+    `give ${BOT} minecraft:oak_planks 2`,
+  ]);
+  assert.ok(exact.verify.includes(`data get block ${x + 2} -60 0 Items`));
+  assert.ok(exact.verify.includes(`execute if block ${x + 2} -60 0 minecraft:furnace`));
+  assert.deepEqual(planned('smelt-charcoal-logs').prepare.slice(-1), [`give ${BOT} minecraft:oak_log 7`]);
+  for (const id of ['smelt-place-furnace', 'smelt-no-furnace']) {
+    assert.ok(!planned(id).fixture.some((command) => command.includes('furnace')), id);
+    assert.equal(
+      planned(id).verify.filter((command) => /^execute if block -?\d+ -60 -?\d+ minecraft:furnace$/.test(command))
+        .length,
+      8,
+      `${id} reads the eight blocks beside the start`,
+    );
+  }
+  assert.ok(planned('smelt-place-furnace').prepare.includes(`give ${BOT} minecraft:furnace 1`));
+  assert.ok(!planned('smelt-no-furnace').prepare.some((command) => command.includes('furnace')));
+  assert.deepEqual(planned('smelt-missing-fuel').prepare.slice(-1), [`give ${BOT} minecraft:cobblestone 3`]);
+  assert.ok(
+    planned('smelt-furnace-in-use').fixture.includes(
+      `setblock ${lane('smelt-furnace-in-use') + 2} -60 0 minecraft:furnace[facing=west]{Items:[{Slot:2b,id:"minecraft:iron_ingot",count:64}]}`,
+    ),
+  );
+  assert.match(formatPlan(plan), /\[smelt-cancel\][\s\S]*\/v1\/cancel[\s\S]*\[smelt-stop\][\s\S]*mc-agent stop/);
+  // Experimental: the scenarios name the roadmap, never a release gate.
+  for (const id of SMELT_IDS) assert.match(byId(id).release.join(' '), /not a v0\.1 release gate/);
+  assert.doesNotMatch(JSON.stringify(ACCEPTANCE_GATES), /smelt/i);
+});
+
+/**
+ * Runs a smelt scenario against the fake world. `setup(world, furnace, clock)` returns the adapter behaviours;
+ * `furnace` is the fixture's furnace position (two blocks east of the start).
+ */
+async function runSmeltScenario(id, setup, options = {}) {
+  const scenario = byId(id);
+  const { x } = laneOrigin(scenario.lane);
+  const world = fakeWorld({ start: { x: x + 0.5, y: -60, z: 0.5 } });
+  const clock = { now: 0 };
+  const behaviors = setup(world, { x: x + 2, y: -60, z: 0 }, clock);
+  const deps = fakeDeps(world, { behaviors, clock });
+  deps.connect = async () =>
+    Object.assign(world.adapter(behaviors), { leaseId: 'lease-1', leaseError: null, acquire: async () => {} });
+  deps.startFabricClient = deps.startBot;
+  return runScenario(scenario, env(world, deps, options));
+}
+const place = ({ x, y, z }) => `${x} ${y} ${z}`;
+const finish = (world, status, message) => {
+  world.job = { status, message };
+  if (status === 'completed') return world.job;
+  throw new Error(message);
+};
+
+/** A backend that smelts instantly: input and fuel leave the inventory and every output arrives. */
+const smelts =
+  (used, { keep = 0, at } = {}) =>
+  (world, furnace) => ({
+    smelt: async ({ item, count }, { onProgress }) => {
+      for (const [name, amount] of Object.entries(used)) adjust(world, name, -amount);
+      for (let taken = 1; taken <= count - keep; taken++) {
+        adjust(world, item, 1);
+        if (taken < count) onProgress({ status: 'running', message: smeltMessages.progress(taken, count, item) });
+      }
+      // A backend that reports the whole smelt but left an output behind.
+      if (keep) world.furnaces[place(furnace)] = [{ Slot: 2, id: item, count: keep }];
+      return finish(world, 'completed', smeltMessages.done(count, item, at ?? furnace));
+    },
+  });
+
+test('smelt-exact and smelt-charcoal-logs pass only when the server shows every output taken and the furnace empty', async () => {
+  const stone = { 'minecraft:cobblestone': 3, 'minecraft:oak_planks': 2 };
+  const exact = await runSmeltScenario('smelt-exact', smelts(stone));
+  assert.equal(exact.status, 'pass', JSON.stringify(failedChecks(exact)));
+  assert.deepEqual(exact.observations.final.server.inventory, { 'minecraft:stone': 3 });
+  assert.deepEqual(exact.observations.final.server.furnace, { input: null, fuel: null, output: null });
+  const fabric = await runSmeltScenario('smelt-exact', smelts(stone), { backend: 'fabric' });
+  assert.equal(fabric.status, 'pass', JSON.stringify(failedChecks(fabric)));
+  const charcoal = await runSmeltScenario('smelt-charcoal-logs', smelts({ 'minecraft:oak_log': 7 }));
+  assert.equal(charcoal.status, 'pass', JSON.stringify(failedChecks(charcoal)));
+
+  // The job reports three, but one is still in the furnace.
+  const left = await runSmeltScenario('smelt-exact', smelts(stone, { keep: 1 }));
+  assert.deepEqual(failedChecks(left), [
+    'server inventory holds exactly the output: the input and fuel are used up',
+    'the furnace still stands and its three slots are empty',
+  ]);
+  // Fuel that was never used: the inventory is not exactly the output.
+  const unburned = await runSmeltScenario('smelt-exact', smelts({ 'minecraft:cobblestone': 3 }));
+  assert.deepEqual(failedChecks(unburned), [
+    'server inventory holds exactly the output: the input and fuel are used up',
+  ]);
+  // The message names another furnace.
+  const elsewhere = await runSmeltScenario('smelt-exact', smelts(stone, { at: { x: 1, y: 2, z: 3 } }));
+  assert.deepEqual(failedChecks(elsewhere), ['job completed and reports the amount and the furnace']);
+  // No progress was reported while the furnace ran.
+  const silent = await runSmeltScenario('smelt-exact', (world, furnace) => {
+    const { smelt } = smelts(stone)(world, furnace);
+    return { smelt: (action) => smelt(action, { onProgress: () => {} }) };
+  });
+  assert.deepEqual(failedChecks(silent), ['the running job reported each item as it was taken, in order']);
+});
+
+test('smelt-place-furnace passes only when the server shows the furnace at the block the job reported', async () => {
+  const placing =
+    ({ block = true, reported, keepFurnace = false } = {}) =>
+    (world) => ({
+      smelt: async ({ item, count }) => {
+        const { x } = laneOrigin(byId('smelt-place-furnace').lane);
+        const at = { x: x + 1, y: -60, z: 0 };
+        if (block) {
+          world.blocks[place(at)] = 'minecraft:furnace';
+          world.furnaces[place(at)] = [];
+        }
+        if (!keepFurnace) adjust(world, 'minecraft:furnace', -1);
+        adjust(world, 'minecraft:cobblestone', -1);
+        adjust(world, 'minecraft:oak_planks', -1);
+        adjust(world, item, 1);
+        const said = reported ?? at;
+        return finish(world, 'completed', smeltMessages.placed(said) + smeltMessages.done(count, item, said));
+      },
+    });
+  const passed = await runSmeltScenario('smelt-place-furnace', placing());
+  assert.equal(passed.status, 'pass', JSON.stringify(failedChecks(passed)));
+  assert.deepEqual(passed.observations.final.server.inventory, { 'minecraft:stone': 1 });
+  assert.equal(passed.observations.final.placed.block, true);
+
+  const missing = await runSmeltScenario('smelt-place-furnace', placing({ block: false }));
+  assert.deepEqual(failedChecks(missing), [
+    'exactly one furnace now stands beside the start, at the block the job reported',
+    'the placed furnace is empty',
+    'the bridge reports the placed furnace among nearby blocks',
+  ]);
+  const { x } = laneOrigin(byId('smelt-place-furnace').lane);
+  const wrong = await runSmeltScenario('smelt-place-furnace', placing({ reported: { x: x - 1, y: -60, z: 0 } }));
+  assert.ok(
+    failedChecks(wrong).includes('exactly one furnace now stands beside the start, at the block the job reported'),
+  );
+  const kept = await runSmeltScenario('smelt-place-furnace', placing({ keepFurnace: true }));
+  assert.deepEqual(failedChecks(kept), [
+    'server inventory holds one stone and nothing else: the furnace, cobblestone and plank are used',
+  ]);
+});
+
+test('smelt refusals pass on the exact sentence with the inventory, furnace and position untouched', async () => {
+  const FUEL = 'Missing fuel for 3 stone: need 1 coal or charcoal, or 2 planks or logs of one type beyond the input.';
+  const NONE = 'Smelting stone needs a furnace; none is within 16 blocks and none is held.';
+  const refuses =
+    (message, effect = () => {}) =>
+    (world, furnace) => ({
+      smelt: async () => {
+        effect(world, furnace);
+        return finish(world, 'failed', typeof message === 'function' ? message(furnace) : message);
+      },
+    });
+  const inUse = (furnace) => `The furnace at ${place(furnace)} is in use (64 iron_ingot). Empty it first.`;
+  for (const [id, message] of [
+    ['smelt-missing-fuel', FUEL],
+    ['smelt-no-furnace', NONE],
+    ['smelt-furnace-in-use', inUse],
+  ]) {
+    const passed = await runSmeltScenario(id, refuses(message));
+    assert.equal(passed.status, 'pass', `${id}: ${JSON.stringify(failedChecks(passed))}`);
+    const vague = await runSmeltScenario(id, refuses('Could not smelt.'));
+    assert.deepEqual(failedChecks(vague), ['job failed with the expected sentence'], id);
+  }
+  const fabric = await runSmeltScenario('smelt-furnace-in-use', refuses(inUse), { backend: 'fabric' });
+  assert.equal(fabric.status, 'pass', JSON.stringify(failedChecks(fabric)));
+
+  // The right sentence, but the player walked off first.
+  const walked = (world) => {
+    world.pos.x += 2;
+  };
+  for (const [id, message] of [
+    ['smelt-missing-fuel', FUEL],
+    ['smelt-no-furnace', NONE],
+  ])
+    assert.deepEqual(
+      failedChecks(await runSmeltScenario(id, refuses(message, walked))),
+      ['refused before moving: server Pos is unchanged'],
+      id,
+    );
+  // Walking up to the furnace in use is expected.
+  const near = await runSmeltScenario('smelt-furnace-in-use', refuses(inUse, walked));
+  assert.equal(near.status, 'pass', JSON.stringify(failedChecks(near)));
+  // The right sentence, but input went into the furnace.
+  const inserted = await runSmeltScenario(
+    'smelt-furnace-in-use',
+    refuses(inUse, (world, furnace) => {
+      adjust(world, 'minecraft:cobblestone', -3);
+      world.furnaces[place(furnace)].push({ Slot: 0, id: 'minecraft:cobblestone', count: 3 });
+    }),
+  );
+  assert.deepEqual(failedChecks(inserted), [
+    'server inventory is unchanged',
+    'the furnace holds exactly what it held before',
+  ]);
+  // A furnace placed although none was held.
+  const conjured = await runSmeltScenario(
+    'smelt-no-furnace',
+    refuses(NONE, (world, furnace) => {
+      world.blocks[`${furnace.x - 1} -60 0`] = 'minecraft:furnace';
+    }),
+  );
+  assert.deepEqual(failedChecks(conjured), ['no furnace was placed beside the start']);
+});
+
+/**
+ * A backend that loads the furnace, takes the first stone and then waits for cancel or stop. The furnace smelts its
+ * next stone 3 s after the interrupt. `said` builds the terminal message; `keepsTaking` takes that stone anyway.
+ */
+function interruptedSmelt({ said, keepsTaking = false, takeInputBack = false, manual = true } = {}) {
+  return (world, furnace, clock) => {
+    let interruptedAt = null;
+    let fail;
+    const end = (reason) => {
+      if (world.job?.status !== 'running') return;
+      interruptedAt = clock.now;
+      if (takeInputBack) adjust(world, 'minecraft:cobblestone', 2);
+      const progress = smeltMessages.interrupted({
+        loaded: true,
+        taken: 1,
+        count: 3,
+        item: 'minecraft:stone',
+        at: furnace,
+      });
+      world.job = { status: 'cancelled', message: said ? said(reason, progress) : `${reason} ${progress}` };
+      fail(new Error(reason));
+    };
+    const contents = () => {
+      if (interruptedAt === null || clock.now - interruptedAt < 3000)
+        return [
+          ...(takeInputBack ? [] : [{ Slot: 0, id: 'minecraft:cobblestone', count: 2 }]),
+          { Slot: 1, id: 'minecraft:oak_planks', count: 1 },
+        ];
+      if (keepsTaking && !world.inventory.some((item) => item.id === 'minecraft:stone' && item.count === 2))
+        adjust(world, 'minecraft:stone', 1);
+      return [
+        { Slot: 0, id: 'minecraft:cobblestone', count: 1 },
+        ...(keepsTaking ? [] : [{ Slot: 2, id: 'minecraft:stone', count: 1 }]),
+      ];
+    };
+    return {
+      smelt: async (_action, { onProgress }) => {
+        world.mode = 'agent';
+        world.furnaces[place(furnace)] = contents;
+        adjust(world, 'minecraft:cobblestone', -3);
+        adjust(world, 'minecraft:oak_planks', -2);
+        adjust(world, 'minecraft:stone', 1);
+        world.job = { status: 'running', message: smeltMessages.progress(1, 3, 'minecraft:stone') };
+        const interrupted = new Promise((_resolve, reject) => {
+          fail = reject;
+        });
+        onProgress(world.job);
+        return interrupted;
+      },
+      cancel: async () => end('Cancelled by agent.'),
+      cli: (args) => {
+        if (args[0] !== 'stop') return undefined;
+        if (manual) world.mode = 'manual';
+        end('Emergency stop requested.');
+        return { code: 0, stdout: '{"ok":true}', stderr: '' };
+      },
+    };
+  };
+}
+
+test('smelt-cancel and smelt-stop pass when the furnace keeps the rest and nothing more reaches the inventory', async () => {
+  for (const [id, backend] of [
+    ['smelt-cancel', 'bot'],
+    ['smelt-stop', 'bot'],
+    ['smelt-cancel', 'fabric'],
+    ['smelt-stop', 'fabric'],
+  ]) {
+    const record = await runSmeltScenario(id, interruptedSmelt(), { backend });
+    assert.equal(record.status, 'pass', `${id} ${backend}: ${JSON.stringify(failedChecks(record))}`);
+    assert.deepEqual(record.observations.settled.server.inventory, { 'minecraft:stone': 1 });
+    assert.deepEqual(record.observations.later.server.furnace, {
+      input: { id: 'minecraft:cobblestone', count: 1 },
+      fuel: null,
+      output: { id: 'minecraft:stone', count: 1 },
+    });
+    assert.match(
+      record.observations.settled.job.message,
+      id === 'smelt-cancel'
+        ? /^Cancelled by agent\. Smelted 1 of 3 stone\. The furnace at \d+ -60 0 still holds the other 2, smelted or not, and any unburned fuel\.$/
+        : /^Emergency stop requested\. Smelted 1 of 3 stone\. The furnace at \d+ -60 0 still holds the other 2, smelted or not, and any unburned fuel\.$/,
+    );
+  }
+});
+
+test('smelt-cancel and smelt-stop fail when the interrupted smelt goes on, loses items or hides its progress', async () => {
+  const taking = await runSmeltScenario('smelt-cancel', interruptedSmelt({ keepsTaking: true }));
+  assert.deepEqual(failedChecks(taking), [
+    'the furnace smelted its next stone on its own and nothing more reached the inventory',
+  ]);
+  const bare = await runSmeltScenario('smelt-stop', interruptedSmelt({ said: (reason) => reason }));
+  assert.deepEqual(failedChecks(bare), [
+    'the job message is the reason followed by what was taken and what the furnace keeps',
+  ]);
+  const emptied = await runSmeltScenario('smelt-cancel', interruptedSmelt({ takeInputBack: true }));
+  assert.ok(
+    failedChecks(emptied).includes(
+      'inventory and furnace account for every input item; no cobblestone or planks came back',
+    ),
+  );
+  const held = await runSmeltScenario('smelt-stop', interruptedSmelt({ manual: false }));
+  assert.deepEqual(failedChecks(held), ['emergency stop returned control (mode manual)']);
+  // The smelt finished before the interrupt could land: nothing was interrupted.
+  const stone = { 'minecraft:cobblestone': 3, 'minecraft:oak_planks': 2 };
+  const early = await runSmeltScenario('smelt-cancel', smelts(stone));
+  assert.equal(early.status, 'fail');
+  assert.ok(failedChecks(early).includes('job cancelled, not failed or completed'));
+});
+
 test('low-health-retreat passes when the server confirms the retreat home and fails when the player stays away', async () => {
   const scenario = byId('low-health-retreat');
   const { x } = laneOrigin(scenario.lane);
@@ -2148,6 +2505,7 @@ test('--fast dry-run includes short offline scenarios and excludes pits and mode
       'criteria-waypoint',
       'criteria-total-at-waypoint',
       'criteria-time-budget',
+      ...SMELT_IDS,
     ],
   );
   assert.throws(() => parseOptions(['--fast', '--all']), /Choose only one/);
