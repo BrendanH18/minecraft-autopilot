@@ -1065,6 +1065,25 @@ test('collect --ensure-pickaxe obtains a pickaxe through the CLI and fails befor
   assert.equal(harness.observe().mode, 'manual');
 });
 
+test('pickaxe setup only frees full inventory slots with --store-when-full', async (t) => {
+  const { driver, discoveryPath } = await fullDemo(t);
+  driver.chest.items = [{ name: STONE, count: 1 }];
+  const args = ['--bridge', discoveryPath, 'collect', 'cobblestone', '5', '--ensure-pickaxe'];
+  const full = await cli(args);
+  assert.equal(full.code, 1);
+  assert.match(full.stderr, /Inventory full; withdrew 0 of 1 stone_pickaxe/);
+  assert.deepEqual(driver.chest.items, [{ name: STONE, count: 1 }]);
+
+  const result = await cli([...args, '--store-when-full']);
+  assert.equal(result.code, 0, result.stderr);
+  assert.equal(result.json.storeTrips, 1);
+  assert.equal(result.json.stored, 20 * 64);
+  assert.deepEqual(driver.chest.items, [{ name: COBBLE, count: 20 * 64 }]);
+  assert.equal(result.json.initialPickaxe.pickaxe, STONE);
+  assert.equal(result.json.collected, 5);
+  assert.equal(held(driver, COBBLE), 5);
+});
+
 test('MCP minecraft_action takes optional collect recovery outside the bridge action', {
   timeout: 15_000,
 }, async (t) => {

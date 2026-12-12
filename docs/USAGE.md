@@ -186,7 +186,9 @@ npm start -- collect cobblestone 64 --store-when-full --replace-tool
   blocks, then collects the remainder. Whole stacks free whole slots, so one trip usually finishes
   the job; storing only the newly collected items would free no slot. Items of that kind held
   before the command are stored too, and the report counts them in `stored`. Other items are
-  never stored. At most 3 store trips are made.
+  never stored. If a pickaxe withdrawal fails because the inventory is full, the agent can also
+  store held cobblestone before retrying the withdrawal. Setup and mining share the same limit
+  of three storage trips.
 - `--ensure-pickaxe` gets a pickaxe before mining cobblestone if you start without one. If it
   can't get one, the command stops before mining. It skips setup for all other blocks.
 - `--replace-tool` gets one replacement if your last pickaxe breaks during collection and you

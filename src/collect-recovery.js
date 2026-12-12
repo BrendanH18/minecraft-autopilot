@@ -227,6 +227,10 @@ export async function collectWithRecovery(
   };
 
   async function store(current, cause) {
+    if (report.storeTrips >= MAX_STORE_TRIPS)
+      throw fail(`${cause.message} The inventory filled again after ${plural(MAX_STORE_TRIPS, 'store trip')}.`, {
+        cause,
+      });
     const amount = held(current, block);
     if (!amount)
       throw fail(`${cause.message} No ${name} is held to store; storing other items is not attempted.`, { cause });
@@ -258,13 +262,12 @@ export async function collectWithRecovery(
     else report.initialPickaxe = tool;
     const reason = cause?.message ?? 'A pickaxe is required to collect cobblestone.';
     const kind = cause ? 'replacement ' : '';
-    const targetBefore = held(current, block);
     let state = current;
     // Withdraw first: the action prefers a container last seen holding the named pickaxe; an unopened one is opened
     // by asking it for the type that broke (or stone at the start), and its contents steer the next attempt.
     const reasons = [];
-    // A pickaxe the agent's rules refuse, or one a withdrawal from its known container failed to get, is not asked for
-    // again. A probe of unopened storage doesn't count: a later probe may find that type in another container.
+    // Skip failed requests from known storage unless a deposit freed space for a retry.
+    // Probes of unopened storage don't count because another container may hold the same type.
     const tried = new Set();
     const allowed = (pickaxe) =>
       !tried.has(pickaxe) && !refuse?.(normalizeAction({ type: 'withdraw', item: pickaxe, count: 1 }));
@@ -297,7 +300,6 @@ export async function collectWithRecovery(
         reasons.push('no pickaxe the task allows is left to ask storage for');
         break;
       }
-      if (known) tried.add(item);
       beforeStep?.(state);
       log(`Withdrawing a ${short(item)} from storage.`);
       const { job, error } = await step('withdraw', { item, count: 1 });
@@ -305,7 +307,7 @@ export async function collectWithRecovery(
         state = await controlled();
         if (heldPickaxes(state).length) {
           Object.assign(tool, { pickaxe: item, source: 'storage', container: job?.container ?? null });
-          return finish(state);
+          return state;
         }
         reasons.push(`the withdrawal of a ${short(item)} left no pickaxe held`);
         break;
@@ -313,6 +315,15 @@ export async function collectWithRecovery(
       tool.attempts.push({ item, message: error.message });
       reasons.push(error.message.replace(/\.$/, ''));
       state = await afterFailure(error);
+      // No room for the tool. Free slots only if we can retry the withdrawal within its existing budget.
+      if (
+        options?.storeWhenFull &&
+        attempt + 1 < MAX_WITHDRAW_ATTEMPTS &&
+        error.message.startsWith('Inventory full; withdrew 0 of 1 ') &&
+        held(state, block)
+      ) {
+        state = await store(state, error);
+      } else if (known) tried.add(item);
     }
     const plan = replacementCraftPlan(state.inventory);
     if (!plan.pickaxe)
@@ -321,6 +332,7 @@ export async function collectWithRecovery(
         { cause },
       );
     log(`Crafting a ${kind}${short(plan.pickaxe)}.`);
+    const targetBefore = held(state, block);
     const crafted = [];
     for (const { item, count } of plan.steps) {
       if (crafted.length) state = await controlled();
@@ -340,15 +352,11 @@ export async function collectWithRecovery(
     if (!held(state, plan.pickaxe))
       throw fail(`${reason} The crafted ${short(plan.pickaxe)} is not in the inventory.`, { cause });
     tool.pickaxe = plan.pickaxe;
-    return finish(state);
-
-    function finish(after) {
-      // Crafting a stone pickaxe can use the cobblestone being collected.
-      const used = Math.max(0, targetBefore - held(after, block));
-      consumed += used;
-      if (used) tool.consumed = used;
-      return after;
-    }
+    // Only crafting consumes cobblestone. Stacks stored to make room for a withdrawal still count.
+    const used = Math.max(0, targetBefore - held(state, block));
+    consumed += used;
+    if (used) tool.consumed = used;
+    return state;
   }
 
   try {
@@ -388,10 +396,6 @@ export async function collectWithRecovery(
       if (/could not return to the starting point/i.test(error.message)) throw fail(error.message, { cause: error });
       state = await afterFailure(error);
       if (options?.storeWhenFull && isInventoryFull(error.message)) {
-        if (report.storeTrips >= MAX_STORE_TRIPS)
-          throw fail(`${error.message} The inventory filled again after ${plural(MAX_STORE_TRIPS, 'store trip')}.`, {
-            cause: error,
-          });
         state = await store(state, error);
         continue;
       }
