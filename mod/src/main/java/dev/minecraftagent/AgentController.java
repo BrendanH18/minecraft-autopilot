@@ -185,6 +185,7 @@ public final class AgentController {
         double wait = 0;
         Item depositItem = null;
         CraftingRecipes.Recipe recipe = null;
+        SmeltingRecipes.Recipe smelt = null;
         List<BlockPos> inspectTargets = null;
         switch (type) {
             case "goto":
@@ -244,6 +245,17 @@ public final class AgentController {
                 count = integer(requested, "count", 1, CraftingRecipes.MAX_COUNT);
                 break;
             }
+            case "smelt": {
+                String name = string(requested, "item");
+                if (!name.matches("(?:minecraft:)?[a-z0-9_]{1,100}"))
+                    throw new IllegalArgumentException("Invalid item identifier.");
+                smelt = SmeltingRecipes.get(name);
+                if (smelt == null)
+                    throw new IllegalArgumentException("Not a supported smelting output. Smeltable: "
+                            + String.join(", ", SmeltingRecipes.outputs()));
+                count = integer(requested, "count", 1, SmeltingRecipes.MAX_COUNT);
+                break;
+            }
             case "inspect_storage":
                 if (requested.has("containers")) inspectTargets = containerPositions(requested.get("containers"));
                 break;
@@ -263,7 +275,12 @@ public final class AgentController {
         job.addProperty("status", "running");
         job.addProperty("message", "Started " + type);
         jobStarted = System.nanoTime();
-        timing.start(jobStarted, type.equals("wait") ? (long) (wait * 1e9) + 5_000_000_000L : 180_000_000_000L);
+        // A furnace takes 10 s for each item, so a smelt's budget grows with its count.
+        timing.start(
+                jobStarted,
+                type.equals("wait")
+                        ? (long) (wait * 1e9) + 5_000_000_000L
+                        : type.equals("smelt") ? SmeltingRecipes.budgetNanos(count) : 180_000_000_000L);
         destination = goal;
         returning = false;
         collectionReturn = null;
@@ -312,6 +329,9 @@ public final class AgentController {
                 case "craft":
                     storage.beginCraft(identity(), recipe, count);
                     break;
+                case "smelt":
+                    storage.beginSmelt(identity(), smelt, count);
+                    break;
                 case "inspect_storage":
                     storage.beginInspect(identity(), inspectTargets);
                     break;
@@ -344,7 +364,7 @@ public final class AgentController {
             return;
         }
         if (storage.screenClosedByPlayer()) {
-            release("Storage screen was closed or replaced. Control returned to the player.");
+            release(storage.screenName() + " screen was closed or replaced. Control returned to the player.");
             return;
         }
         if (client.isPaused() || (client.currentScreen != null && !storage.ownsScreen())) {
@@ -521,9 +541,15 @@ public final class AgentController {
             case "deposit":
             case "withdraw":
             case "craft":
+            case "smelt":
             case "inspect_storage": {
                 FabricStorage.Result result = storage.tick(now);
                 if (result != null) finish(result.success() ? "completed" : "failed", result.message());
+                else {
+                    // A smelt runs for a long time with its furnace open; its message says how far it is.
+                    String progress = storage.progressMessage();
+                    if (progress != null) job.addProperty("message", progress);
+                }
                 break;
             }
         }
@@ -574,7 +600,7 @@ public final class AgentController {
         return switch (type) {
             case "goto", "home" -> destination;
             case "collect" -> returning ? collectStart : null;
-            case "deposit", "withdraw", "craft", "inspect_storage" -> storage.navigationTarget();
+            case "deposit", "withdraw", "craft", "smelt", "inspect_storage" -> storage.navigationTarget();
             default -> null;
         };
     }
@@ -1044,8 +1070,10 @@ public final class AgentController {
                 if (!client.world.isChunkLoaded(pos)) continue;
                 Block block = client.world.getBlockState(pos).getBlock();
                 String name = Registries.BLOCK.getId(block).getPath();
-                // Crafting tables are reported too, so a planner can see where table recipes will be crafted.
-                if (!(COLLECT_DROPS.containsKey(name) || name.equals("crafting_table"))
+                // Crafting tables and furnaces are reported too, so a planner can see where table recipes will be
+                // crafted and where a smelt will run. A lit furnace is the same block; blast furnaces and smokers
+                // are not used.
+                if (!(COLLECT_DROPS.containsKey(name) || name.equals("crafting_table") || name.equals("furnace"))
                         || found.getOrDefault(name, 0) >= 3) continue;
                 JsonObject entry = position(pos);
                 entry.addProperty("name", "minecraft:" + name);

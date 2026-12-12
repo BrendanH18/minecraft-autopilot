@@ -23,6 +23,10 @@ public final class StoragePackets {
         if (storage != null) storage.screenOpened();
     }
 
+    public static void screenClosed(int syncId) {
+        if (storage != null) storage.screenClosed(syncId);
+    }
+
     public static void interactionSent(int sequence) {
         if (storage != null && storage.agentOpening()) storage.interactionSent(sequence);
     }
