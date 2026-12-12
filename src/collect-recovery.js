@@ -3,7 +3,7 @@
 // Between steps it rechecks the abort signal, the lease, and the control mode, so cancel, stop, F8, expiry, and death
 // end the whole sequence and no step starts after control returns to the player.
 import { setTimeout as delay } from 'node:timers/promises';
-import { distanceTo } from './cli-views.js';
+import { distanceTo, inventoryView } from './cli-views.js';
 import { normalizeAction } from './protocol.js';
 import { describeMissing, PLANKS, previewCraft, RECIPES, STONE_MATERIALS } from './recipes.js';
 
@@ -315,13 +315,14 @@ export async function collectWithRecovery(
       tool.attempts.push({ item, message: error.message });
       reasons.push(error.message.replace(/\.$/, ''));
       state = await afterFailure(error);
-      // No room for the tool. Free slots only if we can retry the withdrawal within its existing budget.
-      if (
-        options?.storeWhenFull &&
-        attempt + 1 < MAX_WITHDRAW_ATTEMPTS &&
-        error.message.startsWith('Inventory full; withdrew 0 of 1 ') &&
-        held(state, block)
-      ) {
+      if (error.message.startsWith('Inventory full; withdrew 0 of 1 ')) {
+        // A deposit must free a slot for the pickaxe and another for drops. Otherwise keep the ingredients for crafting.
+        if (
+          !options?.storeWhenFull ||
+          attempt + 1 >= MAX_WITHDRAW_ATTEMPTS ||
+          inventoryView(state, { item: block }).occupiedSlots < 2
+        )
+          break;
         state = await store(state, error);
       } else if (known) tried.add(item);
     }

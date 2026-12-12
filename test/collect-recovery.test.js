@@ -1084,6 +1084,30 @@ test('pickaxe setup only frees full inventory slots with --store-when-full', asy
   assert.equal(held(driver, COBBLE), 5);
 });
 
+test('setup keeps a single cobblestone stack for crafting when a withdrawal would leave no mining room', async (t) => {
+  const { driver, discoveryPath } = await fullDemo(t);
+  driver.inventory = Array.from({ length: 34 }, (_, slot) => ({ slot, name: 'minecraft:dirt', count: 64 }));
+  driver.inventory.push({ slot: 34, name: COBBLE, count: 3 }, { slot: 35, name: 'minecraft:stick', count: 2 });
+  driver.chest.items = [{ name: STONE, count: 1 }];
+  driver.craftingTable = { x: 1, y: 64, z: 0 };
+
+  const result = await cli([
+    '--bridge',
+    discoveryPath,
+    'collect',
+    'cobblestone',
+    '5',
+    '--ensure-pickaxe',
+    '--store-when-full',
+  ]);
+  assert.equal(result.code, 0, result.stderr);
+  assert.equal(result.json.storeTrips, 0);
+  assert.deepEqual(driver.chest.items, [{ name: STONE, count: 1 }]);
+  assert.equal(result.json.initialPickaxe.source, 'crafted');
+  assert.equal(result.json.collected, 8);
+  assert.equal(held(driver, COBBLE), 8);
+});
+
 test('MCP minecraft_action takes optional collect recovery outside the bridge action', {
   timeout: 15_000,
 }, async (t) => {
