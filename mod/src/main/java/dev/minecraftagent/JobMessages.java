@@ -19,6 +19,10 @@ final class JobMessages {
         return id.replaceFirst("^minecraft:", "");
     }
 
+    static String unconfirmed(int pending) {
+        return pending > 0 ? " Up to " + pending + " more unconfirmed." : "";
+    }
+
     /** {@code chest at 674 -60 0}. */
     static String where(String block, int x, int y, int z) {
         return shortId(block) + " at " + x + " " + y + " " + z;

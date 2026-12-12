@@ -22,6 +22,8 @@ const GOAL = 'Walk east along the lane.';
 export const MODEL = 'scripted-acceptance-planner';
 // Held logs for storage scenarios: five stacks, so a takeover lands between stacks with some still to move.
 const STACKS = 5;
+// With a 20-tick hold per stack, a transfer still has work left when the lease expires.
+const EXPIRY_STACKS = 12;
 // Food is lowered to this before eating. A released session never eats on its own; a session that keeps control
 // (cancel) would start the automatic eating reflex at 16 or less, so cancel-eat stops above it.
 const HUNGRY = 12;
@@ -48,7 +50,7 @@ const center = (p) => ({ x: p.x + 0.5, y: p.y, z: p.z + 0.5 });
  * The fixture for one scenario: a cleared 64-block lane with a start, a walk target 40 blocks east, and what the
  * activity needs (trees, two sand blocks, a double chest, a crafting table, food, or a Nether landing pad).
  */
-export function takeoverPlan({ bot, lane }, fixture) {
+export function takeoverPlan({ bot, lane }, fixture, { stacks = STACKS, planks = 64 } = {}) {
   const o = laneOrigin(lane);
   const start = center(point(o, 0, STAND, 0));
   const far = point(o, 40, STAND, 0);
@@ -147,7 +149,7 @@ export function takeoverPlan({ bot, lane }, fixture) {
     case 'withdraw': {
       const stock =
         fixture === 'withdraw'
-          ? Array.from({ length: STACKS }, (_, slot) => `{Slot:${slot}b,id:"${LOG}",count:64}`).join(',')
+          ? Array.from({ length: stacks }, (_, slot) => `{Slot:${slot}b,id:"${LOG}",count:64}`).join(',')
           : '';
       plan.points.chest = chest;
       plan.containers = [chest, otherHalf];
@@ -156,14 +158,13 @@ export function takeoverPlan({ bot, lane }, fixture) {
         `setblock ${otherHalf.x} ${otherHalf.y} ${otherHalf.z} minecraft:chest[facing=west,type=right]`,
       );
       plan.reads.push(`data get block ${otherHalf.x} ${otherHalf.y} ${otherHalf.z} Items`);
-      if (fixture === 'deposit') plan.prepare.push(`give ${bot} ${LOG} ${STACKS * 64}`);
+      if (fixture === 'deposit') plan.prepare.push(`give ${bot} ${LOG} ${stacks * 64}`);
       break;
     }
     case 'table':
-    case 'table-32':
       plan.points.table = chest;
       plan.fixture.push(`setblock ${chest.x} ${chest.y} ${chest.z} minecraft:crafting_table`);
-      plan.prepare.push(`give ${bot} ${PLANKS} ${fixture === 'table-32' ? 32 : 64}`);
+      plan.prepare.push(`give ${bot} ${PLANKS} ${planks}`);
       break;
     case 'grid':
       plan.prepare.push(`give ${bot} ${LOG} 16`);
@@ -381,12 +382,43 @@ const TABLE = [
   },
   {
     id: 'takeover-while-stopping-craft',
-    fixture: 'table-32',
+    fixture: 'table',
+    planks: 32,
     activity: 'craft-table-4',
     trigger: 'stop-held',
     release: 'withdrawCraft',
   },
   { id: 'f8-goto-stuck', fixture: 'enclosed', activity: 'goto-stuck', trigger: 'f8', release: 'takeover' },
+  {
+    id: 'expiry-deposit',
+    fixture: 'deposit',
+    activity: 'deposit',
+    trigger: 'suspend',
+    release: 'deposits',
+    stacks: EXPIRY_STACKS,
+    storageStepDelayTicks: STORAGE_STEP_DELAY_TICKS,
+    expiryCommand: ['deposit', 'oak_log'],
+  },
+  {
+    id: 'expiry-withdraw',
+    fixture: 'withdraw',
+    activity: 'withdraw',
+    trigger: 'suspend',
+    release: 'withdrawCraft',
+    stacks: EXPIRY_STACKS,
+    storageStepDelayTicks: STORAGE_STEP_DELAY_TICKS,
+    expiryCommand: ['withdraw', 'oak_log'],
+  },
+  {
+    id: 'expiry-craft',
+    fixture: 'table',
+    activity: 'craft-table',
+    trigger: 'suspend',
+    release: 'withdrawCraft',
+    // Each chest takes at least three client ticks, so 64 crafts outlast the 8 s lease even at 20 tps.
+    planks: 512,
+    expiryCommand: ['craft', 'chest', '64'],
+  },
 ];
 
 /** Checklist items the runner leaves to a person, and why. */
@@ -433,9 +465,14 @@ function heldSteps(spec, plan) {
   return lines;
 }
 
+const activityText = (spec, plan) =>
+  spec.expiryCommand
+    ? `second process: mc-agent ${spec.expiryCommand.join(' ')}`
+    : ACTIVITIES[spec.activity].text(plan, spec);
+
 function steps(spec, plan) {
   if (spec.trigger === 'stop-held') return heldSteps(spec, plan);
-  const activity = ACTIVITIES[spec.activity].text(plan, spec);
+  const activity = activityText(spec, plan);
   const trigger = TRIGGERS[spec.trigger].text({ ...plan, bot: plan.bot });
   const lines = [activity, `${READY_TEXT[spec.activity]}: ${trigger}`];
   if (spec.storageStepDelayTicks)
@@ -448,12 +485,19 @@ function steps(spec, plan) {
         ? 'let the held model request answer, then after 3 s press Escape to close the screen'
         : 'after 3 s, press Escape to close the screen',
     );
-  if (spec.trigger === 'suspend')
+  if (spec.activity === 'idle-cli')
     lines.push('during the suspension: mc-agent job from a third process; then SIGCONT and let the model answer');
   if (spec.trigger === 'death') lines.push('after the refusal: press Tab and Enter on the death screen to respawn');
-  lines.push('independent reads 1 s after the transition and 5 s later');
   const { next, mode } = lifecycleById.get(spec.id).expect;
-  if (mode === 'manual') lines.push('old lease: /v1/control heartbeat and /v1/actions must be refused');
+  if (spec.expiryCommand)
+    lines.push(
+      'during the suspension: compare partial progress in mc-agent job with independent server reads after expiry',
+      'SIGCONT the CLI with its old lease, then repeat the server reads 5 s later and check that nothing resumed',
+    );
+  else {
+    lines.push('independent reads 1 s after the transition and 5 s later');
+    if (mode === 'manual') lines.push('old lease: /v1/control heartbeat and /v1/actions must be refused');
+  }
   if (next.refused) lines.push('a new session must be refused while the player cannot play');
   if (spec.trigger === 'kick') lines.push(...REJOIN_STEPS);
   if (next.lease === 'same') lines.push('the same lease then runs wait 1');
@@ -477,7 +521,7 @@ export const takeoverScenarios = TABLE.map((spec, index) => {
     spec,
     ...(spec.storageStepDelayTicks && { storageStepDelayTicks: spec.storageStepDelayTicks }),
     release: [RELEASE_TAKEOVER[spec.release]],
-    plan: (input) => ({ ...takeoverPlan(input, spec.fixture), bot: input.bot }),
+    plan: (input) => ({ ...takeoverPlan(input, spec.fixture, spec), bot: input.bot }),
     during: (plan) => TRIGGERS[spec.trigger].during?.(plan) ?? [],
     actions: (plan) => steps(spec, plan),
     expect: [
@@ -599,6 +643,12 @@ async function lowerFood(ctx, plan, target) {
   }
 }
 
+function expiryProgress(type, inventory) {
+  if (type === 'craft') return inventory[CHEST] ?? 0;
+  const logs = inventory[LOG] ?? 0;
+  return type === 'deposit' ? EXPIRY_STACKS * 64 - logs : logs;
+}
+
 /** Starts the activity; returns the handle the trigger and checks use. */
 async function startActivity(ctx, plan, spec, session) {
   const { activity } = spec;
@@ -687,6 +737,26 @@ async function startActivity(ctx, plan, spec, session) {
       settled: cli.exited,
       finish: () => cli.exited,
       ready: () => moving(ctx, start),
+    };
+  }
+  if (spec.expiryCommand) {
+    const [type] = spec.expiryCommand;
+    const cli = ctx.cli.start(spec.expiryCommand);
+    session.cleanups.push(() => cli.stop());
+    return {
+      cli,
+      settled: cli.exited,
+      ready: () =>
+        poll(
+          ctx,
+          async () => {
+            const { job, mode } = await ctx.bridge.observe();
+            if (job?.type !== type || mode !== 'agent' || job.status !== 'running') return { ok: false, job };
+            const moved = expiryProgress(type, itemTotals(await ctx.server.inventory()));
+            return { ok: moved > 0 && moved < (type === 'craft' ? 64 : EXPIRY_STACKS * 64), job, moved };
+          },
+          { timeoutMs: 30_000 },
+        ),
     };
   }
   const actions = {
@@ -1009,6 +1079,50 @@ async function rejoinChecks(ctx, plan, expect, { jobId, leaseId, handle, atKick 
   return true;
 }
 
+// The last stack (or one craft) can already be on the server while the client still awaits confirmation.
+async function checkExpiry(ctx, type, jobId, baseline, first, state) {
+  const output = await ctx.step('mc-agent job while the controlling CLI is suspended', () => ctx.cli.run(['job']));
+  const report = parseJson(output.stdout);
+  const message = report?.job?.message ?? '';
+  ctx.check(
+    'mc-agent job shows manual control and the same lease-expired cancellation before SIGCONT',
+    output.code === 0 &&
+      nothingResumed(jobId, report) &&
+      report.job?.type === type &&
+      state.job?.id === jobId &&
+      state.job.message === message &&
+      /lease expired/i.test(message),
+    { output },
+  );
+
+  const craft = type === 'craft';
+  const total = craft ? 64 : EXPIRY_STACKS * 64;
+  const moved = expiryProgress(type, first.inventory);
+  const stored = (read) => read.containers.reduce((sum, items) => sum + (items[LOG] ?? 0), 0);
+  const conserved = craft
+    ? baseline.inventory[PLANKS] === total * 8 && first.inventory[PLANKS] + moved * 8 === total * 8
+    : stored(baseline) === (type === 'deposit' ? 0 : total) && stored(first) + first.inventory[LOG] === total;
+  ctx.check(
+    'independently: partial progress at expiry, with all inputs and outputs accounted for',
+    expiryProgress(type, baseline.inventory) === 0 && moved > 0 && moved < total && conserved,
+    { baseline, first, moved, total },
+  );
+
+  const pattern = {
+    deposit: /Confirmed deposited: (\d+) of (\d+) oak_log\. Up to (64) more unconfirmed\.$/,
+    withdraw: /Confirmed withdrawn: (\d+) of (\d+) oak_log\. Up to (64) more unconfirmed\.$/,
+    craft: /Crafted (\d+) of (\d+) chest \(client estimate\)\.(?: Up to (1) more unconfirmed\.)?$/,
+  }[type];
+  const match = pattern.exec(message);
+  const done = Number(match?.[1]);
+  const pending = Number(match?.[3] ?? 0);
+  ctx.check(
+    'the job reports the right item and quota, with at most the unconfirmed batch outstanding',
+    Number(match?.[2]) === total && done > 0 && done <= moved && moved <= done + pending && (craft || done % 64 === 0),
+    { message, moved, total },
+  );
+}
+
 /** One scripted checklist item: start → reach the interrupt point → transition → independent halts → next session. */
 async function runTakeover(ctx, plan, spec, lifecycle) {
   const { expect } = lifecycle;
@@ -1022,9 +1136,7 @@ async function runTakeover(ctx, plan, spec, lifecycle) {
       if (spec.activity === 'eat')
         await ctx.step(`lower food to ${spec.food} or less`, () => lowerFood(ctx, plan, spec.food));
       baseline = await ctx.step('independent baseline before the command', () => reads(ctx, plan, expect.halts));
-      handle = await ctx.step(ACTIVITIES[spec.activity].text(plan, spec), () =>
-        startActivity(ctx, plan, spec, session),
-      );
+      handle = await ctx.step(activityText(spec, plan), () => startActivity(ctx, plan, spec, session));
       ready = await ctx.step(`wait until ${READY_TEXT[spec.activity]}`, () => handle.ready());
       jobId = ready.job?.id ?? null;
       leaseId = handle.adapter?.leaseId ?? null;
@@ -1120,6 +1232,14 @@ async function runTakeover(ctx, plan, spec, lifecycle) {
       reads(ctx, plan, expect.halts, { offline }),
     );
     const stateFirst = await ctx.bridge.observe();
+    if (spec.expiryCommand) {
+      await checkExpiry(ctx, spec.expiryCommand[0], jobId, baseline, first, stateFirst);
+      outcome = await ctx.step('SIGCONT the interrupted CLI after lease expiry', async () => {
+        const resumed = handle.cli.resume();
+        const exit = await settleWithin(ctx, handle.settled, 10_000, () => ({ pending: true }));
+        return { resumed, exit };
+      });
+    }
     await ctx.sleep(5000);
     const last = await ctx.step('independent reads 5 s later', () => reads(ctx, plan, expect.halts, { offline }));
     const state = await ctx.bridge.observe();
@@ -1214,6 +1334,15 @@ async function runTakeover(ctx, plan, spec, lifecycle) {
           outcome.code !== 0 &&
           /Control (?:returned to the player|was released)/.test(outcome.stderr),
         { outcome },
+      );
+    else if (spec.expiryCommand)
+      ctx.check(
+        'the resumed CLI exits with an error and the cancelled job and player inventory stay unchanged',
+        outcome.resumed &&
+          outcome.exit.code === 1 &&
+          state.job?.message === stateFirst.job?.message &&
+          sameTotals(first.inventory, last.inventory),
+        { outcome, first: first.inventory, last: last.inventory },
       );
     else if (handle.cli) {
       const settled = await Promise.race([handle.settled, ctx.sleep(10_000).then(() => ({ pending: true }))]);

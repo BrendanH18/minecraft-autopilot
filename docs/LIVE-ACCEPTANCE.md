@@ -497,6 +497,7 @@ Each scenario has the checklist item's id (`f8-idle`, `menu-collect`,
 npm run acceptance:fabric -- --dry-run --takeover
 scripts/boat-check.sh --fetch .runtime/live-acceptance -- npm run acceptance:fabric -- --accept-eula --takeover
 scripts/boat-check.sh --fetch .runtime/live-acceptance -- npm run acceptance:fabric -- --accept-eula --scenario f8-collect --scenario stop-goto
+scripts/boat-check.sh --fetch .runtime/live-acceptance -- npm run acceptance:fabric -- --accept-eula --scenario expiry-deposit --scenario expiry-withdraw --scenario expiry-craft
 ```
 
 - **How the transitions happen.** Keys are real X key presses: `xdotool`
@@ -516,6 +517,17 @@ scripts/boat-check.sh --fetch .runtime/live-acceptance -- npm run acceptance:fab
   Nether or fill the last inventory slot. In `tool-loss-collect` nothing is
   sent: the wooden pickaxe it is given, with two uses left, breaks on its own
   as it mines the second of five cobblestone blocks.
+- **Lease expiry during storage and crafting.** `expiry-deposit` and
+  `expiry-withdraw` transfer 12 stacks of oak logs between the player and a
+  double chest. `expiry-craft` starts with 512 planks and requests 64 chests.
+  Once the server shows partial progress, the runner suspends the controlling
+  CLI with SIGSTOP and lets its eight-second lease expire. A separate
+  `mc-agent job` must show manual control and a cancelled job that names
+  lease expiry. The runner compares the reported progress, including any
+  unconfirmed items, with the server inventory and both chest halves for
+  transfers. After SIGCONT, the old CLI must leave control with the player
+  and item counts must stay unchanged for five seconds. Use the
+  [expiry fixtures](#fabric-fixtures) for the normal launcher session.
 - **A pausable proxy for the server's replies.** The takeover scenarios' client
   joins through a loopback TCP forwarder
   ([`scripts/live-acceptance/proxy.js`](../scripts/live-acceptance/proxy.js))
@@ -535,12 +547,15 @@ scripts/boat-check.sh --fetch .runtime/live-acceptance -- npm run acceptance:fab
   5 s later must match. If the click is never seen awaiting the server, or
   `stopping` never appears, the scenario fails with a check named
   `not observed: ...`; it never passes without seeing the window.
-- **What is checked.** The bridge mode and job message from the lifecycle
-  table; independent `data get` reads 1 s after the transition and 5 s later
-  (position, inventory, `foodLevel`, `Dimension`, both halves of the chest);
-  that the old lease can neither heartbeat nor act; and that a new session is
-  refused while the player is dead or disconnected, runs only when explicitly
-  started (`wait 1`), or, after a cancel, that the same lease goes on. After
+- **What is checked.** The runner checks the bridge mode and job message
+  against the lifecycle table and compares independent `data get` reads
+  (position, inventory, `foodLevel`, `Dimension`, both halves of the chest).
+  When the runner holds the old lease, it tests that the bridge refuses
+  heartbeats and actions after release. A suspended CLI keeps its own lease
+  ID private, so the runner checks that resuming the process leaves control
+  manual and starts no new work. A new session must be refused while the
+  player is dead or disconnected and otherwise run only when explicitly
+  started (`wait 1`). After an agent cancel the same lease stays active. After
   the rejoin, `disconnect-collect` also checks that the bridge shows the player
   again; that mode, job and independent reads (position, inventory and the
   target logs) at the rejoin, 1 s later and 5 s after that show nothing
@@ -554,7 +569,9 @@ scripts/boat-check.sh --fetch .runtime/live-acceptance -- npm run acceptance:fab
   help: the screen and its contents arrive together). `menu-storage-close` and
   `menu-storage-close-withdraw` therefore start their client with storage
   pacing. `stop-deposit` and `stop-withdraw` also use pacing so the stop CLI
-  can start and interrupt a transfer after its first stack. The mod's opt-in
+  can start and interrupt a transfer after its first stack. `expiry-deposit`
+  and `expiry-withdraw` use the same delay so the lease can expire before
+  the last stack moves. The mod's opt-in
   JVM property `-Dminecraftagent.storageStepDelayTicks=20` (Gradle
   `-PstorageStepDelayTicks=20`) holds each deposit or withdrawal screen
   open for 20 ticks (1 s) once its contents arrive, before its stack moves.
@@ -567,8 +584,8 @@ scripts/boat-check.sh --fetch .runtime/live-acceptance -- npm run acceptance:fab
   the few ticks between two storage screens, so `menu-storage-close` and
   `menu-storage-close-withdraw` repeat up to four times when Escape opens the
   pause menu instead.
-- **Not in `--fast`.** Each scenario starts its own client, so `--takeover`
-  takes about 18 minutes in Boat (35 scenarios). On Fabric, `--all` includes them.
+- **Not in `--fast`.** Each takeover scenario starts its own client. On
+  Fabric, `--all` includes every `--takeover` scenario.
 - **Keyboard setup.** Boat installs Xvfb and xdotool. The runner and Fabric
   client share one display. Before a keyboard scenario, the runner focuses the
   Minecraft window and checks which window has input focus. If it cannot reach

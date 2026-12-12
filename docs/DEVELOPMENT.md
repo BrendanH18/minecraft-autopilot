@@ -173,6 +173,14 @@ Single-player automation needs the game running, unpaused, and the computer awak
 
 **November reliability changes** have automated regression scenarios for bot mining-timeout recovery and takeover during recovery, combined gather-and-store verification without duplicate quotas, refreshed storage baselines/final contents, failure to inspect storage, and handoff during storage opening. The planner refreshes known storage before its baseline and final deposit check; ordinary observations remain cached and carry read timestamps. Full Fabric controller/game behavior and these new failure scenarios still require the current packaged candidate's live acceptance in [RELEASE.md](RELEASE.md).
 
+**Interrupted Fabric jobs (11 December 2026).** The Minecraft 1.21.1
+development client passed `expiry-deposit`, `expiry-withdraw` and
+`expiry-craft` on Boat with Java 21.0.13.1 and Node 24.22.1. In each transfer
+the job reported 384 logs confirmed and up to 64 more unconfirmed. The server
+counted 448 moved. The crafting estimate matched the server's 39 chests.
+After the suspended CLI resumed, control stayed manual and independent reads
+five seconds apart matched. The packaged launcher checks remain open.
+
 **Collection and pickaxe setup (11 December 2026).** On Minecraft 1.21.1 in Boat
 (Node 24.22.1, Java 21.0.13.1), the Fabric development client and Mineflayer
 4.39.0 passed the two `ensure-pickaxe-*` cases, `tool-loss-return-blocked`,

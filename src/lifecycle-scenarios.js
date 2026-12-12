@@ -99,6 +99,16 @@ const NO_WORLD =
 const NO_STOPPING_EAT =
   'Fabric ends eating on the client thread during release, so eating leaves no stopping window to take over into.';
 
+const expiryFixture = (fixture, command, observe) => ({
+  setup: `Start the \`${fixture}\` fixture. Enter \`tick rate 5\` in its terminal, then run \`mc-agent ${command}\`.`,
+  action:
+    'Suspend the CLI (Ctrl+Z) when the first items move. After 10 s, run `mc-agent job` in another terminal and record the fixture reads. Resume the old CLI with `fg` and repeat the reads 5 s later.',
+  expected:
+    'The job reports partial progress and flags any unconfirmed items. The resumed CLI cannot restart the job. Repeat on a fresh fixture if the job finished before expiry.',
+  observe,
+});
+const TRANSFER_READS = 'Compare the log counts in the player inventory and both halves of the double chest.';
+
 const SCENARIOS = [
   // Fabric-only player input during inference, mining, eating, return, and storage transfers.
   {
@@ -670,6 +680,33 @@ const SCENARIOS = [
       expected: 'The escape stops at once: the player stops jumping and pushing, and the walk does not resume.',
       observe: 'Position reads 5 s apart.',
     },
+  },
+  {
+    id: 'expiry-deposit',
+    title: 'Lease expiry between deposit stacks',
+    transition: 'expiry',
+    interrupts: 'deposit',
+    ...ALL,
+    expect: released(M.expiry, ['deposit']),
+    fabric: expiryFixture('deposit-expiry', 'deposit oak_log', TRANSFER_READS),
+  },
+  {
+    id: 'expiry-withdraw',
+    title: 'Lease expiry between withdrawal stacks',
+    transition: 'expiry',
+    interrupts: 'withdraw',
+    ...ALL,
+    expect: released(M.expiry, ['withdraw']),
+    fabric: expiryFixture('withdraw-expiry', 'withdraw oak_log', TRANSFER_READS),
+  },
+  {
+    id: 'expiry-craft',
+    title: 'Lease expiry between crafts',
+    transition: 'expiry',
+    interrupts: 'craft',
+    ...ALL,
+    expect: released(M.expiry, ['crafting']),
+    fabric: expiryFixture('craft-expiry', 'craft chest 64', 'Compare plank and chest counts in the inventory.'),
   },
 ];
 

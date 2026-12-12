@@ -6,6 +6,8 @@ Changes being prepared for the initial experimental release. Acceptance is track
 
 ### Changed
 
+- Fabric's `mc-agent job` now reports how many items moved or were crafted before an interruption. It keeps the reason, distinguishes confirmed transfers from crafting estimates, and flags any pending batch. Three [takeover scenarios](docs/LIVE-ACCEPTANCE.md#takeover-scenarios) check lease expiry during deposits, withdrawals and crafting.
+
 - A failed trip back from mining now ends collection recovery immediately, even if the last drop meets the quota. The error preserves the reason and observed progress. Collection also fails if inventory falls short on return. The server bot no longer spends dirt or cobblestone to build steps or bridges while navigating.
 
 - Cancelling an action now stops the entire routine, even with `run --continue-on-error` and an active control session.

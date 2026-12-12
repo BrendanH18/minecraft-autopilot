@@ -248,11 +248,22 @@ Observations list nearby containers under `containers`. `items` is `null` until 
 
 `withdraw ITEM [COUNT]` takes the item from the nearest chest, trapped chest, or barrel within 16 blocks whose last-observed contents include it, otherwise from the nearest one not yet opened, and reports which container it used. Omit `COUNT` to take every matching item in that container. It fails without moving when no candidate exists, and reports `withdrew N of M` when the container holds too few or the inventory fills; items already moved stay in the inventory. Withdraw is experimental and awaits live acceptance on Fabric and the server bot.
 
+If a Fabric transfer stops partway through, run `npm start -- job` before starting another action.
+The message keeps the reason and shows how many items the server confirmed when Fabric reopened
+the container. For example, `Emergency stop requested. Confirmed deposited: 128 of 320 oak_log.
+Up to 64 more unconfirmed.` means 128 logs definitely moved and the last stack may also have
+moved. Check your inventory and the container before retrying. The job omits the target count
+if you asked to withdraw everything and Fabric had yet to read the stock.
+
 ## Craft items
 
 `craft ITEM COUNT` repeats whole vanilla 1.21.1 recipes until at least `COUNT` (1–64) items are made. Allowlisted outputs: planks for the eight collectible wood types, `stick`, `crafting_table`, and `torch` in the inventory grid; `chest`, `furnace`, and wooden and stone `pickaxe`, `axe`, and `shovel` at a crafting table. `npm start -- craft --help` lists them. Ingredients are checked before moving; a shortfall fails with the missing amounts. Table recipes use the nearest crafting table within 16 blocks; when none is there and one is held, it is placed next to the player first. Crafted planks and sticks are ordinary inventory, so later crafts consume them. Crafting is experimental and awaits live acceptance on Fabric and the server bot. See the [protocol](protocol.md) for failure messages.
 
 `npm start -- craft oak_planks 5 --dry-run` reads your inventory once, even while another controller has a job running. Five oak planks take two batches of four, so the planned output is eight. With one oak log held, the preview lists that log under `ingredientsFromInventory` and one more under `missingIngredients`. A shortage is a successful preview. For recipes with interchangeable ingredients, the missing count applies across the listed alternatives. `requiresCraftingTable` tells you which recipes need a table. When you run the craft, the backend checks table access and room for the output.
+
+After an interruption, Fabric's `job` message shows a client estimate of the output from completed
+batches. If the last result was clicked but its transfer was still pending, the message lists that
+batch separately as unconfirmed. Check your inventory before requesting the remaining items.
 
 Guard provides health/hunger reflexes, not proactive responses to hostile observations. It cannot fight, build shelter, or guarantee survival. Prepare shelter before saving home. Protection ends when the control session releases its lease.
 
