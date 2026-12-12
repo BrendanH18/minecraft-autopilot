@@ -159,6 +159,28 @@ test('takeover waits for a previous command’s cancelled native work to settle'
   assert.equal(driver.operations.busy, false);
 });
 
+test('an interrupted build is returned only once its last block has settled, with every placed cell', async (t) => {
+  const { adapter, driver, harness } = await fixture(t);
+  const cells = [
+    { x: 2, y: 64, z: 0 },
+    { x: 3, y: 64, z: 0 },
+  ];
+  // The second block is in flight when the cancel lands; the driver counts it after the server answers, 400 ms on.
+  driver.execute = async (action, { signal }) => {
+    assert.equal(action.type, 'build');
+    setTimeout(() => harness.cancel(), 50);
+    await new Promise((resolve) => signal.addEventListener('abort', resolve, { once: true }));
+    await new Promise((resolve) => setTimeout(resolve, 400));
+    throw Object.assign(signal.reason, { progress: 'Placed 2 of 2 cobblestone.', placed: cells });
+  };
+  await assert.rejects(adapter.execute({ type: 'build', block: 'cobblestone', cells }), (error) => {
+    assert.equal(error.status, 'cancelled');
+    assert.equal(error.message, 'Cancelled by agent. Placed 2 of 2 cobblestone.');
+    assert.deepEqual(error.placed, cells);
+    return true;
+  });
+});
+
 // The simulated driver proves dispatch and verification integration, not real Fabric gameplay.
 test('Fabric-labelled connections dispatch bounded deposits and storage inspection through the bridge', async (t) => {
   const { adapter, driver } = await fixture(t);

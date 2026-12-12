@@ -1923,6 +1923,8 @@ export class MineflayerDriver {
         done.add(cellKey(cell));
         onProgress(buildMessages.progress(placed.length, count, block));
       }
+      // An abort that landed while the last block was being confirmed still ends the job as interrupted.
+      signal.throwIfAborted();
     } catch (error) {
       const remaining = plan.order.filter((cell) => !done.has(cellKey(cell))).map(({ x, y, z }) => ({ x, y, z }));
       const progress = buildMessages.interrupted({ placed: placed.length, count, block, remaining });
@@ -1953,9 +1955,7 @@ export class MineflayerDriver {
     if (this.bot.heldItem?.name !== name) await this.abortable(() => this.bot.equip(item, 'hand'), signal);
     if (this.bot.heldItem?.name !== name) throw new Error(buildMessages.ranOut(block));
     if (overlapsPlayer(cell, this.bot.entity.position)) throw new Error(buildMessages.unreachable(cell));
-    // The last moment an abort can stop this block: after the click it is the server's, so its answer is awaited.
-    signal.throwIfAborted();
-    if (!(await this.placeAndConfirm(support, cell, name))) throw new Error(buildMessages.notPlaced(cell));
+    if (!(await this.placeAndConfirm(support, cell, name, signal))) throw new Error(buildMessages.notPlaced(cell));
   }
 
   /** Walks (never digs, never places) until the cell is within reach and clear of the player's hitbox. */
@@ -1976,15 +1976,19 @@ export class MineflayerDriver {
   }
 
   /**
-   * Clicks `support`'s face toward `cell` with the held block and resolves to whether the server showed `name` there
-   * within the confirmation time. The wait does not watch the abort signal, so an interrupted build counts a block the
-   * server placed after its click; mineflayer's own longer wait is left to settle by itself.
+   * Looks at `support`'s face toward `cell`, then clicks it with the held block and resolves to whether the server
+   * showed `name` there within the confirmation time. The look is the last point an abort can stop the block:
+   * mineflayer's placeBlock awaits its own look before sending, so an abort during that look could not stop the
+   * packet. Here the click is sent synchronously right after the abort check. The wait after it does not watch the
+   * abort signal, so an interrupted build counts a block the server placed after its click.
    */
-  async placeAndConfirm(support, cell, name) {
+  async placeAndConfirm(support, cell, name, signal) {
     const face = new Vec3(cell.x - cell.against.x, cell.y - cell.against.y, cell.z - cell.against.z);
-    Promise.resolve()
-      .then(() => this.bot.placeBlock(support, face))
-      .catch(() => {});
+    const point = support.position.offset(0.5 + face.x * 0.5, 0.5 + face.y * 0.5, 0.5 + face.z * 0.5);
+    await this.abortable(() => this.bot.lookAt(point, true), signal);
+    signal.throwIfAborted();
+    // With the look already done, _genericPlace writes the block_place packet before its first await.
+    this.bot._genericPlace(support, face, { forceLook: 'ignore', swingArm: 'right' }).catch(() => {});
     const deadline = Date.now() + this.buildConfirmMs;
     while (this.bot.blockAt(toVec3(cell))?.name !== name) {
       if (Date.now() >= deadline) return false;

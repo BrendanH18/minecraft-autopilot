@@ -19,7 +19,7 @@ const OPEN = new Set(['air', 'cave_air', 'void_air', 'water', 'short_grass']);
 /**
  * A bot in a flat world: stone below y 64, air from 64 up, with `blocks` overriding cells by "x,y,z" (null for an
  * unloaded cell). The pathfinder walks to the nearest standing node its goal accepts (never when `walks` is false),
- * and the server shows a placed block `placeMs` after the click unless `places(cell, n)` says no. `onPlace` sees each
+ * looking takes `lookMs`, and the server shows a placed block `placeMs` after the click unless `places(cell, n)` says no. `onPlace` sees each
  * click first. Every trip, equip and click is logged; a click sent after `signal` aborted is recorded in `log.late`.
  */
 function buildFixture(
@@ -31,6 +31,7 @@ function buildFixture(
     walks = true,
     places,
     placeMs = 3,
+    lookMs = 0,
     signal,
     onPlace,
     onTrip,
@@ -108,7 +109,11 @@ function buildFixture(
       log.equipped.push(stack.name);
       bot.heldItem = item(slots[stack.slot - 9], stack.slot);
     },
-    placeBlock: async (reference, face) => {
+    lookAt: async () => {
+      await sleep(lookMs);
+    },
+    _genericPlace: async (reference, face, options) => {
+      assert.equal(options.forceLook, 'ignore', 'the build looks first, so mineflayer must not look again');
       const cell = reference.position.plus(face);
       if (signal?.aborted) log.late.push(`click at ${cell} after the abort`);
       log.clicks.push({ against: reference.position.toString(), face: face.toString(), cell: cell.toString() });
@@ -388,6 +393,34 @@ test('a takeover mid-build stops at once, never clicks again and reports progres
   });
   assert.equal(inFlight.nameAt(cell(3, 64, 0)), 'cobblestone');
   assert.deepEqual(inFlight.log.late, []);
+  // An abort while looking at the next support sends no click: the packet goes only after the look and a check.
+  const looking = new AbortController();
+  const slowLook = buildFixture(t, { signal: looking.signal, lookMs: 20 });
+  const aborted = run(slowLook.driver, build(row(2, 3)), looking.signal, {
+    push: (message) =>
+      message === 'Placed 1 of 2 cobblestone.' && setTimeout(() => looking.abort(new Error(TAKEOVER)), 5),
+  });
+  await assert.rejects(aborted, (error) => {
+    assert.equal(error.progress, 'Placed 1 of 2 cobblestone. 1 cell left: 3 64 0.');
+    return true;
+  });
+  await sleep(40);
+  assert.deepEqual(slowLook.log.late, []);
+  assert.equal(slowLook.log.clicks.length, 1);
+  assert.equal(slowLook.nameAt(cell(3, 64, 0)), 'air');
+
+  // An abort while the last block is being confirmed still ends the build as interrupted, with every cell counted.
+  const last = new AbortController();
+  const lastCell = buildFixture(t, {
+    signal: last.signal,
+    onPlace: ({ n }) => n === 2 && last.abort(new Error(TAKEOVER)),
+  });
+  await assert.rejects(run(lastCell.driver, build(row(2, 3)), last.signal), (error) => {
+    assert.equal(error.message, TAKEOVER);
+    assert.equal(error.progress, 'Placed 2 of 2 cobblestone.');
+    assert.deepEqual(error.placed, [cell(2, 64, 0), cell(3, 64, 0)]);
+    return true;
+  });
 });
 
 test('the bridge appends a cancelled build progress to the reason and keeps the placed cells on the job', async (t) => {
