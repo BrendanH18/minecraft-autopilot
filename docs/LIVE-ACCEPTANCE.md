@@ -47,7 +47,7 @@ runs.
 Agents run it in Boat through the [Boat check script](DEVELOPMENT.md#boat-checks),
 which also copies the results back:
 `scripts/boat-check.sh --fetch .runtime/live-acceptance -- npm run acceptance:bot -- --accept-eula --fast`.
-A `--fast` run now covers 39 scenarios; the six [collection recovery](#collection-recovery) scenarios add about 2 minutes on the bot and 1.5 minutes on Fabric. Before the combined total-and-waypoint
+A `--fast` run includes the nine [collection recovery](#collection-recovery) scenarios. Before the combined total-and-waypoint
 scenario was added, a run took about 6 minutes in Boat: the 27 before the
 [richer-criteria scenarios](#totals-waypoints-and-time-budgets) took 4 min 12 s on
 26 November 2026, and those four add about 1 min 40 s. A full offline `--all` run took about 13.5 minutes with 28
@@ -280,8 +280,8 @@ bot and 2 min 53 s on the Fabric development client.
 ### Collection recovery
 
 These scenarios check the opt-in [collection recovery](USAGE.md#collection-recovery)
-(`collect --store-when-full` and `--replace-tool`, the roadmap's month 4 inventory and tool recovery). Each
-runs `src/collect-recovery.js` on its own bridge client, as the CLI, MCP server and planner do, then
+(`collect --store-when-full`, `--ensure-pickaxe` and `--replace-tool`). Each
+runs `src/collect-recovery.js` on its own bridge client, as the CLI, routines, MCP server and planner do, then
 checks the outcome against independent server reads: `Inventory`, the chest's `Items`, the target
 blocks still standing, item entities on the ground and `Pos`. Every one also checks that the bridge
 inventory agrees with the server and that the same lease then runs `wait 1`. They run on both
@@ -296,8 +296,11 @@ supplemental. Their code is in `scripts/live-acceptance/recovery-scenarios.js`.
 | `tool-loss-withdraw` | Eight cobblestone blocks in a row seven blocks west; a wooden pickaxe with two uses left; an unopened chest three blocks east holding a stone pickaxe and five logs. `collect cobblestone 5` with replace-tool. | The pickaxe breaks after two blocks; asking the unopened chest for a wooden pickaxe opens it, then its stone pickaxe is withdrawn. Bot: the command finishes; the server holds the reported 5 or more cobblestone and a used stone pickaxe, the chest keeps its five logs, and no drop vanished. Fabric: see below. |
 | `tool-loss-craft` | The row and worn pickaxe, two oak logs held, and a crafting table three blocks east. | Two cobblestone are too few for a stone pickaxe, so it crafts `oak_planks 8`, `stick 2` and `wooden_pickaxe 1`, then finishes; the server holds the reported cobblestone, a used wooden pickaxe, three planks and two sticks. |
 | `tool-loss-no-replacement` | The row and worn pickaxe only. | The command fails with the no-pickaxe message, "No replacement pickaxe: no chest or barrel is within 16 blocks, and none can be crafted: ..." and the progress; exactly two blocks were mined; the server holds no pickaxe and the reported cobblestone; nothing changes 5 s later. |
+| `tool-loss-return-blocked` | The player drops from a three-block-high bedrock platform to mine the row with a worn pickaxe. A stocked chest is within 16 blocks. | When the pickaxe breaks, the player cannot return. The command fails with the observed count and starts no further actions. The server confirms two blocks mined, the player below the platform and the chest unchanged. |
+| `ensure-pickaxe-withdraw` | Start with no pickaxe and a chest holding a stone pickaxe and five logs. Run `collect cobblestone 5 --ensure-pickaxe`. | The agent withdraws the pickaxe before mining. The server confirms the used tool, the reported quota and five logs left in the chest. |
+| `ensure-pickaxe-craft` | Start with two logs and a nearby crafting table. Run the same command. | The agent crafts planks, sticks and a wooden pickaxe before mining. The server confirms the used tool, the reported quota, three planks and two sticks. |
 
-On 7 December 2026 all six passed in Boat on both backends, with `collect-full-inventory` and
+On 7 December 2026 the first six passed in Boat on both backends, with `collect-full-inventory` and
 `collect-tool-loss` passing alongside them. The recovered commands took 10 to 39 s on the bot and
 8 to 21 s on the Fabric development client.
 

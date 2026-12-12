@@ -1326,6 +1326,9 @@ const RECOVERY_IDS = [
   'tool-loss-withdraw',
   'tool-loss-craft',
   'tool-loss-no-replacement',
+  'tool-loss-return-blocked',
+  'ensure-pickaxe-withdraw',
+  'ensure-pickaxe-craft',
 ];
 
 test('collection recovery scenarios run in --fast on both backends and plan their fixtures', () => {
@@ -2136,12 +2139,7 @@ test('--fast dry-run includes short offline scenarios and excludes pits and mode
       'low-health-retreat',
       'collect-full-inventory',
       'collect-tool-loss',
-      'collect-overflow',
-      'collect-overflow-no-storage',
-      'collect-overflow-storage-full',
-      'tool-loss-withdraw',
-      'tool-loss-craft',
-      'tool-loss-no-replacement',
+      ...RECOVERY_IDS,
       'stuck-water',
       'stuck-enclosure',
       'stuck-pit',

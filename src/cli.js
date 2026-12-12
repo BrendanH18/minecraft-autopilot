@@ -219,8 +219,9 @@ program
     '--replace-tool',
     'when the last pickaxe breaks, withdraw one from storage within 16 blocks or craft one, then continue (once)',
   )
+  .option('--ensure-pickaxe', 'before collecting cobblestone, withdraw or craft a pickaxe if none is held')
   .action(async (block, count, options) => {
-    const recovery = recoveryOptions({ storeWhenFull: !!options.storeWhenFull, replaceTool: !!options.replaceTool });
+    const recovery = recoveryOptions(options);
     if (!recovery) return perform({ type: 'collect', block, count });
     const action = normalizeAction({ type: 'collect', block, count });
     const adapter = await connect();
@@ -715,6 +716,7 @@ program
     'when the inventory fills, store all held stacks of the collected item nearby (up to 3 trips per collect step)',
   )
   .option('--replace-tool', 'withdraw or craft a pickaxe when the last one breaks (once per collect step)')
+  .option('--ensure-pickaxe', 'before each cobblestone collection, withdraw or craft a pickaxe if none is held')
   .action(async (file, options) => {
     const { loadRoutine, runRoutine, MAX_ROUTINE_REPEAT } = await import('./routine.js');
     const actions = await loadRoutine(file);
@@ -885,6 +887,7 @@ program
     '--replace-tool',
     'planner collects withdraw or craft a replacement pickaxe when the last one breaks and continue (once)',
   )
+  .option('--ensure-pickaxe', 'before each cobblestone collection, withdraw or craft a pickaxe if none is held')
   .action(async (goal, options) => {
     if (options.steps > 1000 || options.minutes > 1440 || options.modelTimeout > 3600)
       throw new Error('Limits must be <= 1000 steps, <= 1440 minutes, and a model timeout <= 3600 seconds.');
@@ -944,6 +947,7 @@ program
         showPrompt: !!options.showPrompt,
         storeWhenFull: !!options.storeWhenFull,
         replaceTool: !!options.replaceTool,
+        ensurePickaxe: !!options.ensurePickaxe,
       });
       print(result);
       if (

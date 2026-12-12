@@ -106,6 +106,7 @@ test('message classifiers and option normalization', () => {
   assert.equal(recoveryOptions({ storeWhenFull: false, replaceTool: false }), null);
   assert.deepEqual(recoveryOptions({ replaceTool: true }), { storeWhenFull: false, replaceTool: true });
   assert.throws(() => recoveryOptions({ storeWhenFull: 'yes' }), /booleans/);
+  assert.throws(() => recoveryOptions({ ensurePickaxe: 'yes' }), /booleans/);
 });
 
 test('store-when-full stores every held stack of the item, then collects the remainder', async () => {
@@ -271,6 +272,73 @@ const breakPickaxe =
     add(state, COBBLE, action.count);
     return { message: 'Collected requested items.' };
   };
+
+test('pickaxe setup is opt-in, only for cobblestone, and skips an existing pickaxe', async () => {
+  for (const [block, options, inventory] of [
+    [COBBLE, { replaceTool: true }, []],
+    [LOG, { ensurePickaxe: true }, []],
+    [COBBLE, { ensurePickaxe: true }, [{ name: WOODEN, count: 1 }]],
+  ]) {
+    const adapter = fakeAdapter({
+      inventory,
+      containers: [{ ...CHEST, items: [{ name: STONE, count: 1 }] }],
+      behaviors: {
+        collect(action, state) {
+          add(state, action.block, action.count);
+        },
+      },
+    });
+    await collectWithRecovery(adapter, { block, count: 2 }, options);
+    assert.deepEqual(types(adapter), ['collect']);
+  }
+});
+
+test('setup makes up the cobblestone it crafts with, even across the 64-item limit', async () => {
+  const adapter = fakeAdapter({
+    inventory: [
+      { name: COBBLE, count: 3 },
+      { name: 'minecraft:stick', count: 2 },
+    ],
+    behaviors: {
+      craft: craftLikeBackend,
+      collect(action, state) {
+        add(state, COBBLE, action.count);
+      },
+    },
+  });
+  const report = await collectWithRecovery(adapter, { block: COBBLE, count: 64 }, { ensurePickaxe: true });
+  assert.deepEqual(
+    adapter.calls.map(({ type, count }) => [type, count]),
+    [
+      ['craft', 1],
+      ['collect', 64],
+      ['collect', 3],
+    ],
+  );
+  assert.equal(report.initialPickaxe.consumed, 3);
+  assert.equal(held(adapter.state, COBBLE), 67);
+});
+
+test('a pickaxe obtained at the start can still be replaced once when both flags are on', async () => {
+  const adapter = fakeAdapter({
+    containers: [{ ...CHEST, items: [{ name: WOODEN, count: 2 }] }],
+    behaviors: {
+      withdraw(action, state) {
+        add(state, action.item, 1);
+      },
+      collect: breakPickaxe(),
+    },
+  });
+  const report = await collectWithRecovery(
+    adapter,
+    { block: COBBLE, count: 5 },
+    { ensurePickaxe: true, replaceTool: true },
+  );
+  assert.deepEqual(types(adapter), ['withdraw', 'collect', 'withdraw', 'collect']);
+  assert.equal(report.initialPickaxe.pickaxe, WOODEN);
+  assert.equal(report.replacement.pickaxe, WOODEN);
+  assert.equal(report.collected, 5);
+});
 
 test('replace-tool withdraws a pickaxe last seen in nearby storage and resumes for the remainder', async () => {
   const adapter = fakeAdapter({
@@ -538,6 +606,50 @@ test('a tool loss that still met the quota completes without a replacement', asy
   );
   assert.equal(report.status, 'completed');
   assert.equal(report.collected, 5);
+  assert.deepEqual(types(adapter), ['collect']);
+});
+
+test('a failed return stops recovery even if the last drop met the quota', async () => {
+  for (const [block, failure, gain, reason] of [
+    [LOG, FULL(2, 5), 2, 'Could not return to the starting point; stuck at 8 61 0.'],
+    [COBBLE, LOSS, 2, 'Could not return to the starting point in time.'],
+    [COBBLE, LOSS, 5, 'Could not return to the starting point.'],
+  ]) {
+    const message = failure.replace('Returned to the starting point.', reason);
+    const adapter = fakeAdapter({
+      containers: [{ ...CHEST, items: [{ name: STONE, count: 1 }] }],
+      behaviors: {
+        collect(_action, state) {
+          add(state, block, gain);
+          throw fail(message);
+        },
+      },
+    });
+    await assert.rejects(
+      collectWithRecovery(adapter, { block, count: 5 }, { storeWhenFull: true, replaceTool: true }),
+      (error) => {
+        assert.equal(error.message, `${message} Progress: collected ${gain} of 5 ${block.replace('minecraft:', '')}.`);
+        assert.equal(error.recovery.collected, gain);
+        return true;
+      },
+    );
+    assert.deepEqual(types(adapter), ['collect']);
+  }
+});
+
+test('a completed collect with a short inventory gain fails with the observed progress', async () => {
+  const adapter = fakeAdapter({
+    inventory: [{ name: LOG, count: 10 }],
+    behaviors: {
+      collect(_action, state) {
+        add(state, LOG, 2);
+      },
+    },
+  });
+  await assert.rejects(
+    collectWithRecovery(adapter, { block: LOG, count: 5 }, { storeWhenFull: true }),
+    /Progress: collected 2 of 5 oak_log\./,
+  );
   assert.deepEqual(types(adapter), ['collect']);
 });
 
@@ -937,10 +1049,26 @@ test('collect --store-when-full stores and continues through the CLI, and fails 
   assert.doesNotMatch(plain.stderr, /Progress:/);
 });
 
+test('collect --ensure-pickaxe obtains a pickaxe through the CLI and fails before mining without supplies', async (t) => {
+  const { driver, harness, discoveryPath } = await fullDemo(t);
+  driver.inventory = [];
+  const run = () => cli(['--bridge', discoveryPath, 'collect', 'cobblestone', '5', '--ensure-pickaxe']);
+  const refused = await run();
+  assert.equal(refused.code, 1);
+  assert.match(refused.stderr, /Progress: collected 0 of 5 cobblestone\./);
+  assert.equal(harness.observe().mode, 'manual');
+  driver.chest.items = [{ name: STONE, count: 1 }];
+  const result = await run();
+  assert.equal(result.code, 0, result.stderr);
+  assert.equal(result.json.initialPickaxe.source, 'storage');
+  assert.equal(result.json.collected, 5);
+  assert.equal(harness.observe().mode, 'manual');
+});
+
 test('MCP minecraft_action takes optional collect recovery outside the bridge action', {
   timeout: 15_000,
 }, async (t) => {
-  const { discoveryPath } = await fullDemo(t);
+  const { driver, discoveryPath } = await fullDemo(t);
   const transport = new StdioClientTransport({
     command: process.execPath,
     args: [join(projectRoot, 'src/cli.js'), '--bridge', discoveryPath, 'mcp'],
@@ -953,6 +1081,7 @@ test('MCP minecraft_action takes optional collect recovery outside the bridge ac
   assert.match(tool.description, /storeWhenFull stores every held stack/);
   assert.match(tool.description, /replaceTool withdraws a pickaxe/);
   assert.deepEqual(Object.keys(tool.inputSchema.properties.recovery.properties).sort(), [
+    'ensurePickaxe',
     'replaceTool',
     'storeWhenFull',
   ]);
@@ -977,11 +1106,45 @@ test('MCP minecraft_action takes optional collect recovery outside the bridge ac
   const report = JSON.parse(recovered.content[0].text);
   assert.equal(report.collected, 8);
   assert.equal(report.stored, 5 * 64);
+  driver.chest.items.push({ name: STONE, count: 1 });
+  const mining = await call({
+    action: { type: 'collect', block: 'cobblestone', count: 2 },
+    recovery: { ensurePickaxe: true },
+  });
+  assert.notEqual(mining.isError, true, mining.content[0].text);
+  assert.equal(JSON.parse(mining.content[0].text).initialPickaxe.pickaxe, STONE);
   await client.callTool({ name: 'minecraft_stop', arguments: {} });
 });
 
 const reply = (decision) =>
   new Response(JSON.stringify({ message: { content: JSON.stringify(decision) } }), { status: 200 });
+
+test('planner counts initial pickaxe setup and requires both tool actions to be allowed', async () => {
+  const adapter = fakeAdapter({
+    containers: [{ ...CHEST, items: [{ name: STONE, count: 1 }] }],
+    behaviors: {
+      withdraw(action, state) {
+        add(state, action.item, 1);
+      },
+      collect(action, state) {
+        add(state, COBBLE, action.count);
+      },
+    },
+  });
+  const options = { model: 'test', ensurePickaxe: true };
+  await assert.rejects(
+    runAgent(adapter, 'Collect cobblestone.', { ...options, allowActions: 'collect' }),
+    /allowed actions must include withdraw and craft/,
+  );
+  const result = await runAgent(adapter, 'Collect cobblestone.', {
+    ...options,
+    maxSteps: 1,
+    log: () => {},
+    fetchImpl: async () => reply({ type: 'collect', block: COBBLE, count: 5 }),
+  });
+  assert.deepEqual(types(adapter), ['withdraw', 'collect']);
+  assert.deepEqual(result.actionCounts, { collect: 1, withdraw: 1 });
+});
 
 test('agent --store-when-full applies recovery to planner collects and tracks its deposits', async () => {
   const adapter = fakeAdapter({

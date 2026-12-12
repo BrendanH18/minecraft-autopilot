@@ -1,4 +1,4 @@
-// Opt-in collection recovery (`collect --store-when-full`, `--replace-tool`) against a real server on both backends.
+// Opt-in collection recovery (`--store-when-full`, `--replace-tool`, `--ensure-pickaxe`) on both backends.
 // Each scenario drives src/collect-recovery.js through its own bridge client, as the CLI, MCP server and planner do,
 // and checks the outcome with independent server reads. Kept apart from scenarios.js, which spreads them in.
 import { collectWithRecovery } from '../../src/collect-recovery.js';
@@ -76,16 +76,15 @@ function overflowPlan({ bot, lane }, storage) {
 }
 
 /**
- * Eight cobblestone blocks in a north-south row seven blocks west; the player holds a wooden pickaxe with two uses
- * left. `source` adds a chest holding a stone pickaxe (and five logs) three blocks east, a crafting table there with two
- * oak logs held, or nothing.
+ * Eight cobblestone blocks seven blocks west. Start with a worn pickaxe or none. The blocked return starts
+ * on a bedrock platform: a safe three-block drop to mine the row, too high to climb and impossible to dig into.
  */
-function toolPlan({ bot, lane }, source) {
+function toolPlan({ bot, lane }, { source, ensurePickaxe, blocked }) {
   const o = laneOrigin(lane);
-  const start = center(point(o, 0, STAND, 0));
+  const start = center(point(o, 0, blocked ? STAND + 3 : STAND, 0));
   const row = Array.from({ length: ROW }, (_, index) => point(o, -7, STAND, index - 3));
   const area = `${at(o, -9, STAND, -5)} ${at(o, 4, STAND + 3, 5)}`;
-  const chest = source === 'storage' ? point(o, 3, STAND, 0) : null;
+  const chest = source === 'storage' ? point(o, 3, STAND, blocked ? 4 : 0) : null;
   const table = source === 'craft' ? point(o, 3, STAND, 0) : null;
   const stock = chest
     ? [
@@ -96,7 +95,7 @@ function toolPlan({ bot, lane }, source) {
   return {
     origin: o,
     points: { start, ...(chest && { chest }), ...(table && { table }), cells: row },
-    held: { [WOODEN_PICKAXE]: 1, ...(source === 'craft' && { [LOG]: 2 }) },
+    held: { ...(!ensurePickaxe && { [WOODEN_PICKAXE]: 1 }), ...(source === 'craft' && { [LOG]: 2 }) },
     stock: chest ? { [STONE_PICKAXE]: 1, [LOG]: 5 } : {},
     target: COBBLESTONE,
     reads: [
@@ -107,6 +106,7 @@ function toolPlan({ bot, lane }, source) {
     fixture: [
       forceload(o, 'add'),
       `fill ${area} air`,
+      ...(blocked ? [`fill ${at(o, -1, STAND, -1)} ${at(o, 1, STAND + 2, 1)} minecraft:bedrock`] : []),
       `fill ${at(o, -7, STAND, -3)} ${at(o, -7, STAND, ROW - 4)} ${COBBLESTONE}`,
       ...(chest
         ? [`setblock ${chest.x} ${chest.y} ${chest.z} minecraft:chest[facing=west]{Items:[${chestItems(stock)}]}`]
@@ -116,7 +116,7 @@ function toolPlan({ bot, lane }, source) {
     prepare: [
       ...resetPlayer(bot),
       teleport(bot, start),
-      `give ${bot} ${WORN_PICKAXE} 1`,
+      ...(!ensurePickaxe ? [`give ${bot} ${WORN_PICKAXE} 1`] : []),
       ...(source === 'craft' ? [`give ${bot} ${LOG} 2`] : []),
     ],
     cleanup: [...resetPlayer(bot), `fill ${area} air`, killDrops(o), forceload(o, 'remove')],
@@ -325,15 +325,14 @@ async function runOverflow(ctx, plan, storage) {
   await sameLease(ctx, adapter, leaseId);
 }
 
-async function runToolRecovery(ctx, plan, source) {
+async function runToolRecovery(ctx, plan, { source, ensurePickaxe, blocked }) {
   const before = await ctx.step('independent baseline (Inventory, the cobblestone row, storage, Pos)', () =>
     readWorld(ctx, plan),
   );
   ctx.check(
-    'server inventory holds the worn wooden pickaxe (two uses left) and the seeded items; the row is intact',
+    `server inventory starts with ${ensurePickaxe ? 'no pickaxe' : 'a wooden pickaxe with two uses left'} and the seeded items, and the row is intact`,
     sameTotals(before.totals, plan.held) &&
-      before.pickaxes.length === 1 &&
-      before.pickaxes[0].damage === 57 &&
+      (ensurePickaxe || before.pickaxes[0]?.damage === 57) &&
       before.blocks === ROW &&
       before.ground === 0 &&
       (plan.points.chest ? sameTotals(before.chest, plan.stock) : true) &&
@@ -343,7 +342,7 @@ async function runToolRecovery(ctx, plan, source) {
   const { adapter, outcome, durationMs, leaseId } = await recover(ctx, {
     block: 'cobblestone',
     count: QUOTA,
-    replaceTool: true,
+    ...(ensurePickaxe ? { ensurePickaxe: true } : { replaceTool: true }),
   });
   const state = await ctx.bridge.observe();
   const after = await ctx.step('independent final state (Inventory, the cobblestone row, storage, Pos)', () =>
@@ -362,6 +361,30 @@ async function runToolRecovery(ctx, plan, source) {
     bridge: bridgeItemTotals(state.inventory),
     server: after.totals,
   });
+  if (blocked) {
+    ctx.check(
+      'after the pickaxe breaks the failed return ends recovery with the server-observed progress',
+      outcome.settled === 'rejected' &&
+        outcome.message.startsWith(
+          `Collection stopped because no pickaxe remains. Inventory: ${held}/${QUOTA}. Could not return to the starting point`,
+        ) &&
+        outcome.message.endsWith(`Progress: collected ${held} of ${QUOTA} cobblestone.`) &&
+        report?.collected === held &&
+        steps(report).join(' ') === 'collect:failed',
+      { outcome },
+    );
+    ctx.check(
+      'the player is below the platform with no pickaxe, exactly two blocks mined and the nearby chest untouched',
+      after.position.y < before.position.y &&
+        distance(after.position, plan.points.chest) <= 16 &&
+        mined === PICKAXE_USES &&
+        after.pickaxes.length === 0 &&
+        sameTotals(after.chest, plan.stock),
+      { after, mined },
+    );
+    await sameLease(ctx, adapter, leaseId);
+    return;
+  }
   if (source === 'none') {
     const pattern = new RegExp(
       `^Collection stopped because no pickaxe remains\\. Inventory: (\\d+)/${QUOTA}\\. .* No replacement pickaxe: no chest or barrel is within 16 blocks, and none can be crafted: a stone_pickaxe needs .* and a wooden_pickaxe needs .*, which held logs cannot make up\\. Progress: collected (\\d+) of ${QUOTA} cobblestone\\.$`,
@@ -393,21 +416,26 @@ async function runToolRecovery(ctx, plan, source) {
     return;
   }
   const pickaxe = source === 'storage' ? STONE_PICKAXE : WOODEN_PICKAXE;
+  const tool = ensurePickaxe ? report?.initialPickaxe : report?.replacement;
   const expectedSteps =
     source === 'storage'
-      ? /^collect:failed (withdraw:failed )?withdraw:completed collect:completed$/
-      : /^collect:failed craft:completed craft:completed craft:completed collect:completed$/;
+      ? /^(withdraw:failed )?withdraw:completed collect:completed$/
+      : /^craft:completed craft:completed craft:completed collect:completed$/;
+  const sequence = steps(report);
+  const broke =
+    sequence[0] === 'collect:failed' &&
+    /^Collection stopped because no pickaxe remains\./.test(report.steps[0].message);
   ctx.check(
     `recovery completed with a ${pickaxe.replace('minecraft:', '')} ${source === 'storage' ? 'withdrawn from the chest' : 'crafted from two logs'}`,
     outcome.settled === 'completed' &&
-      report.replacement?.pickaxe === pickaxe &&
-      report.replacement.source === (source === 'storage' ? 'storage' : 'crafted') &&
-      expectedSteps.test(steps(report).join(' ')) &&
-      /^Collection stopped because no pickaxe remains\./.test(report.steps[0].message),
+      tool?.pickaxe === pickaxe &&
+      tool.source === (source === 'storage' ? 'storage' : 'crafted') &&
+      (ensurePickaxe || broke) &&
+      expectedSteps.test(sequence.slice(ensurePickaxe ? 0 : 1).join(' ')),
     { outcome },
   );
   ctx.check(
-    `the server holds the reported ${QUOTA} or more cobblestone and the replacement pickaxe, used, with the old one gone`,
+    `the server holds the reported ${QUOTA} or more cobblestone and only the newly acquired pickaxe, used`,
     held === report?.collected &&
       held >= QUOTA &&
       after.pickaxes.length === 1 &&
@@ -420,10 +448,10 @@ async function runToolRecovery(ctx, plan, source) {
     ctx.check(
       'the server chest lost exactly the stone pickaxe, and the report names it',
       sameTotals(after.chest, { [LOG]: 5 }) &&
-        report.replacement.container?.x === chest.x &&
-        report.replacement.container?.y === chest.y &&
-        report.replacement.container?.z === chest.z,
-      { chest: after.chest, container: report?.replacement?.container ?? null },
+        tool?.container?.x === chest.x &&
+        tool.container.y === chest.y &&
+        tool.container.z === chest.z,
+      { chest: after.chest, container: tool?.container ?? null },
     );
     ctx.check('nothing else was taken', sameTotals(after.totals, { [COBBLESTONE]: held, [STONE_PICKAXE]: 1 }), {
       after: after.totals,
@@ -438,13 +466,13 @@ async function runToolRecovery(ctx, plan, source) {
         'minecraft:stick': 2,
       }) &&
         after.table === true &&
-        JSON.stringify(report.replacement.crafted) ===
+        JSON.stringify(tool?.crafted) ===
           JSON.stringify([
             { item: 'minecraft:oak_planks', count: 8 },
             { item: 'minecraft:stick', count: 2 },
             { item: WOODEN_PICKAXE, count: 1 },
           ]),
-      { after: after.totals, crafted: report?.replacement?.crafted ?? null, table: after.table },
+      { after: after.totals, crafted: tool?.crafted ?? null, table: after.table },
     );
   }
   await sameLease(ctx, adapter, leaseId);
@@ -465,24 +493,27 @@ const overflow = (id, lane, storage, title, expect) => ({
   expect,
 });
 
-const tool = (id, lane, source, title, expect) => ({
+const tool = (id, lane, options, title, expect) => ({
   id,
   lane,
   title,
   release: [RELEASE],
-  plan: (input) => toolPlan(input, source),
-  run: (ctx, plan) => runToolRecovery(ctx, plan, source),
+  plan: (input) => toolPlan(input, options),
+  run: (ctx, plan) => runToolRecovery(ctx, plan, options),
   actions: [
-    `bridge: collect cobblestone ${QUOTA} with replace-tool, holding a wooden pickaxe with two uses left beside a row of ${ROW} cobblestone${source === 'storage' ? '; a chest three blocks east holds a stone pickaxe and five logs' : source === 'craft' ? '; two oak logs held and a crafting table three blocks east' : '; no storage, table or materials'}`,
-    ...(source === 'none' ? ['read Inventory, the row, and Pos when the command ends and 5 s later'] : []),
+    `bridge: collect cobblestone ${QUOTA} with ${options.ensurePickaxe ? 'ensure-pickaxe, holding no pickaxe' : 'replace-tool, holding a wooden pickaxe with two uses left'} beside a row of ${ROW} cobblestone`,
+    options.source === 'storage'
+      ? 'a nearby chest holds a stone pickaxe and five logs'
+      : options.source === 'craft'
+        ? 'two oak logs held and a crafting table three blocks east'
+        : 'read Inventory, the row, and Pos when the command ends and 5 s later',
     'bridge: wait 1 under the same lease',
   ],
   expect,
 });
 
 /**
- * The recovery scenarios, spread into the scenario table after collect-tool-loss. Lanes 90 to 95 stay clear of the
- * takeover scenarios, which take lanes from 40 on.
+ * The recovery scenarios, spread into the scenario table after collect-tool-loss. Lanes 96–98 hold the terrain cases.
  */
 export const recoveryScenarios = [
   overflow(
@@ -519,7 +550,7 @@ export const recoveryScenarios = [
   tool(
     'tool-loss-withdraw',
     93,
-    'storage',
+    { source: 'storage' },
     'collect --replace-tool: the last pickaxe breaks, a stone pickaxe is withdrawn from the nearby chest, and collection finishes',
     [
       'the pickaxe breaks after two blocks; the unopened chest is opened by asking for a wooden pickaxe, then the stone pickaxe it holds is withdrawn',
@@ -531,7 +562,7 @@ export const recoveryScenarios = [
   tool(
     'tool-loss-craft',
     94,
-    'craft',
+    { source: 'craft' },
     'collect --replace-tool: the last pickaxe breaks, a wooden pickaxe is crafted from two logs at the nearby table, and collection finishes',
     [
       'crafts oak_planks 8, stick 2 and wooden_pickaxe 1 (two cobblestone are too few for a stone pickaxe), then collects the rest',
@@ -542,12 +573,38 @@ export const recoveryScenarios = [
   tool(
     'tool-loss-no-replacement',
     95,
-    'none',
+    { source: 'none' },
     'collect --replace-tool with no storage and nothing to craft with fails clearly with the progress',
     [
       'the command fails with the no-pickaxe message, "No replacement pickaxe: no chest or barrel is within 16 blocks, and none can be crafted: ..." and the progress',
       `the pickaxe mined exactly ${PICKAXE_USES} blocks; the server holds no pickaxe and the reported cobblestone; nothing changes 5 s later`,
       'mode stays agent and the same lease runs wait 1',
+    ],
+  ),
+  tool(
+    'tool-loss-return-blocked',
+    99,
+    { source: 'storage', blocked: true },
+    'collect --replace-tool: the pickaxe breaks after a one-way drop from a three-block-high bedrock platform',
+    [
+      'the failed return ends the command with the reported progress and no withdrawal, crafting or further mining',
+      'the server confirms the player is below the start and the nearby chest still holds the stone pickaxe and five logs',
+    ],
+  ),
+  tool(
+    'ensure-pickaxe-withdraw',
+    100,
+    { source: 'storage', ensurePickaxe: true },
+    'collect --ensure-pickaxe: withdraw a stone pickaxe before mining',
+    ['withdraw before the first collect, finish the quota and leave only the five logs in the chest'],
+  ),
+  tool(
+    'ensure-pickaxe-craft',
+    101,
+    { source: 'craft', ensurePickaxe: true },
+    'collect --ensure-pickaxe: craft a wooden pickaxe from two logs before mining',
+    [
+      'craft planks, sticks and a wooden pickaxe before the first collect, finish the quota and leave three planks and two sticks',
     ],
   ),
 ];

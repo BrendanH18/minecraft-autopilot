@@ -358,6 +358,9 @@ test('collection walks back to its start, digging out of a pit only as a fallbac
     trips.slice(0, -1).every((trip) => trip.canDig === false),
     'only the fallback return may dig',
   );
+  bot.inventory.items = () =>
+    ['dirt', 'cobblestone'].map((name) => ({ type: bot.registry.itemsByName[name].id, count: 2 }));
+  for (const path of [driver.movements, driver.collectMovements]) assert.equal(path.countScaffoldingItems(), 0);
   assert.equal(movements, driver.movements);
 });
 
@@ -1441,6 +1444,20 @@ test('the last mined drop can meet the quota during the return trip', async (t) 
   assert.ok(progress.includes('No reachable matching blocks remain; returning to where collection started.'));
   assert.equal(result.message, 'Collected requested items and returned to the starting point.');
   assert.deepEqual(bot.entity.position, new Vec3(0, 64, 0));
+});
+
+test('losing the collected items on the return trip fails the job', async (t) => {
+  const { driver, bot, controller } = collectionFixture(t);
+  const returnFromCollection = driver.returnFromCollection.bind(driver);
+  driver.returnFromCollection = async (start, signal) => {
+    const returned = await returnFromCollection(start, signal);
+    bot.inventory.items = () => [];
+    return returned;
+  };
+  await assert.rejects(
+    driver.execute({ type: 'collect', block: 'sand', count: 1 }, { signal: controller.signal, onProgress() {} }),
+    /Inventory fell below the requested quota during the return\. Inventory: 0\/1\. Returned to the starting point\./,
+  );
 });
 
 test('mining deadline reserves recovery time and reports failure after returning from a pit', async (t) => {
