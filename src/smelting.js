@@ -40,10 +40,13 @@ export const SMELT_STALL_MS = 30_000;
 /** Added to the ordinary action timeout for each requested item. */
 export const SMELT_BUDGET_MS = 15_000;
 
+/** A furnace burns every plank type but the two Nether ones. */
+const FUEL_PLANKS = Object.freeze(PLANKS.filter((name) => !/crimson|warped/.test(name)));
+
 /** Accepted fuels and how many game ticks one item burns. Listed order breaks ties. */
 export const FUELS = Object.freeze([
   Object.freeze({ items: Object.freeze([id('coal'), id('charcoal')]), ticks: 1600 }),
-  Object.freeze({ items: PLANKS, ticks: 300 }),
+  Object.freeze({ items: FUEL_PLANKS, ticks: 300 }),
   Object.freeze({ items: LOGS, ticks: 300 }),
 ]);
 

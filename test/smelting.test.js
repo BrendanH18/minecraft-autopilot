@@ -66,6 +66,12 @@ test('a plan takes the first input held in full and the fuel that wastes the lea
     name: 'minecraft:birch_planks',
     count: 2,
   });
+  // A furnace does not burn Nether planks, though they craft like any other.
+  assert.equal(
+    planSmelt(stone, 1, [stack('cobblestone', 1), stack('warped_planks', 4), stack('coal', 1)]).fuel.name,
+    'minecraft:coal',
+  );
+  assert.match(planSmelt(stone, 1, [stack('cobblestone', 1), stack('crimson_planks', 4)]).message, /^Missing fuel/);
   // Equal waste: coal is listed before charcoal, and planks before logs.
   assert.equal(
     planSmelt(stone, 8, [stack('cobblestone', 8), stack('charcoal', 1), stack('coal', 1)]).fuel.name,

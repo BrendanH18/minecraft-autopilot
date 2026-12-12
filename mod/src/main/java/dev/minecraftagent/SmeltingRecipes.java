@@ -58,10 +58,14 @@ final class SmeltingRecipes {
     /** One player slot of the furnace screen that holds items: its screen-handler index, item and count. */
     record Source(int slot, String name, int count) {}
 
-    /** Accepted fuels; listed order breaks ties. */
+    /** Accepted fuels; listed order breaks ties. A furnace burns every plank type but the two Nether ones. */
     static final List<Fuel> FUELS = List.of(
             new Fuel(List.of(CraftingRecipes.id("coal"), CraftingRecipes.id("charcoal")), 1600),
-            new Fuel(CraftingRecipes.PLANKS, 300),
+            new Fuel(
+                    CraftingRecipes.PLANKS.stream()
+                            .filter(name -> !name.contains("crimson") && !name.contains("warped"))
+                            .toList(),
+                    300),
             new Fuel(LOGS, 300));
 
     private static final Map<String, Recipe> SMELTS = smelts();
