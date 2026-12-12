@@ -179,7 +179,10 @@ function untilAborted(driver, rejection) {
   });
   driver.execute = async (_action, { signal }) => {
     running();
+    // The harness's deadline timer is unreferenced, so hold the event loop open until the abort arrives.
+    const alive = setInterval(() => {}, 1000);
     await new Promise((resolve) => signal.addEventListener('abort', resolve, { once: true }));
+    clearInterval(alive);
     throw rejection();
   };
   return started;
