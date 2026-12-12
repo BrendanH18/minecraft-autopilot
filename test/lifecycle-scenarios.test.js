@@ -462,6 +462,8 @@ const TRIGGERS = {
   },
   expiry: (rig) => {
     rig.advance(rig.harness.leaseMs);
+    // Drive the tick at the interruption point. Transfers and crafts can finish before the next 250 ms timer tick.
+    if (['deposit', 'withdraw', 'craft'].includes(rig.harness.job?.type)) rig.harness.tick();
     return harnessNotices(rig);
   },
   death: (rig) => {

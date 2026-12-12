@@ -228,6 +228,21 @@ On 26 November 2026, 32 of the 34 scripted items passed on the development clien
     - Action: Press F8 while `mc-agent job` reports "Stuck at X Y Z; trying to get free." (the escape: the player jumps and pushes toward the target for up to 5 s).
     - Expected: mode becomes `manual`; the job ends `cancelled` with a message matching `/Control returned to the player with (F8|the takeover binding)/i`; no further movement; the old session cannot heartbeat or act; a new session starts only when explicitly requested and is then accepted. The escape stops at once: the player stops jumping and pushing, and the walk does not resume.
     - Observe: Position reads 5 s apart. Independently: two `data get entity <player> Pos` reads 5 s apart match.
+37. **Lease expiry between deposit stacks** (`expiry-deposit`; expiry during deposit)
+    - Setup: Start the `deposit-expiry` fixture. Enter `tick rate 5` in its terminal, then run `mc-agent deposit oak_log`.
+    - Action: Suspend the CLI (Ctrl+Z) when the first items move. After 10 s, run `mc-agent job` in another terminal and record the fixture reads. Resume the old CLI with `fg` and repeat the reads 5 s later.
+    - Expected: mode becomes `manual`; the job ends `cancelled` with a message matching `/lease expired/i`; no further items moved into the container; the old session cannot heartbeat or act; a new session starts only when explicitly requested and is then accepted. The job reports partial progress and flags any unconfirmed items. The resumed CLI cannot restart the job. Repeat on a fresh fixture if the job finished before expiry.
+    - Observe: Compare the log counts in the player inventory and both halves of the double chest. Independently: `data get block <x> <y> <z> Items` reads 5 s apart match.
+38. **Lease expiry between withdrawal stacks** (`expiry-withdraw`; expiry during withdraw)
+    - Setup: Start the `withdraw-expiry` fixture. Enter `tick rate 5` in its terminal, then run `mc-agent withdraw oak_log`.
+    - Action: Suspend the CLI (Ctrl+Z) when the first items move. After 10 s, run `mc-agent job` in another terminal and record the fixture reads. Resume the old CLI with `fg` and repeat the reads 5 s later.
+    - Expected: mode becomes `manual`; the job ends `cancelled` with a message matching `/lease expired/i`; no further items taken from the container; the old session cannot heartbeat or act; a new session starts only when explicitly requested and is then accepted. The job reports partial progress and flags any unconfirmed items. The resumed CLI cannot restart the job. Repeat on a fresh fixture if the job finished before expiry.
+    - Observe: Compare the log counts in the player inventory and both halves of the double chest. Independently: `data get block <x> <y> <z> Items` reads 5 s apart match.
+39. **Lease expiry between crafts** (`expiry-craft`; expiry during craft)
+    - Setup: Start the `craft-expiry` fixture. Enter `tick rate 5` in its terminal, then run `mc-agent craft chest 64`.
+    - Action: Suspend the CLI (Ctrl+Z) when the first items move. After 10 s, run `mc-agent job` in another terminal and record the fixture reads. Resume the old CLI with `fg` and repeat the reads 5 s later.
+    - Expected: mode becomes `manual`; the job ends `cancelled` with a message matching `/lease expired/i`; no further crafts; the old session cannot heartbeat or act; a new session starts only when explicitly requested and is then accepted. The job reports partial progress and flags any unconfirmed items. The resumed CLI cannot restart the job. Repeat on a fresh fixture if the job finished before expiry.
+    - Observe: Compare plank and chest counts in the inventory. Independently: `data get entity <player> Inventory` item counts stay the same 5 s apart.
 
 Not run on Fabric:
 

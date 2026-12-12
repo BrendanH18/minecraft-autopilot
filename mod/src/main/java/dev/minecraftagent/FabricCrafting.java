@@ -42,6 +42,7 @@ final class FabricCrafting {
     private Step step;
     private long stepStarted;
     private int expectedOutput;
+    private int completedOutput;
     private boolean filledGrid;
 
     FabricCrafting(MinecraftClient client, CraftingRecipes.Recipe recipe, int requested) {
@@ -90,6 +91,12 @@ final class FabricCrafting {
 
     int requested() {
         return requested;
+    }
+
+    /** A takeover can replace the player or world. Report only batches observed before that transition. */
+    String interruptionProgress() {
+        return "Crafted " + completedOutput + " of " + requested + " " + JobMessages.shortId(outputName)
+                + " (client estimate)." + JobMessages.unconfirmed(step == Step.AWAIT_TAKE ? recipe.yield() : 0);
     }
 
     /** Null while crafting continues, otherwise the outcome. Throws for unexpected server or screen states. */
@@ -159,6 +166,7 @@ final class FabricCrafting {
                 if (count(output) >= expectedOutput
                         && gridEmpty(handler)
                         && handler.getSlot(0).getStack().isEmpty()) {
+                    completedOutput += recipe.yield();
                     filledGrid = false;
                     step = Step.FILL;
                     stepStarted = now;

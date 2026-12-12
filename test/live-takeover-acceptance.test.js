@@ -466,11 +466,65 @@ test('tool-loss-collect passes when the worn pickaxe breaks and the server agree
   assert.deepEqual(await run({ left: 1, message: MESSAGE.replace('2/5', '1/5') }), [dropCheck]);
 });
 
-test('storage screen-close and emergency-stop scenarios hold the screen open via a client property', () => {
+test('expiry-deposit requires partial progress, item conservation and no work after resuming the CLI', async () => {
+  const scenario = takeoverScenarios.find(({ id }) => id === 'expiry-deposit');
+  const plan = scenario.plan({ bot: 'LiveFabric', lane: scenario.lane });
+  const run = async ({ confirmed = 384, lost = 0, resumed = 0 } = {}) => {
+    const { ctx, world, checks } = fakeTakeover();
+    const { promise: exited, resolve } = Promise.withResolvers();
+    world.logs = 768;
+    ctx.server.items = async (cell) => {
+      if (cell !== plan.containers[1] || world.logs === 768) return [];
+      return [{ id: 'minecraft:oak_log', count: 768 - world.logs - lost }];
+    };
+    ctx.cli = {
+      run: async () => ({ code: 0, stdout: JSON.stringify(await ctx.bridge.observe()) }),
+      start(args) {
+        assert.deepEqual(args, ['deposit', 'oak_log']);
+        world.mode = 'agent';
+        world.job = { id: 'job', type: 'deposit', status: 'running' };
+        world.logs -= 64;
+        return {
+          exited,
+          suspend() {
+            world.logs -= 384;
+            world.mode = 'manual';
+            world.job = {
+              ...world.job,
+              status: 'cancelled',
+              message: `Lease expired. Confirmed deposited: ${confirmed} of 768 oak_log. Up to 64 more unconfirmed.`,
+            };
+          },
+          resume() {
+            world.logs -= resumed;
+            resolve({ code: 1 });
+            return true;
+          },
+          async stop() {},
+        };
+      },
+    };
+    await scenario.run(ctx, plan);
+    return checks.filter(({ pass }) => !pass).map(({ name }) => name);
+  };
+  assert.deepEqual(await run(), []);
+  assert.match((await run({ confirmed: 512 }))[0], /unconfirmed batch/);
+  assert.match((await run({ lost: 1 }))[0], /accounted for/);
+  assert.match((await run({ resumed: 64 }))[0], /no further items/);
+});
+
+test('storage screen-close, emergency-stop and lease-expiry checks hold the screen open via a client property', () => {
   const paced = takeoverScenarios.filter((scenario) => scenario.storageStepDelayTicks);
   assert.deepEqual(
     paced.map(({ id }) => id),
-    ['menu-storage-close', 'menu-storage-close-withdraw', 'stop-deposit', 'stop-withdraw'],
+    [
+      'menu-storage-close',
+      'menu-storage-close-withdraw',
+      'stop-deposit',
+      'stop-withdraw',
+      'expiry-deposit',
+      'expiry-withdraw',
+    ],
   );
   for (const scenario of paced) {
     assert.equal(scenario.storageStepDelayTicks, STORAGE_STEP_DELAY_TICKS);

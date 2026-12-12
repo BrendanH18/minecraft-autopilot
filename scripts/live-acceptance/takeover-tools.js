@@ -201,9 +201,7 @@ export function startCli(args, { bridge, spawnImpl = spawn } = {}) {
     child.once('error', (error) => resolve({ code: null, signal: null, stdout, stderr: `${stderr}${error.message}` }));
     child.once('close', (code, signal) => resolve({ code, signal, stdout, stderr }));
   });
-  const send = (signal) => {
-    if (child.exitCode === null && child.signalCode === null) child.kill(signal);
-  };
+  const send = (signal) => child.exitCode === null && child.signalCode === null && child.kill(signal);
   return {
     pid: child.pid,
     exited,

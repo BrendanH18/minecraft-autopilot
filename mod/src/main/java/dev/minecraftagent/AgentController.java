@@ -374,7 +374,7 @@ public final class AgentController {
             if (returning) finishCollectionReturn(false, "Could not return to the starting point in time.");
             else if (collecting())
                 beginReturn(now, CollectionReturn.failed("Collection timed out before reaching the requested quota."));
-            else finish("failed", "Action timed out.");
+            else finish("failed", storage.interruptionMessage("Action timed out."));
             return;
         }
         if (eating) {
@@ -409,10 +409,10 @@ public final class AgentController {
             stopMotion();
             endEating();
             if (storage.active()) {
-                storage.cancel();
-                finishWithoutStopping(
-                        "failed",
+                String message = storage.interruptionMessage(
                         "Storage action interrupted for survival. Check inventory and storage before retrying.");
+                storage.cancel();
+                finishWithoutStopping("failed", message);
             }
             timing.retreatAttempted(now);
             JsonObject home = homes.get(identity());
@@ -638,7 +638,7 @@ public final class AgentController {
     private void failStuck(String type, Vec3d position) {
         if (type.equals("collect"))
             finishCollectionReturn(false, StuckWatch.returnStuck(position.x, position.y, position.z));
-        else finish("failed", StuckWatch.stuck(position.x, position.y, position.z));
+        else finish("failed", storage.interruptionMessage(StuckWatch.stuck(position.x, position.y, position.z)));
     }
 
     private boolean beginEating() {
@@ -799,6 +799,7 @@ public final class AgentController {
     }
 
     private void cancel(String message) {
+        message = storage.interruptionMessage(message);
         try {
             stopMotion();
         } finally {

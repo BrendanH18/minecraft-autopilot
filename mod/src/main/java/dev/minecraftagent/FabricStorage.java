@@ -286,10 +286,33 @@ final class FabricStorage {
         if (!active()) return null;
         Result result = step(now);
         if (result == null || placedTable == null) return result;
-        return new Result(
-                result.success(),
-                CraftingRecipes.placedTableMessage(
-                        placedTable.getX(), placedTable.getY(), placedTable.getZ(), result.message()));
+        return new Result(result.success(), withTable(result.message()));
+    }
+
+    private String withTable(String message) {
+        return placedTable == null
+                ? message
+                : CraftingRecipes.placedTableMessage(
+                        placedTable.getX(), placedTable.getY(), placedTable.getZ(), message);
+    }
+
+    /** Read before cancel clears the crafting grid. Do not open a screen or send clicks to verify a final batch. */
+    String interruptionMessage(String reason) {
+        if (!active() || mode == Mode.INSPECT) return reason;
+        if (mode == Mode.CRAFT) {
+            if (phase == Phase.PLACING_TABLE)
+                reason += " Crafting table placement at " + describe(target) + " is unconfirmed.";
+            return reason + " " + withTable(crafting.interruptionProgress());
+        }
+
+        // Each new inventory read confirms the previous batch and sends the next one in the same tick.
+        // Until that read even a successful predicted click is unconfirmed.
+        boolean withdraw = mode == Mode.WITHDRAW;
+        int total = withdraw ? withdrawTotal : amount;
+        int confirmed = transfer == null ? 0 : transfer.confirmed();
+        String name = JobMessages.shortId(Registries.ITEM.getId(item).toString());
+        return reason + (withdraw ? " Confirmed withdrawn: " : " Confirmed deposited: ") + confirmed
+                + (total > 0 ? " of " + total : "") + " " + name + "." + JobMessages.unconfirmed(sent);
     }
 
     private Result step(long now) {
