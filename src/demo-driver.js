@@ -258,9 +258,12 @@ export class DemoDriver {
       if (!table || Math.hypot(table.x - x, table.y - y, table.z - z) > 16) {
         if (!this.inventory.some((stack) => stack.name === 'minecraft:crafting_table'))
           throw new Error(`Crafting ${name} needs a crafting table; none is within 16 blocks and none is held.`);
+        // Built blocks can fill every spot beside the player; nothing is used up when there is no room.
+        const spot = this.freeBlockBeside();
+        if (!spot) throw new Error('No free block beside the player to place a crafting table on.');
         removeItems(this.inventory, 'minecraft:crafting_table', 1);
         this.inventory = this.inventory.filter((stack) => stack.count > 0);
-        this.craftingTable = this.freeBlockBeside();
+        this.craftingTable = spot;
         placed = `Placed a crafting table at ${this.craftingTable.x} ${this.craftingTable.y} ${this.craftingTable.z}. `;
         onProgress(placed.trim());
       }
@@ -398,8 +401,10 @@ export class DemoDriver {
     if (placed) {
       if (!this.inventory.some((stack) => stack.name === 'minecraft:furnace'))
         throw new Error(smeltMessages.noFurnace(item));
+      const spot = this.freeBlockBeside();
+      if (!spot) throw new Error('No free block beside the player to place a furnace on.');
       removeItems(this.inventory, 'minecraft:furnace', 1);
-      furnace = { ...this.freeBlockBeside(), slots: { input: null, fuel: null, output: null } };
+      furnace = { ...spot, slots: { input: null, fuel: null, output: null } };
       this.furnaces.push(furnace);
     }
     const at = { x: furnace.x, y: furnace.y, z: furnace.z };

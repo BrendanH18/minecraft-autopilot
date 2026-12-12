@@ -896,7 +896,8 @@ const SCENARIOS = [
     ...BUILD_SHARED,
     expect: released(M.expiry, ['building']),
     fabric: {
-      setup: BUILD_SETUP,
+      // Unpaced, the 16 blocks are placed in a second or two, well before the 8 s lease runs out.
+      setup: `Add \`-Dminecraftagent.storageStepDelayTicks=20\` to the launcher profile's JVM arguments first; it holds each build placement 1 s, so the wall outlasts the lease. ${BUILD_SETUP}`,
       action:
         'Suspend the CLI (Ctrl+Z) once the first blocks are in place. After 10 s, run `mc-agent job` in another terminal and record the reads. Resume the old CLI with `fg` and repeat the reads 5 s later.',
       expected: `${BUILD_EXPECTED} The resumed CLI cannot restart the job.`,

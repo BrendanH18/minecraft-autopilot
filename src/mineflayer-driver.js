@@ -1993,11 +1993,14 @@ export class MineflayerDriver {
     // With the look already done, _genericPlace writes the block_place packet before its first await.
     this.bot._genericPlace(support, face, { forceLook: 'ignore', swingArm: 'right' }).catch(() => {});
     const deadline = Date.now() + this.buildConfirmMs;
-    while (this.bot.blockAt(toVec3(cell))?.name !== name) {
+    // After a dimension change blockAt reads the new world, where the same block at the same place proves nothing.
+    const dimension = this.bot.game.dimension;
+    while (true) {
+      if (this.bot.game.dimension !== dimension) return false;
+      if (this.bot.blockAt(toVec3(cell))?.name === name) return true;
       if (Date.now() >= deadline) return false;
       await delay(this.buildPollMs);
     }
-    return true;
   }
 
   close() {
