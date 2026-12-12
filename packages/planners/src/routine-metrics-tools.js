@@ -134,7 +134,7 @@ export function routineMetricsReport(input, command, args = []) {
           balances.set(name, null);
           peaks.set(name, null);
         } else if (old !== null) {
-          // Collection, withdrawal, and crafting add the named item; a deposit removes it.
+          // Collection, withdrawal, crafting, and smelting add the named item; a deposit removes it.
           // A craft makes whole recipes, so it can add more than its requested minimum.
           const added = a.type === 'craft' ? craftsFor(RECIPES[a.item], a.count) * RECIPES[a.item].yield : a.count;
           const v = old + (a.type === 'deposit' ? -a.count : added);

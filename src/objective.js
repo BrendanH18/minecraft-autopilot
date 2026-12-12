@@ -3,6 +3,7 @@ import { normalizeAction, positionSchema } from './protocol.js';
 import { DIMENSION_ID, WAYPOINT_NAME, waypointName } from './waypoints.js';
 import { freeSlotsView, MAIN_SLOTS } from './cli-views.js';
 import { CRAFTABLE_ITEMS, MAX_CRAFT_COUNT, RECIPES } from './recipes.js';
+import { MAX_SMELT_COUNT, SMELTABLE_ITEMS, SMELTS } from './smelting.js';
 
 export const COLLECTIBLE_BLOCKS = Object.freeze([
   'oak_log',
@@ -52,6 +53,10 @@ const criteriaSchema = z
       .optional(),
     craft: z
       .object({ item: z.string(), count: z.number().int().min(1).max(MAX_CRAFT_COUNT) })
+      .strict()
+      .optional(),
+    smelt: z
+      .object({ item: z.string(), count: z.number().int().min(1).max(MAX_SMELT_COUNT) })
       .strict()
       .optional(),
     returnHome: z.boolean().optional(),
@@ -121,6 +126,17 @@ export function parseCraftCriterion(value) {
   return { item, count };
 }
 
+export function parseSmeltCriterion(value) {
+  const match = /^(?:minecraft:)?([a-z0-9_]+):([0-9]+)$/.exec(value);
+  const wanted = Number(match?.[2]);
+  if (!match || !SMELTS[`minecraft:${match[1]}`] || wanted < 1 || wanted > MAX_SMELT_COUNT)
+    throw new Error(
+      `Use a smeltable item and a count from 1 to ${MAX_SMELT_COUNT}, for example charcoal:4. Smeltable: ${SMELTABLE_ITEMS.join(', ')}.`,
+    );
+  const { item, count } = normalizeAction({ type: 'smelt', item: match[1], count: wanted });
+  return { item, count };
+}
+
 export function parseInventoryCriterion(value) {
   return parseDepositCriterion(value);
 }
@@ -178,10 +194,11 @@ export function parseDestinationCriterion(value) {
 
 /**
  * Checks explicit criteria only; free-form goal text is never parsed as a contract.
- * Collect, withdraw, and craft each require a held gain: the final held count minus the count held when the task began,
- * whatever produced it. Items a later craft consumes (planks into sticks) no longer count. When deposit names the same item
- * as collect or craft, items stored during the task count toward that gain too. One item may be the target of only one of
- * collect, withdraw, and craft, and withdraw cannot share its item with deposit, because each gain would then be ambiguous.
+ * Collect, withdraw, craft, and smelt each require a held gain: the final held count minus the count held when the task
+ * began, whatever produced it. Items a later craft or smelt consumes (planks into sticks, charcoal burned as fuel) no longer
+ * count. When deposit names the same item as collect, craft, or smelt, items stored during the task count toward that gain
+ * too. One item may be the target of only one of collect, withdraw, craft, and smelt, and withdraw cannot share its item
+ * with deposit, because each gain would then be ambiguous.
  * With scopedStorage, deposit criteria count only containers recorded with trackDeposit, each against its contents just
  * before the task's first deposit into it, so unrelated storage opened earlier in the session is neither counted nor reopened.
  */
@@ -197,6 +214,7 @@ export function createObjective(
     !parsed.deposit &&
     !parsed.withdraw &&
     !parsed.craft &&
+    !parsed.smelt &&
     !parsed.returnHome &&
     parsed.minHealth === undefined &&
     parsed.minHunger === undefined &&
@@ -250,10 +268,12 @@ export function createObjective(
   const deposit = parsed.deposit ? parseDepositCriterion(`${parsed.deposit.item}:${parsed.deposit.count}`) : null;
   const withdraw = parsed.withdraw ? parseWithdrawCriterion(`${parsed.withdraw.item}:${parsed.withdraw.count}`) : null;
   const craft = parsed.craft ? parseCraftCriterion(`${parsed.craft.item}:${parsed.craft.count}`) : null;
+  const smelt = parsed.smelt ? parseSmeltCriterion(`${parsed.smelt.item}:${parsed.smelt.count}`) : null;
   const gains = [
     collect && ['collect', collect.block],
     withdraw && ['withdraw', withdraw.item],
     craft && ['craft', craft.item],
+    smelt && ['smelt', smelt.item],
   ].filter(Boolean);
   for (const [index, [name, item]] of gains.entries()) {
     const other = gains.slice(index + 1).find(([, otherItem]) => otherItem === item);
@@ -267,7 +287,13 @@ export function createObjective(
       `The withdraw and deposit criteria both name ${withdraw.item}; moving it out of and into storage cannot be verified together.`,
     );
   const withdrawInitial = withdraw ? heldCount(initialState, withdraw.item) : null;
-  const craftInitial = craft ? heldCount(initialState, craft.item) : null;
+  // Crafted and smelted items are checked the same way, each against the count held when the task began.
+  const made = [
+    ['craft', craft],
+    ['smelt', smelt],
+  ]
+    .filter(([, criterion]) => criterion)
+    .map(([name, criterion]) => ({ name, ...criterion, initialCount: heldCount(initialState, criterion.item) }));
   let initialStored;
   const initialSources = new Set();
   const discoveredSources = new Map();
@@ -317,7 +343,7 @@ export function createObjective(
       collect: collect ? { ...collect, initialCount } : null,
       deposit,
       ...(withdraw && { withdraw: { ...withdraw, initialCount: withdrawInitial } }),
-      ...(craft && { craft: { ...craft, initialCount: craftInitial } }),
+      ...Object.fromEntries(made.map(({ name, ...criterion }) => [name, criterion])),
       home: home || null,
       ...(home && { homeRadius: parsed.homeRadius ?? 2 }),
       ...(parsed.minHealth !== undefined && { minHealth: parsed.minHealth }),
@@ -434,20 +460,18 @@ export function createObjective(
           met: currentCount !== null && currentCount - withdrawInitial >= withdraw.count,
         };
       }
-      if (craft) {
-        const currentCount = samePlayer ? heldCount(state, craft.item) : null;
-        // Like collect: a crafted item the task then stored still counts once.
-        const storedAdditional = deposit?.item === craft.item ? stored : 0;
-        checks.craft = {
-          item: craft.item,
-          initialCount: craftInitial,
+      for (const { name, item, count: required, initialCount: initial } of made) {
+        const currentCount = samePlayer ? heldCount(state, item) : null;
+        // Like collect: a crafted or smelted item the task then stored still counts once.
+        const storedAdditional = deposit?.item === item ? stored : 0;
+        checks[name] = {
+          item,
+          initialCount: initial,
           currentCount,
-          requiredAdditional: craft.count,
-          ...(deposit?.item === craft.item && { storedAdditional }),
+          requiredAdditional: required,
+          ...(deposit?.item === item && { storedAdditional }),
           met:
-            currentCount !== null &&
-            storedAdditional !== null &&
-            currentCount - craftInitial + storedAdditional >= craft.count,
+            currentCount !== null && storedAdditional !== null && currentCount - initial + storedAdditional >= required,
         };
       }
       if (home) {

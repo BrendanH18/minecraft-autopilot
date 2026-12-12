@@ -3,6 +3,7 @@ import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js'
 import { z } from 'zod';
 import { actionSchema, positionSchema } from './protocol.js';
 import { collectWithRecovery, recoveryOptions } from './collect-recovery.js';
+import { MAX_SMELT_COUNT, SMELTABLE_ITEMS } from './smelting.js';
 import {
   inventoryView,
   nearbyView,
@@ -12,6 +13,8 @@ import {
   directionView,
   homeTarget,
 } from './cli-views.js';
+
+const SMELT_HELP = `smelt (experimental) makes count (1 to ${MAX_SMELT_COUNT}) of one allowlisted output (${SMELTABLE_ITEMS.join(', ')}) and takes it into the inventory, about 10 seconds per item; it uses one input type and one fuel type (coal, charcoal, planks, or logs) from the inventory in a furnace within 16 blocks, placing a held one if none is there, and needs that furnace empty. A smelt that fails or is cancelled after loading leaves its items in the furnace; its message says what stayed, and the furnace must be emptied by hand before smelting there again.`;
 
 export async function serveMcp(adapter) {
   const server = new McpServer({ name: 'minecraft-agent', version: '0.1.0' });
@@ -131,8 +134,7 @@ export async function serveMcp(adapter) {
   server.registerTool(
     'minecraft_action',
     {
-      description:
-        'Execute one bounded gameplay action and wait for its result. Requires prior minecraft_take_control. collect adds items to current inventory. deposit stores an item in the nearest chest or barrel within 16 blocks; its result names that container (x, y, z) and its contents just before the deposit (before). withdraw takes an item from the chest or barrel within 16 blocks last seen holding it, else one not yet opened; its result names the container and its contents before the transfer. craft makes at least count of one allowlisted item (planks, stick, crafting_table, torch, chest, furnace, wooden and stone pickaxe, axe, shovel); chests, furnaces, and tools need a crafting table within 16 blocks, and a held one is placed automatically. inspect_storage reopens previously observed storage and returns to its starting position; pass containers (1 to 16 block positions opened this session) to reopen only those, for example the ones a task deposited into. Home is scoped to the world, account, and dimension. Optional recovery (collect only, off by default): storeWhenFull stores every held stack of the collected item in the nearest chest or barrel within 16 blocks when the inventory fills and continues, at most 3 trips; replaceTool withdraws a pickaxe from storage within 16 blocks, else crafts a stone or wooden one from held items, when the last pickaxe breaks, then continues, once. ensurePickaxe uses the same sources before collecting cobblestone if no pickaxe is held. The result reports collected, stored, each container used (x, y, z, before), and any initialPickaxe or replacement. A failed return ends recovery and preserves progress in the error.',
+      description: `Execute one bounded gameplay action and wait for its result. Requires prior minecraft_take_control. collect adds items to current inventory. deposit stores an item in the nearest chest or barrel within 16 blocks; its result names that container (x, y, z) and its contents just before the deposit (before). withdraw takes an item from the chest or barrel within 16 blocks last seen holding it, else one not yet opened; its result names the container and its contents before the transfer. craft makes at least count of one allowlisted item (planks, stick, crafting_table, torch, chest, furnace, wooden and stone pickaxe, axe, shovel); chests, furnaces, and tools need a crafting table within 16 blocks, and a held one is placed automatically. ${SMELT_HELP} inspect_storage reopens previously observed storage and returns to its starting position; pass containers (1 to 16 block positions opened this session) to reopen only those, for example the ones a task deposited into. Home is scoped to the world, account, and dimension. Optional recovery (collect only, off by default): storeWhenFull stores every held stack of the collected item in the nearest chest or barrel within 16 blocks when the inventory fills and continues, at most 3 trips; replaceTool withdraws a pickaxe from storage within 16 blocks, else crafts a stone or wooden one from held items, when the last pickaxe breaks, then continues, once. ensurePickaxe uses the same sources before collecting cobblestone if no pickaxe is held. The result reports collected, stored, each container used (x, y, z, before), and any initialPickaxe or replacement. A failed return ends recovery and preserves progress in the error.`,
       inputSchema: {
         action: actionSchema,
         recovery: z

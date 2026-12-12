@@ -14,6 +14,7 @@ import {
   parseDepositCriterion,
   parseWithdrawCriterion,
   parseCraftCriterion,
+  parseSmeltCriterion,
   parseInventoryCriterion,
   parseDestinationCriterion,
   parseMaxInventoryCriterion,
@@ -25,6 +26,7 @@ import {
 import { positionSchema, normalizeAction } from './protocol.js';
 import { collectWithRecovery, recoveryOptions } from './collect-recovery.js';
 import { CRAFTABLE_ITEMS, MAX_CRAFT_COUNT, previewCraft, RECIPES } from './recipes.js';
+import { MAX_SMELT_COUNT, SMELTABLE_ITEMS, SMELTS } from './smelting.js';
 import {
   inventoryView,
   nearbyView,
@@ -322,6 +324,22 @@ program
       return previewCraft(item, count, state.inventory);
     });
   });
+program
+  .command('smelt')
+  .description(
+    `Smelt <count> of an allowlisted item and take it into the inventory (experimental). It takes about 10 s per item, uses a furnace within 16 blocks or places a held one, and burns coal, charcoal, planks, or logs from the inventory. Smeltable: ${SMELTABLE_ITEMS.join(', ')}.`,
+  )
+  .argument('<item>', 'smeltable item name', (value) => {
+    const item = value.includes(':') ? value : `minecraft:${value}`;
+    if (!SMELTS[item]) throw new InvalidArgumentError(`Not smeltable. Use one of: ${SMELTABLE_ITEMS.join(', ')}.`);
+    return item;
+  })
+  .argument('<count>', `items wanted, 1 to ${MAX_SMELT_COUNT}`, (value) => {
+    const parsed = positiveInteger(value);
+    if (parsed > MAX_SMELT_COUNT) throw new InvalidArgumentError(`Must be an integer from 1 to ${MAX_SMELT_COUNT}.`);
+    return parsed;
+  })
+  .action((item, count) => perform({ type: 'smelt', item, count }));
 async function view(select) {
   const adapter = await connect();
   try {
@@ -811,6 +829,11 @@ program
     'verify additional crafted items held at completion, for example stone_pickaxe:1',
     parseCraftCriterion,
   )
+  .option(
+    '--verify-smelt <item:count>',
+    'verify additional smelted items held at completion, for example charcoal:4',
+    parseSmeltCriterion,
+  )
   .option('--verify-home', 'verify return within two blocks of the home saved before the task')
   .option('--verify-health <n>', 'minimum final health, from 1 to 20', number)
   .option('--verify-hunger <n>', 'minimum final hunger, from 0 to 20', number)
@@ -916,6 +939,7 @@ program
           deposit: options.verifyDeposit,
           withdraw: options.verifyWithdraw,
           craft: options.verifyCraft,
+          smelt: options.verifySmelt,
           returnHome: options.verifyHome,
           minHealth: options.verifyHealth,
           minHunger: options.verifyHunger,
