@@ -181,6 +181,21 @@ counted 448 moved. The crafting estimate matched the server's 39 chests.
 After the suspended CLI resumed, control stayed manual and independent reads
 five seconds apart matched. The packaged launcher checks remain open.
 
+**Smelt pre-checks (12 December 2026).** On Minecraft 1.21.1 in Boat (Node
+24.22.1, Java 21.0.13.1), the eight `smelt-*` runner scenarios passed on
+Mineflayer 4.39.0 and on the Fabric development client, checked against server
+reads of the inventory and the furnace: exact counts, logs as input and fuel, a
+placed furnace, the three refusals, and cancel and stop after the first item.
+The five smelt takeover items (`f8-smelt`, `menu-smelt-close`, `stop-smelt`,
+`cancel-smelt`, `expiry-smelt`) passed on the development client. Each
+interrupted job reported what it had taken, the furnace finished its next item
+on its own, and nothing more reached the inventory. `smelt-exact`,
+`smelt-place-furnace`, `smelt-furnace-in-use`, `f8-smelt` and
+`menu-smelt-close` also passed on the packaged jars in Fabric Loader production
+mode, with `craft-bootstrap` and `deposit-barrel-exact`. No model was involved.
+Smelt has no release gate; the real-model run and a normal launcher session
+are still open.
+
 **Collection and pickaxe setup (11 December 2026).** On Minecraft 1.21.1 in Boat
 (Node 24.22.1, Java 21.0.13.1), the Fabric development client and Mineflayer
 4.39.0 passed the two `ensure-pickaxe-*` cases, `tool-loss-return-blocked`,
