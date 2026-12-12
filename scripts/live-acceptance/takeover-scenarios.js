@@ -16,6 +16,10 @@ const PLANKS = 'minecraft:oak_planks';
 const CHEST = 'minecraft:chest';
 const SAND = 'minecraft:sand';
 const COBBLESTONE = 'minecraft:cobblestone';
+const CHARCOAL = 'minecraft:charcoal';
+// One smelt for every smelt scenario: three charcoal from six held oak logs. Three are the input, two the fuel (a log
+// burns for one and a half items) and one stays in the inventory. Each item takes the furnace 10 s.
+export const SMELT = Object.freeze({ item: 'charcoal', count: 3, logs: 6, fuel: 2 });
 const RETURNING = /returning to where collection started/;
 const ESCAPING = /trying to get free/;
 const GOAL = 'Walk east along the lane.';
@@ -40,6 +44,7 @@ const RELEASE_TAKEOVER = {
     'RELEASE.md: "Validate Fabric withdraw ... and craft ..., with F8/menu/stop/expiry during each." (takeover cases)',
   dimension:
     'RELEASE.md: "Validate cobblestone with a pickaxe, hostile observations, and release on dimension change." (release on dimension change)',
+  smelt: 'RELEASE.md has no box for this: smelt is experimental and outside the v0.1.0 release gates.',
 };
 
 const at = (o, dx, y, dz) => `${o.x + dx} ${y} ${o.z + dz}`;
@@ -48,7 +53,7 @@ const center = (p) => ({ x: p.x + 0.5, y: p.y, z: p.z + 0.5 });
 
 /**
  * The fixture for one scenario: a cleared 64-block lane with a start, a walk target 40 blocks east, and what the
- * activity needs (trees, two sand blocks, a double chest, a crafting table, food, or a Nether landing pad).
+ * activity needs (trees, two sand blocks, a double chest, a crafting table, a furnace, food, or a Nether landing pad).
  */
 export function takeoverPlan({ bot, lane }, fixture, { stacks = STACKS, planks = 64 } = {}) {
   const o = laneOrigin(lane);
@@ -169,6 +174,13 @@ export function takeoverPlan({ bot, lane }, fixture, { stacks = STACKS, planks =
     case 'grid':
       plan.prepare.push(`give ${bot} ${LOG} 16`);
       break;
+    case 'furnace':
+      // An empty furnace two blocks east, and the logs for one smelt.
+      plan.points.furnace = chest;
+      plan.fixture.push(`setblock ${chest.x} ${chest.y} ${chest.z} minecraft:furnace[facing=west]`);
+      plan.reads.push(`data get block ${chest.x} ${chest.y} ${chest.z} Items`);
+      plan.prepare.push(`give ${bot} ${LOG} ${SMELT.logs}`);
+      break;
     default:
       throw new Error(`Unknown takeover fixture ${fixture}.`);
   }
@@ -178,6 +190,7 @@ export function takeoverPlan({ bot, lane }, fixture, { stacks = STACKS, planks =
   return plan;
 }
 
+const SMELT_TEXT = `bridge: smelt ${SMELT.item} ${SMELT.count} with ${SMELT.logs} oak logs held (${SMELT.count} to smelt, ${SMELT.fuel} as fuel) and an empty furnace two blocks east`;
 // What each activity starts, and when it has reached the point the checklist interrupts.
 const ACTIVITIES = {
   idle: {
@@ -215,6 +228,8 @@ const ACTIVITIES = {
       "proxy: hold the server's replies to the client; then bridge: craft chest 4 with 32 planks held and a crafting table two blocks east",
   },
   'craft-grid': { text: () => 'bridge: craft oak_planks 64 from 16 held logs (inventory grid)' },
+  smelt: { text: () => SMELT_TEXT },
+  'smelt-loaded': { text: () => SMELT_TEXT },
   wait: { text: () => 'bridge: wait 30' },
 };
 
@@ -234,6 +249,8 @@ const READY_TEXT = {
   'craft-table': 'once the first chest is crafted',
   'craft-table-4': 'once the craft job is running',
   'craft-grid': 'once the first planks are crafted',
+  smelt: 'once the first charcoal is held (the furnace is smelting the second)',
+  'smelt-loaded': 'once the job reports the furnace loaded ("Smelting 3 charcoal in the furnace at ...")',
   wait: 'once the wait is running',
 };
 
@@ -419,6 +436,30 @@ const TABLE = [
     planks: 512,
     expiryCommand: ['craft', 'chest', '64'],
   },
+  // Smelt (experimental). The furnace screen stays open for the whole job, so no pacing or retry is needed. F8, stop
+  // and expiry interrupt after the first charcoal was taken; Escape and cancel right after the furnace was loaded.
+  // Their lanes are given: counting on would reach 80 to 82, the Fabric model, MCP and handoff scenarios' lanes.
+  { id: 'f8-smelt', lane: 84, fixture: 'furnace', activity: 'smelt', trigger: 'f8', release: 'smelt' },
+  {
+    id: 'menu-smelt-close',
+    lane: 85,
+    fixture: 'furnace',
+    activity: 'smelt-loaded',
+    trigger: 'escape-screen',
+    release: 'smelt',
+  },
+  { id: 'stop-smelt', lane: 86, fixture: 'furnace', activity: 'smelt', trigger: 'stop', release: 'smelt' },
+  { id: 'cancel-smelt', lane: 87, fixture: 'furnace', activity: 'smelt-loaded', trigger: 'cancel', release: 'smelt' },
+  {
+    id: 'expiry-smelt',
+    lane: 88,
+    fixture: 'furnace',
+    activity: 'smelt',
+    trigger: 'suspend',
+    release: 'smelt',
+    // A furnace takes 10 s for each item, so three outlast the 8 s lease.
+    expiryCommand: ['smelt', SMELT.item, String(SMELT.count)],
+  },
 ];
 
 /** Checklist items the runner leaves to a person, and why. */
@@ -443,6 +484,17 @@ const REJOIN_STEPS = [
 const REJOIN_EXPECT = [
   "after rejoining through the client's screens, the bridge shows the player again, mode stays manual and no job is started or resumed",
   'independently after rejoining: Pos and Inventory reads at the rejoin, 1 s and 5 s later match, and the target logs are as the kick left them',
+];
+
+const SMELT_STEPS = [
+  'at every independent read: player Inventory and the furnace block entity Items (input, fuel and output slots)',
+  'wait until the furnace has finished another item on its own (its output slot holds one; up to 30 s), then 2 s more, and read both again',
+];
+
+const SMELT_EXPECT = [
+  'the job message ends with "Smelted K of 3 charcoal. The furnace at X Y Z still holds the other 3-K, smelted or not, and any unburned fuel.", naming the fixture furnace',
+  'independently: K is the charcoal in the server inventory, and the furnace input and output slots hold the other 3-K (every input item is accounted for); two logs went in as fuel and one is still held',
+  'independently: once the furnace has finished another item on its own, that item is still in the furnace, the inventory is unchanged and control is as the transition left it',
 ];
 
 const lifecycleById = new Map(LIFECYCLE_SCENARIOS.map((scenario) => [scenario.id, scenario]));
@@ -499,6 +551,7 @@ function steps(spec, plan) {
     if (mode === 'manual') lines.push('old lease: /v1/control heartbeat and /v1/actions must be refused');
   }
   if (next.refused) lines.push('a new session must be refused while the player cannot play');
+  if (spec.fixture === 'furnace') lines.push(...SMELT_STEPS);
   if (spec.trigger === 'kick') lines.push(...REJOIN_STEPS);
   if (next.lease === 'same') lines.push('the same lease then runs wait 1');
   else lines.push('only then: a new, explicitly started session runs wait 1');
@@ -510,7 +563,7 @@ export const takeoverScenarios = TABLE.map((spec, index) => {
   if (!lifecycle?.manual.includes('fabric')) throw new Error(`${spec.id} is not on the Fabric checklist.`);
   return {
     id: spec.id,
-    lane: FIRST_LANE + index,
+    lane: spec.lane ?? FIRST_LANE + index,
     title: `${lifecycle.title} (scripted Fabric checklist item)`,
     backends: ['fabric'],
     takeover: true,
@@ -528,6 +581,7 @@ export const takeoverScenarios = TABLE.map((spec, index) => {
       ...describeExpectation(lifecycle.expect),
       ...lifecycle.expect.halts.map((halt) => `independently: ${HALTS[halt].observe}`),
       ...(spec.trigger === 'kick' ? REJOIN_EXPECT : []),
+      ...(spec.fixture === 'furnace' ? SMELT_EXPECT : []),
     ],
     run: (ctx, plan) =>
       spec.trigger === 'stop-held' ? runHeldStop(ctx, plan, spec, lifecycle) : runTakeover(ctx, plan, spec, lifecycle),
@@ -583,7 +637,17 @@ async function reads(ctx, plan, halts, { offline = false } = {}) {
   if (plan.fixtureKind === 'nether') out.dimension = await serverValue(ctx, `data get entity ${ctx.bot} Dimension`);
   if (halts.includes('deposit') || halts.includes('withdraw'))
     out.containers = await Promise.all(plan.containers.map(async (c) => itemTotals(await ctx.server.items(c))));
+  if (halts.includes('smelting')) out.furnace = furnaceSlots(await ctx.server.items(plan.points.furnace));
   return out;
+}
+
+/** A furnace block entity's `Items` by slot: 0 is the input, 1 the fuel and 2 the output. */
+export function furnaceSlots(items) {
+  const slot = (index) => {
+    const stack = (items || []).find((item) => item?.Slot === index);
+    return stack ? { id: stack.id, count: stack.count ?? 1 } : null;
+  };
+  return { input: slot(0), fuel: slot(1), output: slot(2) };
 }
 
 /** Checks each halt between two reads (and, for food, against the read before the command). */
@@ -599,7 +663,7 @@ function checkHalts(ctx, halts, first, last, baseline, { offline }) {
     if (halt === 'movement') {
       const moved = distance(first.position, last.position);
       ctx.check(name, moved <= 0.2, { first: first.position, last: last.position, moved });
-    } else if (halt === 'mining' || halt === 'crafting')
+    } else if (halt === 'mining' || halt === 'crafting' || halt === 'smelting')
       ctx.check(name, sameTotals(first.inventory, last.inventory), { first: first.inventory, last: last.inventory });
     else if (halt === 'consumption') {
       const bread = (read) => read.inventory[BREAD] ?? 0;
@@ -645,9 +709,13 @@ async function lowerFood(ctx, plan, target) {
 
 function expiryProgress(type, inventory) {
   if (type === 'craft') return inventory[CHEST] ?? 0;
+  if (type === 'smelt') return inventory[CHARCOAL] ?? 0;
   const logs = inventory[LOG] ?? 0;
   return type === 'deposit' ? EXPIRY_STACKS * 64 - logs : logs;
 }
+const expiryTotal = (type) => (type === 'craft' ? 64 : type === 'smelt' ? SMELT.count : EXPIRY_STACKS * 64);
+
+const SMELT_LOADED = /^Smelting \d+ \w+ in the furnace at /;
 
 /** Starts the activity; returns the handle the trigger and checks use. */
 async function startActivity(ctx, plan, spec, session) {
@@ -753,7 +821,7 @@ async function startActivity(ctx, plan, spec, session) {
             const { job, mode } = await ctx.bridge.observe();
             if (job?.type !== type || mode !== 'agent' || job.status !== 'running') return { ok: false, job };
             const moved = expiryProgress(type, itemTotals(await ctx.server.inventory()));
-            return { ok: moved > 0 && moved < (type === 'craft' ? 64 : EXPIRY_STACKS * 64), job, moved };
+            return { ok: moved > 0 && moved < expiryTotal(type), job, moved };
           },
           { timeoutMs: 30_000 },
         ),
@@ -772,6 +840,8 @@ async function startActivity(ctx, plan, spec, session) {
     'craft-table': { type: 'craft', item: 'chest', count: 8 },
     'craft-table-4': { type: 'craft', item: 'chest', count: 4 },
     'craft-grid': { type: 'craft', item: 'oak_planks', count: 64 },
+    smelt: { type: 'smelt', item: SMELT.item, count: SMELT.count },
+    'smelt-loaded': { type: 'smelt', item: SMELT.item, count: SMELT.count },
     wait: { type: 'wait', seconds: 30 },
   };
   const action = actions[activity];
@@ -795,6 +865,8 @@ async function startActivity(ctx, plan, spec, session) {
     'craft-table': (state) => held(state, CHEST) >= 1,
     'craft-table-4': () => true,
     'craft-grid': (state) => held(state, PLANKS) >= 4,
+    smelt: (state) => held(state, CHARCOAL) >= 1,
+    'smelt-loaded': (state) => SMELT_LOADED.test(state.job?.message ?? ''),
     wait: () => true,
   }[activity];
   const timeoutMs = activity.startsWith('collect') ? 120_000 : 60_000;
@@ -909,11 +981,16 @@ export function escapeCancelledStorage(jobId, job, storageMessage) {
   );
 }
 
+/**
+ * Escape on a deposit or withdrawal, whose screen reopens for every stack: the press can land between two screens. A
+ * crafting table or furnace screen stays open for the whole job.
+ */
+const betweenScreens = (spec) => spec.trigger === 'escape-screen' && ['deposit', 'withdraw'].includes(spec.activity);
+
 /** Whether this attempt missed the moment the checklist interrupts, so it is repeated. */
 function missed(spec, jobId, state) {
   if (spec.activity === 'eat') return state.job?.id === jobId && state.job.status === 'completed';
-  if (spec.trigger === 'escape-screen' && spec.activity !== 'craft-table')
-    return state.job?.id === jobId && MENU.test(state.job.message ?? '');
+  if (betweenScreens(spec)) return state.job?.id === jobId && MENU.test(state.job.message ?? '');
   return false;
 }
 
@@ -1079,8 +1156,8 @@ async function rejoinChecks(ctx, plan, expect, { jobId, leaseId, handle, atKick 
   return true;
 }
 
-// The last stack (or one craft) can already be on the server while the client still awaits confirmation.
-async function checkExpiry(ctx, type, jobId, baseline, first, state) {
+/** `mc-agent job` from another process while the controlling CLI is suspended; returns the reported job message. */
+async function checkExpiryJob(ctx, type, jobId, state) {
   const output = await ctx.step('mc-agent job while the controlling CLI is suspended', () => ctx.cli.run(['job']));
   const report = parseJson(output.stdout);
   const message = report?.job?.message ?? '';
@@ -1094,6 +1171,12 @@ async function checkExpiry(ctx, type, jobId, baseline, first, state) {
       /lease expired/i.test(message),
     { output },
   );
+  return message;
+}
+
+// The last stack (or one craft) can already be on the server while the client still awaits confirmation.
+async function checkExpiry(ctx, type, jobId, baseline, first, state) {
+  const message = await checkExpiryJob(ctx, type, jobId, state);
 
   const craft = type === 'craft';
   const total = craft ? 64 : EXPIRY_STACKS * 64;
@@ -1123,6 +1206,96 @@ async function checkExpiry(ctx, type, jobId, baseline, first, state) {
   );
 }
 
+const SMELT_REPORT =
+  /Smelted (\d+) of (\d+) (\w+)\. The furnace at (-?\d+) (-?\d+) (-?\d+) still holds the other (\d+), smelted or not, and any unburned fuel\.$/;
+// How long the furnace gets to finish one more item after the transition (10 s at full speed), and how long an agent
+// that went on would then have to take it.
+const SMELT_NEXT = Object.freeze({ timeoutMs: 30_000, settleMs: 2000 });
+
+/** Whether a furnace read and an inventory read account for every input item of the smelt, `taken` of them held. */
+function smeltAccounted(read, taken) {
+  const { input, fuel, output } = read.furnace;
+  const inFurnace = (input?.count ?? 0) + (output?.count ?? 0);
+  return (
+    (read.inventory[CHARCOAL] ?? 0) === taken &&
+    inFurnace === SMELT.count - taken &&
+    (!input || input.id === LOG) &&
+    (!output || output.id === CHARCOAL) &&
+    (!fuel || fuel.id === LOG) &&
+    (read.inventory[LOG] ?? 0) === SMELT.logs - SMELT.count - SMELT.fuel
+  );
+}
+
+/**
+ * An interrupted smelt: the job message says how many charcoal reached the inventory and that the furnace keeps the
+ * rest, the server agrees item by item, and nothing more is taken when the furnace finishes its next item by itself.
+ */
+async function smeltChecks(ctx, plan, expect, { jobId, baseline, first, last, state }) {
+  const { furnace } = plan.points;
+  ctx.check(
+    'independently: the smelt started from an empty furnace with the six logs held',
+    !baseline.furnace.input &&
+      !baseline.furnace.fuel &&
+      !baseline.furnace.output &&
+      sameTotals(baseline.inventory, { [LOG]: SMELT.logs }),
+    { baseline },
+  );
+  const message = state.job?.id === jobId ? (state.job.message ?? '') : '';
+  const report = SMELT_REPORT.exec(message);
+  const taken = Number(report?.[1]);
+  ctx.check(
+    'the job message reports the interrupted progress and the furnace that keeps the rest',
+    !!report &&
+      Number(report[2]) === SMELT.count &&
+      report[3] === SMELT.item &&
+      Number(report[4]) === furnace.x &&
+      Number(report[5]) === furnace.y &&
+      Number(report[6]) === furnace.z &&
+      taken < SMELT.count &&
+      Number(report[7]) === SMELT.count - taken,
+    { message, furnace },
+  );
+  ctx.check(
+    'independently: the reported count is the charcoal the server inventory holds, and every other input item is in the furnace',
+    !!report && smeltAccounted(first, taken) && smeltAccounted(last, taken),
+    { reported: report?.[1] ?? null, first, last },
+  );
+
+  const next = await ctx.step('wait until the furnace has finished another item on its own', () =>
+    poll(
+      ctx,
+      async () => {
+        const slots = furnaceSlots(await ctx.server.items(furnace));
+        return { ok: (slots.output?.count ?? 0) >= 1, furnace: slots };
+      },
+      { timeoutMs: SMELT_NEXT.timeoutMs, intervalMs: 500 },
+    ),
+  );
+  await ctx.sleep(SMELT_NEXT.settleMs);
+  const later = await ctx.step('independent reads after the furnace finished another item', () =>
+    reads(ctx, plan, expect.halts),
+  );
+  const end = await ctx.bridge.observe();
+  ctx.note('smelt', { reported: message, furnaceAtNextItem: next.furnace, later });
+  ctx.check(
+    'independently: the furnace finished another item on its own, and it stayed in the furnace while the inventory did not change',
+    next.ok &&
+      (later.furnace.output?.count ?? 0) >= 1 &&
+      sameTotals(first.inventory, later.inventory) &&
+      !!report &&
+      smeltAccounted(later, taken),
+    { next, first: first.inventory, later },
+  );
+  ctx.check(
+    `after that item, mode is still ${expect.mode} and the interrupted job is still the last one, unchanged`,
+    end.mode === expect.mode &&
+      end.job?.id === jobId &&
+      end.job.status === expect.job.status &&
+      end.job.message === message,
+    { mode: end.mode, job: end.job },
+  );
+}
+
 /** One scripted checklist item: start → reach the interrupt point → transition → independent halts → next session. */
 async function runTakeover(ctx, plan, spec, lifecycle) {
   const { expect } = lifecycle;
@@ -1130,7 +1303,7 @@ async function runTakeover(ctx, plan, spec, lifecycle) {
   const session = { adapters: [], cleanups: [], release: null };
   try {
     const attempts = [];
-    const maxAttempts = spec.activity === 'eat' ? 3 : spec.trigger === 'escape-screen' ? 4 : 1;
+    const maxAttempts = spec.activity === 'eat' ? 3 : betweenScreens(spec) ? 4 : 1;
     let handle, ready, sent, after, jobId, leaseId, baseline, triggeredAt, transitionAt;
     for (let attempt = 1; attempt <= maxAttempts; attempt++) {
       if (spec.activity === 'eat')
@@ -1180,7 +1353,7 @@ async function runTakeover(ctx, plan, spec, lifecycle) {
       after.ok && !missed(spec, jobId, after),
       { sent, after, attempts: attempts.length },
     );
-    if (spec.trigger === 'escape-screen' && spec.activity !== 'craft-table')
+    if (betweenScreens(spec))
       ctx.check(
         'every Escape returned control at once and cancelled its own job, including between stacks (pause menu)',
         // A retried attempt cancelled by any other screen is a failure, not a missed interrupt point.
@@ -1233,7 +1406,8 @@ async function runTakeover(ctx, plan, spec, lifecycle) {
     );
     const stateFirst = await ctx.bridge.observe();
     if (spec.expiryCommand) {
-      await checkExpiry(ctx, spec.expiryCommand[0], jobId, baseline, first, stateFirst);
+      if (spec.fixture === 'furnace') await checkExpiryJob(ctx, 'smelt', jobId, stateFirst);
+      else await checkExpiry(ctx, spec.expiryCommand[0], jobId, baseline, first, stateFirst);
       outcome = await ctx.step('SIGCONT the interrupted CLI after lease expiry', async () => {
         const resumed = handle.cli.resume();
         const exit = await settleWithin(ctx, handle.settled, 10_000, () => ({ pending: true }));
@@ -1311,6 +1485,7 @@ async function runTakeover(ctx, plan, spec, lifecycle) {
       );
     }
     checkHalts(ctx, expect.halts, first, last, baseline, { offline });
+    if (spec.fixture === 'furnace') await smeltChecks(ctx, plan, expect, { jobId, baseline, first, last, state });
     ctx.check('no stopping window (stopping is false)', state.stopping === false, { stopping: state.stopping });
     if (spec.trigger === 'teleport')
       ctx.check(

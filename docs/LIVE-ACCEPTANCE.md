@@ -558,6 +558,22 @@ scripts/boat-check.sh --fetch .runtime/live-acceptance -- npm run acceptance:fab
   transfers. After SIGCONT, the old CLI must leave control with the player
   and item counts must stay unchanged for five seconds. Use the
   [expiry fixtures](#fabric-fixtures) for the normal launcher session.
+- **Smelt (experimental).** `f8-smelt`, `menu-smelt-close`, `stop-smelt`,
+  `cancel-smelt` and `expiry-smelt` run `smelt charcoal 3` with six oak logs
+  held and an empty furnace two blocks away: three logs are smelted, two are
+  the fuel and one stays in the inventory. A furnace takes 10 s for each item
+  and its screen stays open for the whole job, so these need no pacing. F8,
+  stop and expiry interrupt once the first charcoal is held; Escape and cancel
+  as soon as the job reports the furnace loaded. Besides the usual checks, the
+  runner reads the furnace block entity's `Items` by slot. The job message
+  must end with `Smelted K of 3 charcoal. The furnace at X Y Z still holds the
+  other 3-K, smelted or not, and any unburned fuel.`; K must be the charcoal
+  in the server inventory, and the furnace's input and output slots must hold
+  the other 3-K. The runner then waits until the furnace has finished another
+  item on its own (up to 30 s) and 2 s more: that item must still be in the
+  furnace, the inventory unchanged and control as the transition left it.
+  Smelt is outside the v0.1.0 release gates, so these map to no RELEASE.md
+  box.
 - **A pausable proxy for the server's replies.** The takeover scenarios' client
   joins through a loopback TCP forwarder
   ([`scripts/live-acceptance/proxy.js`](../scripts/live-acceptance/proxy.js))
@@ -579,7 +595,8 @@ scripts/boat-check.sh --fetch .runtime/live-acceptance -- npm run acceptance:fab
   `not observed: ...`; it never passes without seeing the window.
 - **What is checked.** The runner checks the bridge mode and job message
   against the lifecycle table and compares independent `data get` reads
-  (position, inventory, `foodLevel`, `Dimension`, both halves of the chest).
+  (position, inventory, `foodLevel`, `Dimension`, both halves of the chest,
+  the furnace).
   When the runner holds the old lease, it tests that the bridge refuses
   heartbeats and actions after release. A suspended CLI keeps its own lease
   ID private, so the runner checks that resuming the process leaves control
