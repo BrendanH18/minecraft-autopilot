@@ -288,6 +288,7 @@ test('allowed actions restrict the schema and refuse other decisions without exe
     'withdraw',
     'craft',
     'smelt',
+    'build',
     'wait',
   ]);
   const adapter = fakeAdapter();

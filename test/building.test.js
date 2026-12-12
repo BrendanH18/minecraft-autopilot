@@ -168,6 +168,11 @@ test('interrupted builds say how many blocks were placed and name at most four c
   );
 });
 
+test('inspect_blocks counts cells in the singular and plural', () => {
+  assert.equal(buildMessages.inspected(1), 'Inspected 1 cell.');
+  assert.equal(buildMessages.inspected(3), 'Inspected 3 cells.');
+});
+
 test('overlapsPlayer covers the cells of the feet and head, not the neighbours', () => {
   const at = { x: 0.5, y: 64, z: 0.5 };
   assert.equal(overlapsPlayer({ x: 0, y: 64, z: 0 }, at), true);

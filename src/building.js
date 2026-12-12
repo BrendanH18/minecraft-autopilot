@@ -185,6 +185,8 @@ export const buildMessages = Object.freeze({
   unloaded: (cell) => `The cell at ${xyz(cell)} is not loaded.`,
   occupied: (cell, name) => `The cell at ${xyz(cell)} holds ${short(name)}; a build fills only empty cells.`,
   unsupported: (cell) => `Nothing to place the block at ${xyz(cell)} against.`,
+  /** What a completed inspect_blocks says. */
+  inspected: (count) => `Inspected ${count} ${count === 1 ? 'cell' : 'cells'}.`,
   started: (count, block) => `Building ${count} ${short(block)}.`,
   progress: (placed, count, block) => `Placed ${placed} of ${count} ${short(block)}.`,
   done: (count, block) => `Placed ${count} ${short(block)}.`,

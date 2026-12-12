@@ -1,6 +1,7 @@
 import { setTimeout as delay } from 'node:timers/promises';
 import { RECIPES, craftsFor, describeMissing, planCraft } from './recipes.js';
 import { FUELS, SMELTS, SMELT_TICKS, planSmelt, smeltMessages, smeltRoom } from './smelting.js';
+import { EMPTY_BLOCKS, buildMessages, heldCount, overlapsPlayer, planBuild } from './building.js';
 
 export const demoScenarios = ['default', 'hungry', 'hostile', 'stocked', 'full'];
 const MAIN_SLOTS = 36;
@@ -45,6 +46,9 @@ function removeItems(inventory, name, count) {
 }
 // The one block the demo world starts with besides its chest.
 const OAK_LOG = Object.freeze({ name: 'minecraft:oak_log', x: 5, y: 64, z: 5 });
+const cellKey = ({ x, y, z }) => `${x},${y},${z}`;
+// Build pacing: each block is placed this long after the last, so a cancel, stop, or expiry can land between blocks.
+const BUILD_STEP_MS = 40;
 const FULL_STACKS = [
   ['minecraft:cobblestone', 20],
   ['minecraft:dirt', 10],
@@ -72,6 +76,8 @@ export class DemoDriver {
     this.craftingTable = null;
     // Furnaces placed from the inventory, each { x, y, z, slots: { input, fuel, output } }; a slot is null or { name, count }.
     this.furnaces = [];
+    // Blocks placed by build, by "x,y,z". They are not listed in observe(); inspect_blocks reads them.
+    this.built = new Map();
     this.threats = [];
     this.stopCount = 0;
     if (scenario === 'hungry') Object.assign(this.player, { health: 10, hunger: 4 });
@@ -181,6 +187,11 @@ export class DemoDriver {
     if (action.type === 'withdraw') return this.withdraw(action, signal);
     if (action.type === 'craft') return this.craft(action, signal, onProgress);
     if (action.type === 'smelt') return this.smelt(action, signal, onProgress);
+    if (action.type === 'build') return this.build(action, signal, onProgress);
+    if (action.type === 'inspect_blocks') {
+      const blocks = action.cells.map((cell) => ({ ...cell, name: this.blockAt(cell).name }));
+      return { message: buildMessages.inspected(blocks.length), blocks };
+    }
     const target = action.type === 'home' ? this.home : { x: action.x, y: action.y, z: action.z };
     if (!target) throw new Error('No home saved.');
     const start = { ...this.player.position };
@@ -279,7 +290,96 @@ export class DemoDriver {
       [0, -1],
     ]
       .map(([dx, dz]) => ({ x: Math.floor(x) + dx, y: Math.floor(y), z: Math.floor(z) + dz }))
-      .find((spot) => !taken.some((block) => block.x === spot.x && block.y === spot.y && block.z === spot.z));
+      .find(
+        (spot) =>
+          !this.built.has(cellKey(spot)) &&
+          !taken.some((block) => block.x === spot.x && block.y === spot.y && block.z === spot.z),
+      );
+  }
+  /**
+   * The demo world, as planBuild reads it: solid ground below y 64 (the player stands at y 64), the demo's own blocks
+   * and the blocks it built, and air everywhere else. Every cell is loaded. The chest, crafting table, and furnaces
+   * open a screen when clicked, so they are not solid for placing against.
+   */
+  blockAt(cell) {
+    const built = this.built.get(cellKey(cell));
+    if (built) return { name: built, solid: true };
+    if (OAK_LOG.x === cell.x && OAK_LOG.y === cell.y && OAK_LOG.z === cell.z)
+      return { name: OAK_LOG.name, solid: true };
+    const same = (block) => block && block.x === cell.x && block.y === cell.y && block.z === cell.z;
+    if (same(this.chest)) return { name: this.chest.name, solid: false };
+    if (same(this.craftingTable)) return { name: 'minecraft:crafting_table', solid: false };
+    if (this.furnaces.some(same)) return { name: 'minecraft:furnace', solid: false };
+    if (cell.y < 63) return { name: 'minecraft:stone', solid: true };
+    if (cell.y === 63) return { name: 'minecraft:grass_block', solid: true };
+    return { name: 'minecraft:air', solid: false };
+  }
+  /**
+   * Moves the player off the cells it would stand in, like a bot stepping aside before placing: the nearest block
+   * centre within 3 blocks with solid ground, room for feet and head, and no overlap with a cell still to fill.
+   */
+  stepAside(cells) {
+    const { x, y, z } = this.player.position;
+    const [bx, by, bz] = [Math.floor(x), Math.floor(y), Math.floor(z)];
+    const empty = (cell) => EMPTY_BLOCKS.includes(this.blockAt(cell).name);
+    for (let radius = 1; radius <= 3; radius++)
+      for (let dx = -radius; dx <= radius; dx++)
+        for (let dz = -radius; dz <= radius; dz++) {
+          if (Math.max(Math.abs(dx), Math.abs(dz)) !== radius) continue;
+          const spot = { x: bx + dx + 0.5, y: by, z: bz + dz + 0.5 };
+          const feet = { x: bx + dx, y: by, z: bz + dz };
+          if (!this.blockAt({ ...feet, y: by - 1 }).solid || !empty(feet) || !empty({ ...feet, y: by + 1 })) continue;
+          if (cells.some((cell) => overlapsPlayer(cell, spot))) continue;
+          this.player.position = spot;
+          return true;
+        }
+    return false;
+  }
+  // Follows the shared build rules and sentences in building.js: plan first, then one block every 40 ms, each cell
+  // checked again just before it is filled.
+  async build(action, signal, onProgress) {
+    const { block, cells } = action;
+    this.inventory = this.inventory.filter((stack) => stack.count > 0);
+    const plan = planBuild({ block, cells, inventory: this.inventory, position: this.player.position }, (cell) =>
+      this.blockAt(cell),
+    );
+    if (!plan.ok) throw new Error(plan.message);
+    const count = plan.order.length;
+    const placed = [];
+    const progress = (index) =>
+      buildMessages.interrupted({
+        placed: placed.length,
+        count,
+        block,
+        remaining: plan.order.slice(index).map(({ x, y, z }) => ({ x, y, z })),
+      });
+    onProgress(buildMessages.started(count, block));
+    for (const [index, entry] of plan.order.entries()) {
+      try {
+        await delay(BUILD_STEP_MS, undefined, { signal });
+      } catch (error) {
+        if (!signal.aborted) throw error;
+        // Cancellation, takeover, expiry, and stop land between blocks; placed blocks stay.
+        const reason = signal.reason instanceof Error ? signal.reason : new Error('Aborted.', { cause: signal.reason });
+        throw Object.assign(reason, { progress: progress(index), placed: [...placed] });
+      }
+      const cell = { x: entry.x, y: entry.y, z: entry.z };
+      const fail = (message) => {
+        throw Object.assign(new Error(`${message} ${progress(index)}`), { placed: [...placed] });
+      };
+      if (heldCount(this.inventory, block) < 1) fail(buildMessages.ranOut(block));
+      const found = this.blockAt(cell);
+      if (!EMPTY_BLOCKS.includes(found.name)) fail(buildMessages.filled(cell, found.name));
+      if (!this.blockAt(entry.against).solid) fail(buildMessages.supportGone(cell));
+      if (overlapsPlayer(cell, this.player.position) && !this.stepAside(plan.order.slice(index)))
+        fail(buildMessages.unreachable(cell));
+      removeItems(this.inventory, block, 1);
+      this.inventory = this.inventory.filter((stack) => stack.count > 0);
+      this.built.set(cellKey(cell), block);
+      placed.push(cell);
+      onProgress(buildMessages.progress(placed.length, count, block));
+    }
+    return { message: buildMessages.done(count, block).replace(/^Placed/, 'Simulated placing'), placed };
   }
   // Follows the shared smelt rules and sentences in smelting.js; the furnace turns out one item every 50 ms.
   async smelt(action, signal, onProgress) {

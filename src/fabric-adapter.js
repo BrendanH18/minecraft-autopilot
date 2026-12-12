@@ -126,12 +126,14 @@ export class FabricAdapter {
           previous = JSON.stringify(job);
         }
         if (terminalStatuses.has(job.status)) {
-          // A failed deposit or withdrawal may already have moved items; keep the container it reported.
+          // A failed deposit or withdrawal may already have moved items, and a failed build placed some blocks; keep
+          // the container or cells it reported.
           if (job.status !== 'completed')
             throw Object.assign(
               new Error(job.message || `Action ${job.status}`),
               { status: job.status },
               job.container && { container: job.container },
+              job.placed && { placed: job.placed },
             );
           return job;
         }
