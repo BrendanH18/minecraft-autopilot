@@ -14,6 +14,7 @@ import itemLoader from 'prismarine-item';
 import { MineflayerDriver } from '../src/mineflayer-driver.js';
 import { Harness } from '../src/harness.js';
 import { createObjective } from '../src/objective.js';
+import { StuckError } from '../src/stuck-watch.js';
 
 function homeBot(x) {
   const bot = new EventEmitter();
@@ -1899,9 +1900,67 @@ function oakPlot(bot, logs, { floor = 63, floorAt = () => floor, leaves = () => 
     if (position.y <= floorAt(position)) name = 'dirt';
     else if (logs.some((p) => p.equals(position))) name = 'oak_log';
     else if (leaves(position)) name = 'oak_leaves';
-    return { position, type: bot.registry.blocksByName[name].id, boundingBox: name === 'air' ? 'empty' : 'block' };
+    return {
+      name,
+      position,
+      type: bot.registry.blocksByName[name].id,
+      boundingBox: name === 'air' ? 'empty' : 'block',
+    };
   };
 }
+
+function canopyCorner(t, { pit, stuckAgain, cancel, noPlot, blockedStep } = {}) {
+  const { driver, bot, controller, movements } = collectionFixture(t);
+  const trunk = new Vec3(8, 64, 0);
+  restrictTask(driver, noPlot ? {} : { plot: { min: trunk, max: trunk.offset(0, 3, 0) } });
+  bot.entity.position = new Vec3(6.268, 64, -2.3);
+  bot.entity.onGround = true;
+  oakPlot(bot, [], {
+    leaves: (p) => p.x >= 6 && p.y === 65 && p.z >= -2,
+    floorAt: (p) => (pit && p.x === 5 ? 60 : 63),
+  });
+  const trips = [];
+  bot.pathfinder.goto = async (goal) => {
+    assert.equal(movements().canDig, false);
+    trips.push([goal.x, goal.y, goal.z]);
+    if (trips.length === 1 || (stuckAgain && trips.length === 3)) throw new StuckError(bot.entity.position);
+    if (blockedStep) return;
+    bot.entity.position = new Vec3(goal.x, goal.y, goal.z);
+    if (cancel) controller.abort(new Error('Player took control.'));
+  };
+  return { trips, walk: () => driver.returnFromCollection(new Vec3(0.5, 64, 0.5), controller.signal) };
+}
+
+test('a stalled plot return can step around a canopy once without digging', async (t) => {
+  for (const stuckAgain of [false, true]) {
+    const { trips, walk } = canopyCorner(t, { stuckAgain });
+    const result = await walk();
+    if (stuckAgain) assert.match(result, /Could not return.*Stuck at 5 64 -3/);
+    else assert.equal(result, null);
+    assert.deepEqual(trips, [
+      [0, 64, 0],
+      [5, 64, -3],
+      [0, 64, 0],
+    ]);
+  }
+});
+
+test('a detour needs a marked plot and clear footing, and reports the original stall if blocked', async (t) => {
+  for (const options of [{ pit: true }, { noPlot: true }, { blockedStep: true }]) {
+    const { trips, walk } = canopyCorner(t, options);
+    assert.match(await walk(), /Stuck at 6 64 -3/);
+    assert.equal(trips.length, options.blockedStep ? 2 : 1);
+  }
+});
+
+test('a plot return respects takeover during a detour', async (t) => {
+  const interrupted = canopyCorner(t, { cancel: true });
+  await assert.rejects(interrupted.walk(), /Player took control/);
+  assert.deepEqual(interrupted.trips, [
+    [0, 64, 0],
+    [5, 64, -3],
+  ]);
+});
 
 test('task harvest only tries unprotected marked logs and never digs under the player or to walk', async (t) => {
   const { driver, bot, controller, movements } = collectionFixture(t, { material: 'oak_log' });

@@ -1048,23 +1048,64 @@ export class MineflayerDriver {
     for (let waited = 0; !collected() && waited < 500; waited += 250) await delay(250, undefined, { signal });
   }
 
+  // A diagonal route can keep clipping the same corner of a low canopy, even
+  // after the normal hops. Try one clear cardinal step on matching ground.
+  async walkBackFromPlot(start, area, signal) {
+    const walk = () => this.goTo(start, signal, this.movements, { watched: true });
+    try {
+      await walk();
+    } catch (error) {
+      signal.throwIfAborted();
+      if (!area.plot || !(error instanceof StuckError)) throw error;
+      // Let the last hop settle before checking the floor.
+      if (!this.bot.entity.onGround) await delay(500, undefined, { signal });
+      const { position, onGround } = this.bot.entity;
+      if (!onGround) throw error;
+      if (position.distanceTo(start) <= 2) return;
+      const feet = position.floored();
+      const floor = this.bot.blockAt(feet.offset(0, -1, 0));
+      if (!this.clickable(floor)) throw error;
+      const distance = (p) => p.offset(0.5, 0, 0.5).distanceTo(start);
+      const step = Object.values(OFFSETS)
+        .map((offset) => feet.offset(...offset))
+        .filter(
+          (p) =>
+            insideWalk(area, p) &&
+            distance(p) < distance(feet) &&
+            AIR.has(this.bot.blockAt(p)?.name) &&
+            AIR.has(this.bot.blockAt(p.offset(0, 1, 0))?.name) &&
+            this.bot.blockAt(p.offset(0, -1, 0))?.type === floor.type,
+        )
+        .sort((a, b) => distance(a) - distance(b))[0];
+      if (!step) throw error;
+      try {
+        await this.goTo(step, AbortSignal.any([signal, AbortSignal.timeout(5000)]), this.movements, {
+          exactNode: step,
+        });
+      } catch {
+        signal.throwIfAborted();
+        throw error; // Keep the location of the stall if the detour fails.
+      }
+      signal.throwIfAborted();
+      if (this.bot.entity.position.distanceTo(start) > 2) await walk();
+    }
+  }
+
   /** Returns null once back at the start, else why the bounded return failed. */
-  async returnFromCollection(start, signal) {
+  async returnFromCollection(start, signal, area = this.area) {
     signal.throwIfAborted();
     const failed = 'Could not return to the starting point.';
     if (start.distanceTo(this.bot.entity.position) <= 2) return null;
-    if (this.area) {
+    const bounded = AbortSignal.any([signal, AbortSignal.timeout(60_000)]);
+    if (area) {
       try {
-        await this.goTo(start, AbortSignal.any([signal, AbortSignal.timeout(60_000)]), this.movements, {
-          watched: true,
-        });
+        await this.walkBackFromPlot(start, area, bounded);
         return start.distanceTo(this.bot.entity.position) <= 2 ? null : failed;
       } catch (error) {
         signal.throwIfAborted();
         return `${failed} ${error.message}`;
       }
     }
-    const bounded = AbortSignal.any([signal, AbortSignal.timeout(60_000)]);
     let failure = failed;
     // Reserve time for digging out if walking stalls instead of failing promptly.
     for (const movements of [this.movements, this.collectMovements]) {
@@ -1303,7 +1344,7 @@ export class MineflayerDriver {
         let progress = collectionError ? 'Collection failed' : 'Collected requested items';
         if (collectionError === exhausted) progress = 'No reachable matching blocks remain';
         if (moved) onProgress(`${progress}; returning to where collection started.`);
-        const returnFailure = await this.returnFromCollection(start, signal);
+        const returnFailure = await this.returnFromCollection(start, signal, area);
         // The server can credit a late drop or remove held items while the bot is returning.
         if (!collectionError && count() < target)
           collectionError = new Error('Inventory fell below the requested quota during the return.');
