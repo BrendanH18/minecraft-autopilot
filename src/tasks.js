@@ -143,6 +143,9 @@ async function guardHome(plan, { read, execute, signal, progress, report }) {
     lastNotice = -1,
     lastColumn;
   for (;;) {
+    // Count the read and any shelter or food checks toward this second.
+    // A slow round starts the next one late without queuing missed samples.
+    const nextSample = performance.now() + 1000;
     const state = await read();
     const { health, hunger, position } = state.player;
     const away = distance(position, state.home);
@@ -172,7 +175,7 @@ async function guardHome(plan, { read, execute, signal, progress, report }) {
       progress(`Guarding at home, ${record.seconds}/${seconds}s, health ${health}, food ${hunger}`);
       lastNotice = Math.floor(record.seconds / 5);
     }
-    await delay(1000, undefined, { signal });
+    await delay(Math.max(0, nextSample - performance.now()), undefined, { signal });
   }
 }
 
