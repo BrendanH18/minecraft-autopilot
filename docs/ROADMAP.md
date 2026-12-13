@@ -1,5 +1,7 @@
 # Roadmap
 
+For the current work, start with the [player task plan](PLAYER-TASKS.md). It separates the frozen 1.21.1 release checks from experimental work on protected tasks, player controls and server handoff. The dated plan below records how we got here.
+
 The original goal remains: let a local agent take over **the same Minecraft Java character a person is already playing**, perform a bounded task or attempt survival, and return control on demand. Fabric is the primary acceptance path for that experience. The standalone bot is a complementary mode for dedicated servers; bot results do not establish Fabric readiness.
 
 The immediate milestone is an experimental **v0.1.0** on Minecraft 1.21.1. Readiness depends on acceptance of the release candidate, not a fixed date. [RELEASE.md](RELEASE.md) is the authoritative shipping checklist.

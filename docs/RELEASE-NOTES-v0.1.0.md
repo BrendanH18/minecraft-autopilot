@@ -33,7 +33,7 @@ Requirements:
 Download `minecraft-agent-0.1.0.zip` and its checksum from this release. Copy all three jars from its `mods` directory into your Fabric 1.21.1 profile's `mods` folder:
 
 - `minecraft-agent-0.1.0.jar`
-- `fabric-api-0.116.18+1.21.1.jar` (Fabric API 0.116.18, Apache-2.0)
+- `fabric-api-0.116.19+1.21.1.jar` (Fabric API 0.116.19, Apache-2.0)
 - `baritone-api-fabric-1.11.3.jar` (Baritone 1.11.3, LGPL-3.0)
 
 Then check out this tag, run `npm ci`, and attach the CLI to the running game. The [README](../README.md) has the full steps, and the [usage guide](USAGE.md) covers every command, the [server bot](USAGE.md#use-the-server-bot), [Ollama tasks](USAGE.md#run-an-ollama-task), [MCP agents](USAGE.md#connect-an-mcp-agent) and [troubleshooting](USAGE.md#troubleshooting). `npm start -- demo --smoke` tries the whole flow on a simulated player without Minecraft.

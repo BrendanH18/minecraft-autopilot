@@ -158,7 +158,7 @@ a fifth of a core when idle on the default 4 vCPU, 8 GB sandbox.
 6. **Simulation:** a deterministic demo that exercises the real HTTP adapter and CLI.
 
 **Not implemented:**
-- Combat, building, smelting, and crafting beyond the [allowlisted basic recipes](USAGE.md#craft-items).
+- Combat, unrestricted construction, and recipes beyond the allowlists for [crafting](USAGE.md#craft-items), [smelting](USAGE.md#smelt-items) and [building](USAGE.md#build-blocks).
 - Seamless reconnect or account transfer between the client and the bot.
 - Automatic takeover from ordinary mouse or movement input.
 
