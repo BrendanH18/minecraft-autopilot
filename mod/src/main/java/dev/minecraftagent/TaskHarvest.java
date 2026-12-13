@@ -2,6 +2,7 @@ package dev.minecraftagent;
 
 import baritone.api.BaritoneAPI;
 import baritone.api.IBaritone;
+import baritone.api.pathing.goals.Goal;
 import baritone.api.pathing.goals.GoalBlock;
 import baritone.api.pathing.goals.GoalGetToBlock;
 import dev.minecraftagent.BuildingRules.Cell;
@@ -20,6 +21,7 @@ import net.minecraft.util.hit.BlockHitResult;
 import net.minecraft.util.hit.HitResult;
 import net.minecraft.util.math.BlockPos;
 import net.minecraft.util.math.Box;
+import net.minecraft.util.math.Direction;
 import net.minecraft.util.math.Vec3d;
 import net.minecraft.world.RaycastContext;
 
@@ -95,6 +97,21 @@ final class TaskHarvest {
             best = distance;
         }
         return nearest;
+    }
+
+    // After the lower trunk is gone, leaves can hide the last log from every
+    // side. Stand in the cleared column. Five blocks above the feet is still
+    // within eye reach, and visible() checks the actual ray before every cut.
+    private Goal approach(BlockPos log) {
+        for (int depth = 1; depth <= 5; depth++) {
+            BlockPos feet = log.down(depth);
+            if (!client.world.getBlockState(feet).isAir()) break;
+            if (depth < 2) continue;
+            BlockPos floor = feet.down();
+            if (client.world.getBlockState(floor).isSideSolidFullSquare(client.world, floor, Direction.UP))
+                return new GoalBlock(feet);
+        }
+        return new GoalGetToBlock(log);
     }
 
     private void face(Vec3d hit) {
@@ -205,7 +222,7 @@ final class TaskHarvest {
             if (breaking) stop();
             if (walking == null) {
                 walking = target;
-                pathfinder().getCustomGoalProcess().setGoalAndPath(new GoalGetToBlock(target));
+                pathfinder().getCustomGoalProcess().setGoalAndPath(approach(target));
             } else if (now - since > 2_000_000_000L
                     && !pathfinder().getCustomGoalProcess().isActive()
                     && !pathfinder().getPathingBehavior().isPathing()) {

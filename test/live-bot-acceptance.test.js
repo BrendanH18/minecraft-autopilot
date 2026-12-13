@@ -3784,6 +3784,7 @@ test('player chores, panel and model trials stay opt-in and bound to their backe
     'task-warm',
     'task-trees',
     'task-rise',
+    'task-crown',
   ]) {
     assert.ok(optIn.includes(id));
     assert.ok(fast.includes(id));
