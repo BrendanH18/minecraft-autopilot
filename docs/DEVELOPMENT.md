@@ -206,6 +206,19 @@ two of eight logs. Walking into the cleared column below each log raised
 that to eight of eight on the development client. The server confirmed the
 chest received all eight and no loose oak logs remained.
 
+A log can also cover the entrance to a two-block hole. The development
+client at `04f1107` left one of eight such logs intact. Trying the lip
+when Baritone could not enter the column let it deliver all eight on four
+successive runs. The column stays the first choice so an easier path toward
+the leaves cannot displace the view from below.
+
+In `task-rise`, a log can land on the edge of a stone block with its
+centre hanging over air. The pathfinder cannot stand there. In a separate
+reproduction the server moved each of the eight drops once, placing its
+centre 1/16 of a block beyond the edge. The client picked up one log and
+reported the shortfall. Walking to the support under the item's footprint
+let the client deliver all eight without cutting extra logs.
+
 In one `criteria-total-stale` run the bot got stuck returning to the chest
 and correctly refused to count seven cached logs. The test failed because
 it needed a fresh read of the empty chest. Placing head-height logs beside
@@ -214,6 +227,13 @@ With one extra step on clear ground the bot returned in all three without
 digging. An injected stall lasting 19.4 seconds also left time to walk back
 inside the original 60-second deadline. The separate pit, cancellation and
 emergency stop trials exercise the fallback when a walk alone cannot work.
+
+The server bot walked up a one-block terrace unassisted at `04f1107`.
+With a stall 2.10 blocks from the original position, the pathfinder
+accepted the square above the bot's feet and stopped too soon.
+An extra walk to the exact landing under the same deadline
+finished 0.63 blocks from the start, both on an ordinary collection and on
+a marked plot. Neither walk needed digging.
 
 On the first three Fabric model trials only the F8 trial passed. The planner
 could lose track of the net gain or finish before returning home. With the

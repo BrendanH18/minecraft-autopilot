@@ -4,7 +4,7 @@ import baritone.api.BaritoneAPI;
 import baritone.api.IBaritone;
 import baritone.api.pathing.goals.Goal;
 import baritone.api.pathing.goals.GoalBlock;
-import baritone.api.pathing.goals.GoalGetToBlock;
+import baritone.api.pathing.goals.GoalComposite;
 import dev.minecraftagent.BuildingRules.Cell;
 import java.util.ArrayList;
 import java.util.Comparator;
@@ -39,6 +39,7 @@ final class TaskHarvest {
     private boolean breaking;
     private boolean pickup;
     private long since;
+    private long approachStarted;
 
     TaskHarvest(MinecraftClient client, TaskArea area, int quota) {
         this.client = client;
@@ -102,16 +103,35 @@ final class TaskHarvest {
     // After the lower trunk is gone, leaves can hide the last log from every
     // side. Stand in the cleared column. Five blocks above the feet is still
     // within eye reach, and visible() checks the actual ray before every cut.
-    private Goal approach(BlockPos log) {
+    private BlockPos below(BlockPos log) {
         for (int depth = 1; depth <= 5; depth++) {
             BlockPos feet = log.down(depth);
             if (!client.world.getBlockState(feet).isAir()) break;
             if (depth < 2) continue;
             BlockPos floor = feet.down();
-            if (client.world.getBlockState(floor).isSideSolidFullSquare(client.world, floor, Direction.UP))
-                return new GoalBlock(feet);
+            if (client.world.getBlockState(floor).isSideSolidFullSquare(client.world, floor, Direction.UP)) return feet;
         }
-        return new GoalGetToBlock(log);
+        return null;
+    }
+
+    // Offer the sides separately. A cheaper path to a leaf beside the log
+    // must not displace the clear view from below. Never aim for its top.
+    private void approach(long now, BlockPos column) {
+        approachStarted = now;
+        if (column != null) {
+            walking = column;
+            pathfinder().getCustomGoalProcess().setGoalAndPath(new GoalBlock(column));
+            return;
+        }
+        walking = target;
+        List<Goal> sides = new ArrayList<>();
+        for (Direction direction : Direction.Type.HORIZONTAL) {
+            BlockPos side = target.offset(direction);
+            if (!area.within(cell(side))) continue;
+            sides.add(new GoalBlock(side));
+            sides.add(new GoalBlock(side.down()));
+        }
+        pathfinder().getCustomGoalProcess().setGoalAndPath(new GoalComposite(sides.toArray(Goal[]::new)));
     }
 
     private void face(Vec3d hit) {
@@ -141,6 +161,23 @@ final class TaskHarvest {
         breaking = false;
     }
 
+    // A drop can rest on the very edge of a block with its centre over
+    // empty space. Aim for the supporting block under the item's footprint
+    // instead of asking Baritone to stand in midair beside it.
+    private BlockPos pickupCell(ItemEntity item) {
+        BlockPos at = item.getBlockPos();
+        if (!client.world.getBlockState(at.down()).isAir()) return at;
+        Box box = item.getBoundingBox();
+        for (BlockPos feet : BlockPos.iterate(
+                BlockPos.ofFloored(box.minX, at.getY(), box.minZ), BlockPos.ofFloored(box.maxX, at.getY(), box.maxZ))) {
+            if (!area.within(cell(feet)) || !client.world.getBlockState(feet).isAir()) continue;
+            BlockPos floor = feet.down();
+            if (client.world.getBlockState(floor).isSideSolidFullSquare(client.world, floor, Direction.UP))
+                return feet.toImmutable();
+        }
+        return at;
+    }
+
     // Never mine a replacement to compensate for a lost drop. The quota caps block changes too.
     private void pickUp(long now, int have) {
         if (have > held || now - since > 5_000_000_000L) {
@@ -156,7 +193,7 @@ final class TaskHarvest {
                 item -> item.getStack().isOf(Items.OAK_LOG) && area.within(cell(item.getBlockPos())));
         BlockPos next = drops.stream()
                 .min(Comparator.comparingDouble(item -> item.getPos().squaredDistanceTo(Vec3d.ofCenter(target))))
-                .map(ItemEntity::getBlockPos)
+                .map(this::pickupCell)
                 .orElse(null);
         if (next != null
                 && !next.equals(walking)
@@ -178,7 +215,7 @@ final class TaskHarvest {
                 d -> d.getStack().isOf(Items.OAK_LOG) && area.within(cell(d.getBlockPos())));
         var next = drops.stream()
                 .min(Comparator.comparingDouble(d -> d.squaredDistanceTo(client.player)))
-                .map(ItemEntity::getBlockPos)
+                .map(this::pickupCell)
                 .orElse(null);
         if (next == null) return now - cleanupStarted < 800_000_000L;
         if (!next.equals(walking)) {
@@ -200,6 +237,8 @@ final class TaskHarvest {
             if (attempts >= quota) return gatherRemaining(now);
             target = choose();
             if (target == null) return attempts > 0 && gatherRemaining(now);
+            // A pickup walk can expose the log we were standing on.
+            if (walking != null) stop();
             since = now;
         }
         if (!eligible(target)) {
@@ -221,11 +260,16 @@ final class TaskHarvest {
         if (hit == null) {
             if (breaking) stop();
             if (walking == null) {
-                walking = target;
-                pathfinder().getCustomGoalProcess().setGoalAndPath(approach(target));
-            } else if (now - since > 2_000_000_000L
+                approach(now, below(target));
+            } else if (now - approachStarted > 2_000_000_000L
                     && !pathfinder().getCustomGoalProcess().isActive()
                     && !pathfinder().getPathingBehavior().isPathing()) {
+                // The log can cap the only entrance to a hole. Try the lip
+                // once, still under the original twelve-second deadline.
+                if (!walking.equals(target) && !client.player.getBlockPos().equals(walking)) {
+                    approach(now, null);
+                    return true;
+                }
                 skipped.add(target);
                 target = null;
                 stop();
