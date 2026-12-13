@@ -3771,7 +3771,7 @@ test('player chores, panel and model trials stay opt-in and bound to their backe
   assert.ok(!ids(all).some((id) => id.startsWith('task-') || id.startsWith('fabric-store-model')));
   const optIn = ids([...all, '--experimental']);
   const fast = ids(['--fast', '--experimental']);
-  for (const id of ['task-logs', 'task-blocked', 'task-tools', 'task-guard', 'task-shed']) {
+  for (const id of ['task-logs', 'task-blocked', 'task-full', 'task-hungry', 'task-tools', 'task-guard', 'task-shed']) {
     assert.ok(optIn.includes(id));
     assert.ok(fast.includes(id));
   }

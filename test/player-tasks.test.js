@@ -339,3 +339,124 @@ test('partial work reports changes to the selected chest and outstanding work', 
   assert.match(report.notice, /storage/);
   assert.match(report.remaining.join(' '), /pickaxe/);
 });
+
+test('a stop while a helper is sending the takeover refuses its late request without a lease', async (t) => {
+  const { adapter, driver, harness } = await fixture(t);
+  const request = adapter.request.bind(adapter);
+  const queued = Promise.withResolvers(),
+    resume = Promise.withResolvers();
+  const before = driver.observe();
+  let actions = 0;
+  adapter.request = async (path, body, signal) => {
+    if (body?.action === 'acquire_task') {
+      queued.resolve();
+      await resume.promise;
+    }
+    if (path === '/v1/actions') actions++;
+    return request(path, body, signal);
+  };
+  const pending = runTask(adapter, gather, options);
+  await queued.promise;
+  await adapter.emergencyStop();
+  resume.resolve();
+  const report = await pending;
+  assert.match(report.reason, /Control changed/);
+  assert.equal(actions, 0);
+  assert.equal(harness.owner, null);
+  assert.equal(report.manualControl, true);
+  assert.deepEqual(driver.observe(), before);
+});
+
+test('only a task harvest scales the collection budget per log', async (t) => {
+  const { driver, harness } = await fixture(t);
+  const id = randomUUID();
+  const plan = planTask(gather, options, harness.observe());
+  const durations = [];
+  driver.execute = async (_action, { collectionTimeoutMs }) => {
+    durations.push(collectionTimeoutMs);
+  };
+  const collect = plan.steps.find((s) => s.action.type === 'collect').action;
+  for (const area of [null, plan.area]) {
+    harness.acquire(id, area);
+    harness.start(id, collect);
+    await harness.task;
+    harness.release();
+  }
+  assert.deepEqual(durations, [180000, 180000 + 64 * 5000]);
+});
+
+test('an occupied single-item slot cannot be merged with another tool to make space', async (t) => {
+  const { driver, adapter } = await fixture(t);
+  driver.chest.items = [{ name: 'minecraft:wooden_shovel', count: 27 }];
+  const result = await runTask(adapter, gather, options);
+  assert.match(result.reason, /too little room/);
+  assert.deepEqual(result.inventoryChanges, []);
+  assert.equal(driver.blockAt({ x: 6, y: 64, z: 4 }).name, 'minecraft:oak_log');
+});
+
+test('preview rejects a shed covering the saved home, its interior or the current player', () => {
+  const state = workshop().observe();
+  const plan = (at) => planTask('build a small storage shed', { storage: options.storage, at }, state);
+  for (const at of ['0,64,0', '-1,64,-1', '0,65,0']) assert.throws(() => plan(at), /clear of your saved home/);
+  state.player.position = { x: 1.8, y: 64, z: 0 };
+  assert.throws(() => plan('2,64,0'), /clear of your saved home/);
+});
+
+test('bot start distance uses its fractional waypoint, while edits still use whole blocks', () => {
+  const state = workshop().observe();
+  state.home = { x: 0.9, y: 64, z: 0.9 };
+  state.player.position = { x: 2.85, y: 64, z: 0.9 };
+  assert.deepEqual(planTask(gather, options, state).area.home, { x: 0, y: 64, z: 0 });
+  state.player.position.x = -1.2;
+  assert.throws(() => planTask(gather, options, state), /two blocks/);
+});
+
+test('the survival meal precedes any storage action, and unrelated material loss prevents a verified report', async (t) => {
+  const { driver, adapter } = await fixture(t);
+  driver.player.hunger = 11;
+  driver.inventory.push({ name: 'minecraft:spruce_planks', slot: 1, count: 2 });
+  const execute = driver.execute.bind(driver);
+  const seen = [];
+  driver.execute = async (action, opts) => {
+    seen.push(action.type);
+    const result = await execute(action, opts);
+    if (action.type === 'deposit') driver.inventory.find((s) => s.name === 'minecraft:spruce_planks').count--;
+    return result;
+  };
+  const result = await runTask(adapter, gather, options);
+  assert.deepEqual(seen.slice(0, 2), ['eat', 'inspect_storage']);
+  assert.equal(result.checks.deposit.met, true);
+  assert.equal(result.status, 'stopped');
+  assert.deepEqual(result.checks.materials.mismatches, [{ name: 'minecraft:spruce_planks', planned: 0, observed: -1 }]);
+});
+
+test('a deposit larger than the preview cannot be reported as an exact match', async (t) => {
+  const { driver, adapter } = await fixture(t);
+  const execute = driver.execute.bind(driver);
+  driver.execute = async (action, opts) => {
+    const result = await execute(action, opts);
+    if (action.type === 'deposit') driver.chest.items.find((s) => s.name === 'minecraft:oak_log').count++;
+    return result;
+  };
+  const result = await runTask(adapter, gather, options);
+  assert.equal(result.status, 'stopped');
+  assert.deepEqual(result.checks.storedAmount, { met: false, requested: 64, observed: 65 });
+});
+
+test('guard accepts a solid roof outside the build palette and checks cover over the actual player', async (t) => {
+  const { driver, adapter } = await fixture(t);
+  driver.built.set('0,67,0', 'minecraft:polished_andesite');
+  const result = await runTask(
+    adapter,
+    'Guard for 2 seconds',
+    {},
+    {
+      progress(line) {
+        if (line.startsWith('Guarding at home')) driver.player.position.x = 1;
+      },
+    },
+  );
+  assert.equal(result.status, 'stopped');
+  assert.ok(result.guard.samples >= 2);
+  assert.match(result.reason, /roof/);
+});

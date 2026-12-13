@@ -1004,6 +1004,16 @@ final class FabricStorage {
                         .toString());
         record.addProperty("observedAt", System.currentTimeMillis());
         record.add("items", contents);
+        if (area != null) {
+            int room = 0;
+            ItemStack log = new ItemStack(Items.OAK_LOG);
+            for (ItemStack stack : stacks.subList(0, size)) {
+                if (stack.isEmpty()) room += log.getMaxCount();
+                else if (ItemStack.areItemsAndComponentsEqual(stack, log))
+                    room += Math.max(0, stack.getMaxCount() - stack.getCount());
+            }
+            record.addProperty("oakLogRoom", room);
+        }
         record.add("members", memberJson(key));
         if (previous == null) {
             JsonObject source = new JsonObject();

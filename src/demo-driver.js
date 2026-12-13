@@ -159,6 +159,13 @@ export class DemoDriver {
           );
       }
       this.chest.observedAt = Date.now();
+      if (area) {
+        const used = this.chest.items.reduce((n, s) => n + Math.ceil(s.count / stackSize(s.name)), 0);
+        const partial = this.chest.items
+          .filter((s) => s.name === 'minecraft:oak_log')
+          .reduce((n, s) => n + Math.ceil(s.count / 64) * 64 - s.count, 0);
+        this.chest.oakLogRoom = (27 - used) * 64 + partial;
+      }
       return { message: action.containers ? 'Inspected the requested demo storage.' : 'Inspected demo storage.' };
     }
     if (action.type === 'set_home') {
@@ -227,7 +234,10 @@ export class DemoDriver {
     if (action.type === 'smelt') return this.smelt(action, signal, onProgress, area);
     if (action.type === 'build') return this.build(action, signal, onProgress);
     if (action.type === 'inspect_blocks') {
-      const blocks = action.cells.map((cell) => ({ ...cell, name: this.blockAt(cell).name }));
+      const blocks = action.cells.map((cell) => ({
+        ...cell,
+        ...(area ? this.blockAt(cell) : { name: this.blockAt(cell).name }),
+      }));
       return { message: buildMessages.inspected(blocks.length), blocks };
     }
     const target = action.type === 'home' ? this.home : { x: action.x, y: action.y, z: action.z };

@@ -1,6 +1,6 @@
 import { isDeepStrictEqual } from 'node:util';
 import { createHash } from 'node:crypto';
-import { heldCount } from './building.js';
+import { heldCount, overlapsPlayer } from './building.js';
 import { assertPlayable, normalizeAction } from './protocol.js';
 import { RECIPES, planCraft, craftsFor } from './recipes.js';
 import { SMELTS, MAX_SMELT_COUNT, fuelFor, planSmelt } from './smelting.js';
@@ -259,7 +259,16 @@ export function planTask(goal, options, state) {
     criteria.smelt = { item: charcoal, count };
   } else if (kind === 'shed') {
     if (!options.at) throw new Error('Choose the lowest north-west corner of the shed using --at x,y,z.');
-    const { walls } = shedAt(point(options.at));
+    const { walls, clear } = shedAt(point(options.at));
+    const footprint = [...walls, ...clear];
+    if (
+      footprint.some(
+        (p) =>
+          overlapsPlayer(p, state.player.position) ||
+          (p.x === home.x && p.z === home.z && p.y >= home.y && p.y <= home.y + 1),
+      )
+    )
+      throw new Error('Keep the entire shed clear of your saved home and player.');
     area.build = walls;
     supply(stone, walls.length - available([stone]));
     add(`Place ${walls.length} cobblestone for a 4×4 shed, doorway north`, {
@@ -310,8 +319,13 @@ export function planTask(goal, options, state) {
     steps.push({ title: `Watch health, food and shelter for ${intent.seconds} seconds`, guard: intent.seconds });
   area.batches = steps.map((step) => step.action && taskBatch(step.action)).filter(Boolean);
   if (kind === 'charcoal') area.fuel = steps.find((step) => step.action?.type === 'smelt').cost[1].name;
+  const expectedChanges = inventory
+    .map(({ name, count }) => ({ name, delta: count - heldCount(state.inventory, name) }))
+    .filter((s) => s.delta)
+    .sort((a, b) => a.name.localeCompare(b.name));
   return {
     intent,
+    expectedChanges,
     controlEpoch: state.controlEpoch,
     area: taskArea(area, state),
     reserve,

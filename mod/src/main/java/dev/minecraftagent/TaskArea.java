@@ -92,6 +92,57 @@ record TaskArea(
         return area;
     }
 
+    // A helper can leave an unused address out (the form remembers fields between jobs).
+    // It must never add a target the player did not mark, or omit a protected box.
+    static void requireDraft(JsonObject area, JsonObject draft) {
+        String radius = field(draft, "radius");
+        if (integer(area, "radius", 6, 64) != (radius.isEmpty() ? 24 : Integer.parseInt(radius))) throw mismatch();
+        for (String key : List.of("storage", "station")) {
+            if (area.has(key) && !cell(area.get(key)).equals(mark(draft, key))) throw mismatch();
+        }
+        if (area.has("plot") && !box(area.get("plot")).equals(markedBox(draft, "plot"))) throw mismatch();
+        boolean exclude = !field(draft, "protectStart").isEmpty()
+                || !field(draft, "protectEnd").isEmpty();
+        if (!area.has("protect") || !area.get("protect").isJsonArray()) throw mismatch();
+        var protect = area.getAsJsonArray("protect");
+        if (protect.size() != (exclude ? 1 : 0)
+                || exclude && !box(protect.get(0)).equals(markedBox(draft, "protect"))) throw mismatch();
+        if (area.has("build")) {
+            Cell origin = mark(draft, "at");
+            var cells = area.getAsJsonArray("build");
+            int i = 0;
+            for (int y = 0; y < 3; y++)
+                for (int z = 0; z < 4; z++)
+                    for (int x = 0; x < 4; x++) {
+                        if (y < 2 && (z == 0 && x == 1 || x > 0 && x < 3 && z > 0 && z < 3)) continue;
+                        Cell expected = new Cell(origin.x() + x, origin.y() + y, origin.z() + z);
+                        if (i >= cells.size() || !cell(cells.get(i++)).equals(expected)) throw mismatch();
+                    }
+            if (i != cells.size()) throw mismatch();
+        }
+    }
+
+    private static IllegalArgumentException mismatch() {
+        return new IllegalArgumentException("The preview does not match the marked work area.");
+    }
+
+    private static String field(JsonObject draft, String key) {
+        return draft.has(key) ? draft.get(key).getAsString().trim() : "";
+    }
+
+    private static Cell mark(JsonObject draft, String key) {
+        String[] p = field(draft, key).split(",", -1);
+        if (p.length != 3) throw mismatch();
+        return new Cell(Integer.parseInt(p[0]), Integer.parseInt(p[1]), Integer.parseInt(p[2]));
+    }
+
+    private static Box markedBox(JsonObject draft, String key) {
+        Cell a = mark(draft, key + "Start"), b = mark(draft, key + "End");
+        return new Box(
+                new Cell(Math.min(a.x(), b.x()), Math.min(a.y(), b.y()), Math.min(a.z(), b.z())),
+                new Cell(Math.max(a.x(), b.x()), Math.max(a.y(), b.y()), Math.max(a.z(), b.z())));
+    }
+
     boolean within(Cell p) {
         return Math.abs(p.x() - home.x()) < radius && Math.abs(p.z() - home.z()) < radius;
     }

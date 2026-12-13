@@ -127,16 +127,19 @@ fall through to a model when they cannot parse the whole request.
   with repeated CLI flags. Keep floors, roofs, supports and builds out of the plot.
 - Keep all storage, workstations and shed cells within 12 blocks of home.
   Use a single untrapped chest or barrel and an existing crafting table or
-  furnace. The task uses held supplies first. A plot can supply missing logs,
+  furnace. The task checks the open container for room before harvesting a
+  delivery. Leave the shed footprint clear of both home and the player.
+  The task uses held supplies first. A plot can supply missing logs,
   otherwise the selected container can supply logs, coal and cobblestone.
   When you only supply a plot, the charcoal task can craft its own plank fuel.
 - Use `--keep oak_log:4` on the CLI to reserve four held logs. Repeat for
   `oak_planks`, `stick`, `cobblestone` or `coal`. The task can consume food,
   change equipped items and wear out a tool. Different stacks of the same
   material, including renamed items, are interchangeable. Put valuables away.
-- Guard checks for a solid floor under the saved feet block, two air blocks
+- Guard checks for a solid floor under the player, two air blocks
   and a solid roof two to four blocks above the feet. Save home off carpets
-  and slabs. Check the walls yourself. Shelter is rechecked every 15 seconds.
+  and slabs. Check the walls yourself. Guard rechecks shelter after a change
+  of block, every 15 seconds and before reporting success.
   Low health, a visible threat within five blocks, displacement or running
   short of food while hungry can end the watch early.
 - `--minutes` sets a positive limit up to 120 minutes. The default is ten
@@ -147,7 +150,10 @@ fall through to a model when they cannot parse the whole request.
 
 A completed action alone cannot establish success. The task checks the
 character, dimension, position, inventory and any required blocks or newly
-opened storage. A receipt lists completed steps and changes to your items.
+opened storage. It compares net material use with the preview and requires
+the exact delivery amount. Changes to the same materials by another player
+or stray pickups can make verification fail. A receipt lists completed
+steps and changes to your items.
 On a stop, check the last observed contents, the furnace and any partial build.
 A transfer sent to the server can still settle. No automatic rollback or
 restart occurs. Inspect the world before approving a retry.

@@ -189,6 +189,7 @@ final class TaskInbox {
                 if (phase != Phase.PREVIEW) throw new IllegalStateException("Preview no longer requested.");
                 JsonObject area = body.getAsJsonObject("area");
                 if (area == null) throw new IllegalArgumentException("Missing work area.");
+                TaskArea.requireDraft(area, draft);
                 lines = readLines(body);
                 approved = area.deepCopy();
                 deadline = time.getAsLong() + 90_000_000_000L;

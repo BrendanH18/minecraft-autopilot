@@ -1355,6 +1355,12 @@ public final class AgentController {
         for (BuildingRules.Cell cell : cells) {
             BlockPos pos = new BlockPos(cell.x(), cell.y(), cell.z());
             JsonObject entry = position(pos);
+            if (taskArea != null)
+                entry.addProperty(
+                        "solid",
+                        client.world.isChunkLoaded(pos)
+                                && !client.world.isOutOfHeightLimit(pos)
+                                && FabricBuilding.clickable(client.world, pos, client.world.getBlockState(pos)));
             entry.addProperty(
                     "name",
                     client.world.isChunkLoaded(pos)

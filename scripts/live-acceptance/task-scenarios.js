@@ -1,3 +1,4 @@
+import { lowerFood, serverValue } from './vitals.js';
 // These opt-in runs exercise the public command against both game clients. Success comes from independent
 // server reads. Keep the expected shape and material counts here so a planner regression cannot grade itself.
 import { setTimeout as delay } from 'node:timers/promises';
@@ -8,6 +9,13 @@ const pos = (p) => key(p).replaceAll(',', ' ');
 const log = 'minecraft:oak_log';
 const cobble = 'minecraft:cobblestone';
 const coal = 'minecraft:coal';
+const decoys = [
+  'minecraft:spruce_planks',
+  'minecraft:birch_log',
+  'minecraft:blackstone',
+  'minecraft:cobbled_deepslate',
+  'minecraft:charcoal',
+];
 const cases = [
   ['logs', 'Gather and store 8 oak logs and return home'],
   ['blocked', 'Gather and store 8 oak logs and return home'],
@@ -17,6 +25,8 @@ const cases = [
   ['guard', 'Guard for 8 seconds'],
   ['stack', 'Gather and store 64 oak logs and return home'],
   ['guard-30m', 'Guard for 30 minutes'],
+  ['full', 'Gather and store 8 oak logs and return home'],
+  ['hungry', 'Gather and store 8 oak logs and return home'],
 ];
 
 function fixture({ bot, lane }, kind, goal) {
@@ -34,30 +44,50 @@ function fixture({ bot, lane }, kind, goal) {
   const reset = [`clear ${bot}`, `effect clear ${bot}`];
   const prepare = [...reset, `tp ${bot} ${pos(start)}`];
   const commands = [`forceload add ${line}`, clear];
-  const cells = [],
+  // Peaceful difficulty refills hunger before the agent has a chance to eat.
+  if (kind === 'hungry') {
+    commands.push('difficulty easy', 'gamerule naturalRegeneration false');
+    reset.push(
+      `effect give ${bot} minecraft:saturation 1 10 true`,
+      'gamerule naturalRegeneration true',
+      'difficulty peaceful',
+    );
+  }
+  const plot = [],
+    cells = [],
     args = [],
     reads = [];
   const guarding = kind.startsWith('guard');
   if (!guarding) {
     args.push('--storage', key(chest));
+    const items =
+      kind === 'full'
+        ? Array.from({ length: 27 }, (_, i) => `{Slot:${i}b,id:"minecraft:wooden_shovel",count:1}`).join(',')
+        : `{Slot:0b,id:"${cobble}",count:64},{Slot:1b,id:"${log}",count:16},{Slot:2b,id:"${coal}",count:2}`;
     commands.push(
-      `setblock ${pos(chest)} minecraft:chest[facing=west]{Items:[{Slot:0b,id:"${cobble}",count:64},{Slot:1b,id:"${log}",count:16},{Slot:2b,id:"${coal}",count:2}]}`,
+      `setblock ${pos(chest)} minecraft:chest[facing=west]{Items:[${items}]}`,
       `setblock ${pos(near)} minecraft:barrel`,
     );
     reads.push(`data get block ${pos(near)} Items`);
   }
-  if (['logs', 'stack', 'blocked'].includes(kind)) {
+  if (['logs', 'stack', 'blocked', 'full', 'hungry'].includes(kind)) {
     const far = p(12, 3, 1);
+    for (let dx = 5; dx <= 12; dx++)
+      for (let dy = 0; dy < 2; dy++) for (let dz = 0; dz < 4; dz++) plot.push(p(dx, dz, dy));
     commands.push(
       `fill ${pos(p(5))} ${pos(far)} ${log}`,
       `setblock ${pos(outside)} ${log}`,
       `setblock ${pos(protectedLog)} ${log}`,
     );
     if (kind === 'blocked') commands.push(`setblock ${pos(p(2, -1, 1))} minecraft:stone`);
-    prepare.push(`give ${bot} minecraft:iron_axe 1`, `give ${bot} ${log} 4`);
+    // The full stack must fit the task budget even without an axe.
+    if (kind !== 'stack') prepare.push(`give ${bot} minecraft:iron_axe 1`);
+    prepare.push(`give ${bot} ${log} 4`);
+    if (kind === 'hungry') prepare.push(`give ${bot} minecraft:bread 8`);
     args.push('--plot', `${key(protectedLog)}:${key(far)}`, '--protect', `${key(protectedLog)}:${key(protectedLog)}`);
     for (const point of [outside, protectedLog]) cells.push({ point, expected: log });
   } else if (kind === 'tools' || kind === 'charcoal') {
+    for (const item of decoys) prepare.push(`give ${bot} ${item} 8`);
     commands.push(`setblock ${pos(station)} minecraft:${kind === 'tools' ? 'crafting_table' : 'furnace'}`);
     args.push('--station', key(station));
     if (kind === 'charcoal') reads.push(`data get block ${pos(station)} Items`);
@@ -74,7 +104,7 @@ function fixture({ bot, lane }, kind, goal) {
                 : cobble,
           });
   } else {
-    commands.push(`fill ${pos(p(-2, -2, 3))} ${pos(p(2, 2, 3))} minecraft:stone`);
+    commands.push(`fill ${pos(p(-2, -2, 3))} ${pos(p(2, 2, 3))} minecraft:polished_andesite`);
     prepare.push(`give ${bot} minecraft:bread 8`);
   }
   return {
@@ -83,11 +113,37 @@ function fixture({ bot, lane }, kind, goal) {
     args,
     points: { start, ...(!guarding && { chest, near, station }) },
     cells,
+    plot,
+    ...(kind === 'hungry' && {
+      hooks: {
+        hunger: `effect give ${bot} minecraft:hunger 120 255 true`,
+        sated: `effect clear ${bot} minecraft:hunger`,
+      },
+    }),
     fixture: commands,
     prepare,
     cleanup: [...reset, clear, `kill @e[type=item,x=${x},y=-60,z=0,distance=..32]`, `forceload remove ${line}`],
     reads: [...reads, ...cells.map(({ point, expected }) => `execute if block ${pos(point)} ${expected}`)],
   };
+}
+
+async function verifyPlot(ctx, plan, quota) {
+  if (!plan.plot.length) return;
+  let logs = 0,
+    air = 0;
+  for (const p of plan.plot) {
+    if (await ctx.server.testBlock(p, log)) logs++;
+    else if (await ctx.server.testBlock(p, 'minecraft:air')) air++;
+  }
+  const { x, y, z } = plan.points.start;
+  const drops = await ctx.server.command(
+    `execute if entity @e[type=item,nbt={Item:{id:"${log}"}},x=${x},y=${y},z=${z},distance=..32]`,
+  );
+  ctx.check(
+    'the exact approved log count was broken with no spare oak drops',
+    logs === 64 - quota && air === quota && /^Test failed/.test(drops),
+    { logs, air, drops, quota },
+  );
 }
 
 async function run(ctx, plan) {
@@ -99,6 +155,10 @@ async function run(ctx, plan) {
   } = plan;
   await ctx.step('save home from the original position', () => ctx.bridge.execute({ type: 'set_home' }));
   await ctx.bridge.release();
+  if (kind === 'hungry') {
+    const food = await lowerFood(ctx, plan, 14);
+    ctx.check('player starts hungry', food >= 7 && food <= 16, { food });
+  }
   const before = itemTotals(await ctx.server.inventory());
   const command = ['--json', 'task', goal, ...args];
   await ctx.step('preview with no control', async () => {
@@ -125,7 +185,7 @@ async function run(ctx, plan) {
       if (!exit.stdout.trim()) throw new Error(exit.stderr || 'Missing CLI report.');
       const report = JSON.parse(exit.stdout);
       ctx.note('result', report);
-      const normal = kind !== 'blocked';
+      const normal = !['blocked', 'full'].includes(kind);
       ctx.check(
         'the command reports the expected outcome and confirms release',
         report.status === (normal ? 'verified' : 'stopped') && report.manualControl && exit.code === (normal ? 0 : 1),
@@ -153,15 +213,30 @@ async function run(ctx, plan) {
   if (chest) {
     const contents = itemTotals(await ctx.server.items(chest));
     ctx.check('the other container is untouched', (await ctx.server.items(near)).length === 0);
-    const expected = { [log]: 16, [cobble]: 64, [coal]: 2 };
+    const expected = kind === 'full' ? { 'minecraft:wooden_shovel': 27 } : { [log]: 16, [cobble]: 64, [coal]: 2 };
+    if (kind === 'full')
+      ctx.check(
+        'all 27 single-item slots occupied, task refused before mining',
+        sameTotals(before, after) && /too little room/.test(result.reason),
+      );
+    if (kind === 'hungry') {
+      const food = await serverValue(ctx, `data get entity ${ctx.bot} foodLevel`);
+      ctx.check('ate before working', food > 16 && after['minecraft:bread'] < before['minecraft:bread'], { food });
+    }
     if (kind === 'blocked')
       ctx.check(
         'the blocked lid stops the task before collection',
         sameTotals(before, after) && /open|block|lid/i.test(result.reason),
       );
-    if (kind === 'logs' || kind === 'stack') {
+    if (kind === 'logs' || kind === 'stack' || kind === 'hungry') {
       expected[log] += kind === 'stack' ? 64 : 8;
       ctx.check('new logs went into storage and existing inventory was kept', before[log] === after[log]);
+    }
+    if (kind === 'tools' || kind === 'charcoal') {
+      for (const name of decoys) {
+        const made = kind === 'charcoal' && name === 'minecraft:charcoal' ? 16 : 0;
+        ctx.check(`preserved existing ${name}`, before[name] === 8 && after[name] === 8 + made);
+      }
     }
     if (kind === 'tools') {
       expected[log]--;
@@ -177,7 +252,8 @@ async function run(ctx, plan) {
       expected[coal] = 0;
       ctx.check(
         '16 charcoal taken and no ingredients left in furnace',
-        after['minecraft:charcoal'] === 16 && (await ctx.server.items(station)).length === 0,
+        after['minecraft:charcoal'] - before['minecraft:charcoal'] === 16 &&
+          (await ctx.server.items(station)).length === 0,
       );
     }
     if (kind === 'shed') expected[cobble] -= 38;
@@ -191,6 +267,7 @@ async function run(ctx, plan) {
         result.guard.samples >= duration * 0.75,
       result.guard,
     );
+  await verifyPlot(ctx, plan, ['blocked', 'full'].includes(kind) ? 0 : kind === 'stack' ? 64 : 8);
   for (const { point, expected } of plan.cells)
     ctx.check(`${key(point)} is ${expected}`, await ctx.server.testBlock(point, expected));
 }
@@ -198,11 +275,12 @@ async function run(ctx, plan) {
 export const taskScenarios = cases.map(([kind, goal], i) => ({
   id: `task-${kind}`,
   lane: 150 + i,
-  title: `Bounded task: ${goal}${kind === 'blocked' ? ' (blocked lid)' : ''}`,
+  title: `Bounded task: ${goal}${({ blocked: ' (blocked lid)', full: ' (full chest)', hungry: ' (starting hungry)' })[kind] ?? ''}`,
   experimental: true,
   longRunning: ['guard-30m', 'stack', 'charcoal'].includes(kind),
   release: ['Experimental player task. No v0.1 release gate.'],
   plan: (input) => fixture(input, kind, goal),
+  ...(kind === 'hungry' && { during: (plan) => [plan.hooks.hunger, plan.hooks.sated] }),
   actions: (plan) => [
     'set-home',
     `task "${goal}" ${plan.args.join(' ')}`,
@@ -283,6 +361,7 @@ async function panel(ctx, plan) {
       { position, held, stored },
     );
     ctx.check('the other container is untouched', (await ctx.server.items(near)).length === 0);
+    await verifyPlot(ctx, plan, kind === 'panel-stop' ? 0 : 8);
     for (const { point, expected } of plan.cells)
       ctx.check(`${key(point)} is ${expected}`, await ctx.server.testBlock(point, expected));
   } finally {

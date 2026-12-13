@@ -380,7 +380,9 @@ export class MineflayerDriver {
       const signal = AbortSignal.any([controller.signal, this.controlController.signal]);
       const home = this.homes[this.identity()];
       let behavior;
-      if (this.wantsToEat()) {
+      // Task sessions feed between steps and during a shelter watch. Starting another
+      // idle meal here races the task's next request. Active actions keep their reflex.
+      if (!this.area && this.wantsToEat()) {
         this.survival = 'Eating';
         behavior = () => this.eat(signal);
       } else if (this.bot.health <= 8 && home && Date.now() - this.lastRetreat > 10_000) {
@@ -584,6 +586,16 @@ export class MineflayerDriver {
 
   recordContainer(position, name, window) {
     const contents = windowContents(window);
+    // Keep the slot information needed for the task preflight before combining equal ids.
+    const slots = this.area ? window.containerItems() : null;
+    const oakLogRoom =
+      slots &&
+      (window.inventoryStart - slots.length) * 64 +
+        slots.reduce((room, stack) => {
+          if (stack.name !== 'oak_log' || stack.components?.length || stack.removedComponents?.length || stack.nbt)
+            return room;
+          return room + Math.max(0, 64 - stack.count);
+        }, 0);
     const known = this.normalizeContainers();
     position = this.containerPosition(position);
     const previous = known[position.toString()];
@@ -594,6 +606,7 @@ export class MineflayerDriver {
       y: position.y,
       z: position.z,
       items: contents,
+      ...(slots && { oakLogRoom }),
       firstSeen: previous?.firstSeen ?? contents,
       observedAt: Date.now(),
       sources: previous?.sources ?? [{ id: randomUUID(), items: contents }],
@@ -1034,7 +1047,11 @@ export class MineflayerDriver {
       case 'home': {
         const home = this.homes[this.identity()];
         if (!home) throw new Error('No home saved for this server, player, and dimension.');
-        await this.goTo(home, signal, this.movements, { watched: true, escapeWhenBlocked: true });
+        await this.goTo(home, signal, this.movements, {
+          watched: true,
+          escapeWhenBlocked: true,
+          ...(this.area && { exactNode: this.area.home }),
+        });
         return;
       }
       case 'goto':
@@ -2004,7 +2021,10 @@ export class MineflayerDriver {
 
   /** Reads the listed cells without moving; an unloaded cell's name is null. */
   inspectBlocks(cells) {
-    const blocks = cells.map(({ x, y, z }) => ({ x, y, z, name: this.buildingBlockAt({ x, y, z })?.name ?? null }));
+    const blocks = cells.map(({ x, y, z }) => {
+      const block = this.buildingBlockAt({ x, y, z });
+      return { x, y, z, name: block?.name ?? null, ...(this.area && { solid: !!block?.solid }) };
+    });
     return { message: buildMessages.inspected(blocks.length), blocks };
   }
 

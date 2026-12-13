@@ -6,6 +6,7 @@ import { insideWalk, requireTaskAction, taskArea } from './task-area.js';
 
 const COLLECT_RETURN_MS = 60_000;
 const COLLECT_MARGIN_MS = 15_000;
+const TASK_LOG_MS = 5_000;
 
 // A deposit or withdrawal names the container it used and that container's contents just before the transfer, so a planner can scope verification to it.
 function reportContainer(job, container) {
@@ -18,7 +19,14 @@ function reportContainer(job, container) {
 // those cells; inspect_blocks returns what each listed cell holds (name null when it is not loaded).
 function reportBuild(job, outcome) {
   if (Array.isArray(outcome?.placed)) job.placed = outcome.placed.map(({ x, y, z }) => ({ x, y, z }));
-  if (Array.isArray(outcome?.blocks)) job.blocks = outcome.blocks.map(({ x, y, z, name }) => ({ x, y, z, name }));
+  if (Array.isArray(outcome?.blocks))
+    job.blocks = outcome.blocks.map(({ x, y, z, name, solid }) => ({
+      x,
+      y,
+      z,
+      name,
+      ...(typeof solid === 'boolean' && { solid }),
+    }));
 }
 
 /** Shared bridge lifecycle for the server bot and deterministic demo. */
@@ -109,9 +117,11 @@ export class Harness {
     // Collection mines until jobTimeoutMs, then drivers allow up to 60 s to return; the margin keeps the job
     // deadline from cutting off a full-length return and its inventory progress report.
     // A furnace takes 10 s for each item, so a smelt gets a budget for every item it was asked for.
+    const collectionTimeoutMs =
+      this.jobTimeoutMs + (this.area && parsed.type === 'collect' ? TASK_LOG_MS * parsed.count : 0);
     let timeoutMs = this.jobTimeoutMs;
     if (parsed.type === 'wait') timeoutMs = parsed.seconds * 1000 + 5000;
-    else if (parsed.type === 'collect') timeoutMs += COLLECT_RETURN_MS + COLLECT_MARGIN_MS;
+    else if (parsed.type === 'collect') timeoutMs = collectionTimeoutMs + COLLECT_RETURN_MS + COLLECT_MARGIN_MS;
     else if (parsed.type === 'smelt') timeoutMs += parsed.count * SMELT_BUDGET_MS;
     else if (parsed.type === 'build') timeoutMs += parsed.cells.length * BUILD_BUDGET_MS;
     const deadline = setTimeout(() => controller.abort(new Error('Action timed out.')), timeoutMs);
@@ -123,7 +133,7 @@ export class Harness {
         return this.driver.execute(parsed, {
           signal: controller.signal,
           area: this.area,
-          collectionTimeoutMs: this.jobTimeoutMs,
+          collectionTimeoutMs,
           onProgress: (message) => {
             if (job.status === 'running') job.message = message;
           },

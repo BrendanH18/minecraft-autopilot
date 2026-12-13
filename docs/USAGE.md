@@ -166,6 +166,10 @@ Collection targets: oak, birch, spruce, jungle, acacia, dark oak, cherry, and ma
 
 Collection allows up to 180 seconds of mining plus up to 60 seconds for its return, including after a mining timeout or when matching blocks run out; returning may break blocks. A failed return is a failure even when the quota was met. Cancellation/handoff never starts a collection return trip. A separate survival response may retreat home. Observe inventory before retrying a failed collection.
 
+The [bounded chores](PLAYER-TASKS.md) have a separate harvest rule. They add
+five seconds per requested log to the 180-second mining allowance. Travel
+cannot break or place blocks. The overall task deadline still applies.
+
 ### Getting unstuck
 
 `goto`, `home`, the return after collection, and the walks to and from storage (deposit, withdraw, craft, and storage inspection) watch for terrain that stops the player. Both backends apply the same rule. The walk makes progress whenever the player gets 2 blocks from where it last made progress; breaking a block on the collection return counts as working, not as a stall. When the pathfinder keeps trying for 10 seconds without progress, or gives up on a `goto` or `home` before the player has moved at all (a sealed space, the bottom of a well), the job reports `Stuck at X Y Z; trying to get free.` and makes one escape attempt of at most 5 seconds. The player faces the target and holds jump. In water that swims up and out: rising alone isn't enough, so the attempt goes on until the player leaves the water or swims 2 blocks across it. On land, it steps forward only into a wall or step, or onto solid footing, never toward a drop or a liquid. The escape never breaks or places a block. The collection return still digs as before.

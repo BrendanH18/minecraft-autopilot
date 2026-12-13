@@ -10,7 +10,12 @@ import org.junit.jupiter.api.Test;
 class TaskInboxTest {
     private final AtomicLong clock = new AtomicLong();
     private final TaskInbox inbox = new TaskInbox(clock::get);
-    private final JsonObject area = message("work area");
+    private final JsonObject area = new JsonObject();
+
+    TaskInboxTest() {
+        area.addProperty("radius", 24);
+        area.add("protect", new JsonArray());
+    }
 
     private static JsonObject message(String action) {
         JsonObject json = new JsonObject();
@@ -27,6 +32,18 @@ class TaskInboxTest {
         reply.add("lines", new JsonArray());
         inbox.handle(reply);
         return ticket;
+    }
+
+    @Test
+    void changedPermissionNeverEnablesStart() {
+        inbox.preview(message("draft"));
+        JsonObject reply = message("preview");
+        reply.addProperty("ticket", inbox.handle(message("poll")).get("ticket").getAsString());
+        area.addProperty("radius", 30);
+        reply.add("area", area);
+        reply.add("lines", new JsonArray());
+        assertThrows(IllegalArgumentException.class, () -> inbox.handle(reply));
+        assertFalse(inbox.start());
     }
 
     @Test

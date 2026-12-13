@@ -138,7 +138,8 @@ trials changes release eligibility. For a full-duration watch add
 
 ```sh
 npm run acceptance:bot -- --accept-eula --scenario task-logs --scenario task-stack \
-  --scenario task-blocked --scenario task-tools --scenario task-charcoal \
+  --scenario task-blocked --scenario task-full --scenario task-hungry \
+  --scenario task-tools --scenario task-charcoal \
   --scenario task-shed --scenario task-guard
 npm run acceptance:fabric -- --accept-eula --scenario task-panel --scenario task-panel-stop
 npm run acceptance:fabric -- --accept-eula --scenario fabric-store-model \
@@ -149,7 +150,13 @@ npm run acceptance:fabric -- --accept-eula --scenario fabric-store-model \
 Repeat the bot command with `acceptance:fabric` to use the client. Inspect the
 server log alongside the report. Check the chest baseline, unchanged decoy
 container, protected and unmarked logs, stock spent, inventory, position and
-release. The shed trial checks each of 48 cells independently. The guard trial
+release. The log trials count all 64 plot cells and check for leftover
+oak drops. `task-stack` starts without an axe and needs several minutes.
+A chest full of unstackable tools must stop work before the
+first log breaks. Starting hungry with bread must allow the player to eat
+and finish. Crafting and charcoal trials also give the character other
+woods, stones and existing charcoal that should remain untouched.
+The shed trial checks each of 48 cells independently. The guard trial
 records elapsed time and samples of health and hunger under a roof in a
 controlled world. It cannot establish survival odds in a hostile world.
 

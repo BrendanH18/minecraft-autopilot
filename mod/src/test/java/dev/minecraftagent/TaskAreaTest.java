@@ -26,6 +26,31 @@ class TaskAreaTest {
     }
 
     @Test
+    void previewBindsEveryUsedTargetAndProtectionToTheForm() {
+        JsonObject draft = json("""
+            {"radius":"12","plotStart":"8,64,7","plotEnd":"2,67,0","protectStart":"2,63,7","protectEnd":"2,68,0",
+             "storage":"4,64,-2","station":"5,64,1","at":"5,64,-3"}
+            """);
+        JsonObject area = settings();
+        area.remove("build");
+        TaskArea.requireDraft(area, draft);
+        area.add("station", json("""
+           {"x":5,"y":64,"z":1}
+           """));
+        TaskArea.requireDraft(area, draft);
+        for (String name :
+                List.of("plotStart", "plotEnd", "protectStart", "protectEnd", "storage", "station", "radius")) {
+            JsonObject changed = draft.deepCopy();
+            changed.addProperty(name, name.equals("radius") ? "14" : "0,64,1");
+            assertThrows(IllegalArgumentException.class, () -> TaskArea.requireDraft(area, changed));
+        }
+        area.getAsJsonArray("protect").remove(0);
+        assertThrows(IllegalArgumentException.class, () -> TaskArea.requireDraft(area, draft));
+        // A matching corner alone cannot authorize an arbitrary list of walls.
+        assertThrows(IllegalArgumentException.class, () -> TaskArea.requireDraft(settings(), draft));
+    }
+
+    @Test
     void checksInclusiveCornersAndRejectsEditsOnTheBoundary() {
         TaskArea area = TaskArea.parse(settings(), json(Z), HOME);
         assertFalse(area.harvestable(new Cell(2, 64, 0)));

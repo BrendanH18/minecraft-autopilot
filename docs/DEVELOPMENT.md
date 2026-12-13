@@ -180,6 +180,22 @@ Single-player automation needs the game running, unpaused, and the computer awak
 
 **November reliability changes** have automated regression scenarios for bot mining-timeout recovery and takeover during recovery, combined gather-and-store verification without duplicate quotas, refreshed storage baselines/final contents, failure to inspect storage, and handoff during storage opening. The planner refreshes known storage before its baseline and final deposit check; ordinary observations remain cached and carry read timestamps. Full Fabric controller/game behavior and these new failure scenarios still require the current packaged candidate's live acceptance in [RELEASE.md](RELEASE.md).
 
+**Player task trials (12 December 2026).** In a Minecraft 1.21.1 development
+world on Boat, the first log trials exposed missed drops and occluded
+targets. The larger shed also exposed an unreachable return to the bot's
+last work position. After the fixes, the bot and packaged test client at
+`abe428b` each passed the seven shorter [task trials](LIVE-ACCEPTANCE.md#player-task-trials)
+through the full 64-log delivery. The development client also passed the
+two F7 and F8 trials. These checks cover a controlled world.
+
+On the first three Fabric model trials only the F8 trial passed. The planner
+could lose track of the net gain or finish before returning home. With the
+remaining delivery and distance in its observations (`cf4d0e5`), the
+development client passed all three trials, including the blocked chest.
+The bot passed both model trials for stale storage and crafting. These runs
+used `qwen3.5:4b --no-thinking` on a CPU. The owner's model and launcher
+checks remain open.
+
 **Interrupted Fabric jobs (11 December 2026).** The Minecraft 1.21.1
 development client passed `expiry-deposit`, `expiry-withdraw` and
 `expiry-craft` on Boat with Java 21.0.13.1 and Node 24.22.1. In each transfer

@@ -67,7 +67,9 @@ export function taskArea(input, state) {
     throw new Error('Save home and preview again. The task must use the original home.');
   if (!insideWalk(scope, state.player?.position)) throw new Error('Move inside the task radius around home.');
   const distance = (p) => Math.hypot(p.x - scope.home.x, p.y - scope.home.y, p.z - scope.home.z);
-  if (distance(state.player.position) > 2) throw new Error('Start within two blocks of the original home.');
+  const { x, y, z } = state.player.position;
+  if (Math.hypot(x - state.home.x, y - state.home.y, z - state.home.z) > 2)
+    throw new Error('Start within two blocks of the original home.');
   if (scope.plot) {
     const { min, max } = scope.plot;
     if (axes.reduce((n, k) => n * (max[k] - min[k] + 1), 1) > 4096)

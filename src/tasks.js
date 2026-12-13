@@ -1,15 +1,39 @@
 import { setTimeout as delay } from 'node:timers/promises';
 import { isDeepStrictEqual } from 'node:util';
 import { createObjective } from './objective.js';
-import { EMPTY_BLOCKS, isBuildable, heldCount } from './building.js';
+import { EMPTY_BLOCKS, heldCount } from './building.js';
 import { assertPlayable } from './protocol.js';
 import { blockOf, insideWalk, sameBlock } from './task-area.js';
 import { checkSupplies, hasFood, planTask, shedAt } from './task-plan.js';
+import { PLANKS, STONE_MATERIALS } from './recipes.js';
+import { LOGS } from './smelting.js';
 
 const distance = (a, b) => Math.hypot(a.x - b.x, a.y - b.y, a.z - b.z);
 const short = (name) => name.replace(/^minecraft:/, '');
 const coordinates = ({ x, y, z }) => `${x},${y},${z}`;
 const elapsed = (since) => Math.floor((performance.now() - since) / 1000);
+
+// Compare the net changes to the preview, including substitutes a vanilla recipe might
+// otherwise accept. Food and tool wear are separate from the material budget.
+const materials = new Set([
+  ...LOGS,
+  ...PLANKS,
+  ...STONE_MATERIALS,
+  'minecraft:stick',
+  'minecraft:coal',
+  'minecraft:charcoal',
+]);
+function verifyMaterials(plan, before, after) {
+  const expected = new Map(plan.expectedChanges.map(({ name, delta }) => [name, delta]));
+  const actual = new Map(changes(before, after).map(({ name, delta }) => [name, delta]));
+  const mismatches = [];
+  for (const name of new Set([...materials, ...expected.keys()])) {
+    const planned = expected.get(name) ?? 0,
+      observed = actual.get(name) ?? 0;
+    if (planned !== observed) mismatches.push({ name, planned, observed });
+  }
+  return { met: mismatches.length === 0, mismatches };
+}
 
 function changes(before, after) {
   const names = new Set([...before, ...after].map((s) => s.name));
@@ -42,12 +66,10 @@ function checkStock(plan, state, initial) {
     }
     const { deposit } = plan.criteria;
     if (deposit) {
-      // Even perfect stacking cannot make room if this lower bound already fills the container.
-      const used = container.items.reduce((n, s) => n + Math.ceil(s.count / 64), 0);
-      const room = container.items
-        .filter((s) => s.name === deposit.item)
-        .reduce((n, s) => n + Math.ceil(s.count / 64) * 64 - s.count, 0);
-      if ((27 - used) * 64 + room < deposit.count) throw new Error('The selected container has too little room.');
+      // The drivers count slots in the open window. Item totals cannot distinguish a chest
+      // full of non-stackable tools from one stack of logs.
+      if (!Number.isInteger(container.oakLogRoom)) throw new Error('Could not verify room for logs in storage.');
+      if (container.oakLogRoom < deposit.count) throw new Error('The selected container has too little room.');
     }
   } else if (plan.stock.length) {
     const spent = changes(initial, container.items);
@@ -68,26 +90,12 @@ async function inspect(execute, cells) {
   });
 }
 
-function supported(name) {
-  return (
-    isBuildable(name) ||
-    [
-      'minecraft:grass_block',
-      'minecraft:deepslate',
-      'minecraft:andesite',
-      'minecraft:granite',
-      'minecraft:diorite',
-      'minecraft:bedrock',
-      'minecraft:bricks',
-    ].includes(name)
-  );
-}
 async function checkShed(execute, plan, finished) {
   const { walls, clear, floor } = shedAt(plan.area.build[0]);
   const blocks = await inspect(execute, [...walls, ...clear, ...floor]);
   for (const [i, b] of blocks.entries()) {
     if (i >= walls.length + clear.length) {
-      if (!supported(b.name)) throw new Error(`Need a flat, solid floor at ${coordinates(b)}.`);
+      if (!b.solid) throw new Error(`Need a flat, solid floor at ${coordinates(b)}.`);
     } else if (finished && i < walls.length) {
       if (b.name !== plan.criteria.build.block) throw new Error(`Missing shed block at ${coordinates(b)}.`);
     } else if (!EMPTY_BLOCKS.includes(b.name))
@@ -99,21 +107,17 @@ async function checkShed(execute, plan, finished) {
 async function checkShelter(home, execute) {
   const column = [-1, 0, 1, 2, 3, 4].map((dy) => ({ ...home, y: home.y + dy }));
   const [floor, feet, head, ...roof] = await inspect(execute, column);
-  if (
-    !supported(floor.name) ||
-    ![feet, head].every((b) => EMPTY_BLOCKS.includes(b.name)) ||
-    !roof.some((b) => supported(b.name))
-  )
+  if (!floor.solid || ![feet, head].every((b) => EMPTY_BLOCKS.includes(b.name)) || !roof.some((b) => b.solid))
     throw new Error('Save home on a solid floor with standing room and a solid roof two to four blocks above it.');
 }
 
 async function guardHome(plan, { read, execute, signal, progress, report }) {
   const { seconds } = plan.intent;
-  const { home } = plan.area;
   const start = performance.now();
   const record = (report.guard = { seconds: 0, samples: 0, minHealth: 20, minHunger: 20, furthest: 0 });
   let nextCheck = 0,
-    lastNotice = -1;
+    lastNotice = -1,
+    lastColumn;
   for (;;) {
     const state = await read();
     const { health, hunger, position } = state.player;
@@ -132,8 +136,10 @@ async function guardHome(plan, { read, execute, signal, progress, report }) {
       throw new Error('Hunger is low. Bring food before restarting the guard.');
     if (!state.recovering) {
       if (hunger <= 16) await execute({ type: 'eat' });
-      if (record.seconds >= nextCheck || record.seconds >= seconds) {
-        await checkShelter(home, execute);
+      const feet = blockOf(position);
+      if (!sameBlock(lastColumn, feet) || record.seconds >= nextCheck || record.seconds >= seconds) {
+        await checkShelter(feet, execute);
+        lastColumn = feet;
         nextCheck = record.seconds + 15;
       }
       if (record.seconds >= seconds) return;
@@ -190,6 +196,19 @@ export async function runTask(
     lastJob = job;
     return job;
   };
+  // The bot interrupts running jobs to eat. Feed between steps so we never need to
+  // retry a transfer whose outcome might be unknown.
+  const feed = async (state) => {
+    while (state.recovering || (state.player.hunger <= 16 && hasFood(state.inventory))) {
+      if (state.recovering) await delay(100, undefined, { signal });
+      else await execute({ type: 'eat' });
+      const next = await read();
+      if (!state.recovering && next.player.hunger <= state.player.hunger)
+        throw new Error('Could not confirm eating before continuing work.');
+      state = next;
+    }
+    return state;
+  };
   try {
     signal.throwIfAborted();
     await adapter.acquire({ task: plan.area, ticket, signal, controlEpoch: plan.controlEpoch });
@@ -203,6 +222,7 @@ export async function runTask(
       start.threats?.some((t) => t.distance <= 5 && t.visible !== false)
     )
       throw new Error('Move to safety, eat and recover before starting a task.');
+    await feed(start);
     if (plan.area.build) await checkShed(execute, plan, false);
     if (plan.area.station) {
       const [station] = await inspect(execute, [plan.area.station]);
@@ -210,10 +230,10 @@ export async function runTask(
       if (station.name !== name) throw new Error(`Expected ${short(name)} at ${coordinates(station)}.`);
     }
     for (const [index, step] of plan.steps.entries()) {
-      const state = await read();
       progress(`${index + 1}/${plan.steps.length}  ${step.title}`);
       if (step.guard) await guardHome(plan, { read, execute, signal, progress, report });
       else {
+        const state = await feed(await read());
         const { action } = step;
         checkSupplies(step, state.inventory, plan.reserve);
         const job = await execute(action);
@@ -241,6 +261,7 @@ export async function runTask(
     const final = await read();
     const result = objective.check(final, { storageRefreshed: !!storageAfter, blocks });
     report.checks = result.checks;
+    report.checks.materials = verifyMaterials(plan, initial.inventory, final.inventory);
     if (plan.tools)
       report.checks.tools = {
         met: plan.tools.every((item) => heldCount(final.inventory, item) > 0),
@@ -249,6 +270,11 @@ export async function runTask(
     if (plan.area.storage) {
       if (!storageAfter) throw new Error('No final storage read.');
       report.storageChanges = changes(storageBefore, storageAfter);
+      if (plan.criteria.deposit) {
+        const { item, count } = plan.criteria.deposit;
+        const observed = report.storageChanges.find((s) => s.name === item)?.delta ?? 0;
+        report.checks.storedAmount = { met: observed === count, requested: count, observed };
+      }
     }
     for (const [name, n] of Object.entries(plan.reserve))
       if (heldCount(final.inventory, name) < n) throw new Error(`Reserve lost for ${short(name)}.`);

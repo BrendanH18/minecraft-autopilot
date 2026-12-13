@@ -31,14 +31,19 @@ exclusions, storage, station, build cells, fuel and an ordered list of
 material-changing batches. Each such action consumes one authorized batch.
 It cannot repeat after a failed action. Read-only inspections, eating, waiting
 and returning home are allowed without a batch. Storage targets must be the
-selected single chest or barrel. The boundaries apply to the scoped lease.
+selected single chest or barrel. During a task, a fresh container read
+includes `oakLogRoom`, the number of plain oak logs that fit in the open
+window. Each `inspect_blocks` result also has a `solid` flag for full,
+non-interactive support blocks. The boundaries apply to the scoped lease.
 Any other holder of the bearer token can still request ordinary control when
 the lease is free. Keep that token and the helper private.
 
 In Fabric, the player creates the draft and starts the task in game. The
 helper polls the same authenticated bridge. It can submit a preview but
 cannot turn a pending preview into a start request. The ticket and previewed
-work area must match the local start. Closing an unstarted preview, F8, a
+work area must match the local start. Fabric checks the radius, protected
+box and each requested target against the form, including every shed cell.
+Closing an unstarted preview, F8, a
 player or world change, or expiry invalidates the ticket. The helper has
 12 seconds to preview and 8 seconds to claim a queued start. The player has
 90 seconds to approve. The normal heartbeat and release rules then apply.
