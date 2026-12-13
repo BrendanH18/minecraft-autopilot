@@ -2047,6 +2047,36 @@ test('a watched plot approach retries a slow path and rechecks the upper log aft
   assert.deepEqual(cuts, [64, 65]);
 });
 
+test('a plot harvest steps off the last log after climbing onto it to collect the top one', async (t) => {
+  const { driver, bot, controller, movements, digs } = collectionFixture(t, { material: 'oak_log' });
+  const bottom = new Vec3(6, 64, 0);
+  const top = bottom.offset(0, 1, 0);
+  const trunk = [bottom, top];
+  restrictTask(driver, { plot: { min: bottom, max: top } });
+  bot.entity.position = new Vec3(0, 65, 0);
+  oakPlot(bot, trunk, { floorAt: (p) => (p.x === 0 ? 64 : 63) });
+  let stoodOnStump = false;
+  const dig = bot.dig;
+  bot.dig = async ({ position }) => {
+    assert.ok(!position.equals(bot.entity.position.floored().offset(0, -1, 0)));
+    assert.ok(position.equals(trunk.pop()));
+    await dig();
+  };
+  bot.pathfinder.goto = async (goal) => {
+    assert.equal(movements().canDig, false);
+    const { x, y, z } = goal.goals?.[0] ?? goal;
+    bot.entity.position = new Vec3(x, y, z);
+    if (trunk.length === 1 && bot.entity.position.equals(top)) stoodOnStump = true;
+  };
+  await driver.execute(
+    { type: 'collect', block: 'minecraft:oak_log', count: 2 },
+    { signal: controller.signal, onProgress() {} },
+  );
+  assert.ok(stoodOnStump);
+  assert.equal(digs.length, 2);
+  assert.deepEqual(bot.entity.position, new Vec3(0, 65, 0));
+});
+
 test('cancelling a watched approach stops the plot harvest before the first dig', async (t) => {
   const { driver, bot, controller, digs } = collectionFixture(t, { material: 'oak_log' });
   const target = new Vec3(12, 64, 0);
