@@ -1180,6 +1180,7 @@ export class MineflayerDriver {
         // Keep the plot on the operation even if the lease is released during a native call.
         const area = this.area;
         const plot = area ? Array.from(harvestCells(area), (p) => new Vec3(p.x, p.y, p.z)) : null;
+        const returnFloor = start.floored().offset(0, -1, 0);
         // Retry a slow approach once after the quicker candidates run out.
         const slow = new Set();
         const triedDrops = new Set();
@@ -1198,9 +1199,7 @@ export class MineflayerDriver {
             if (!hasRoom()) throw inventoryFull();
             const positions = plot
               ? (landings.length >= action.count ? [] : plot).filter(
-                  (p) =>
-                    this.bot.blockAt(p)?.type === blockId &&
-                    !p.equals(this.bot.entity.position.floored().offset(0, -1, 0)),
+                  (p) => this.bot.blockAt(p)?.type === blockId && !p.equals(returnFloor),
                 )
               : this.bot.findBlocks({ matching: blockId, maxDistance: 48, count: 64 });
             positions.sort((a, b) => a.distanceTo(this.bot.entity.position) - b.distanceTo(this.bot.entity.position));
@@ -1210,7 +1209,11 @@ export class MineflayerDriver {
               const previous = failed.get(pos.toString());
               return previous === undefined || (plot && previous !== this.dropLanding(pos).y);
             });
-            const position = candidates.find((pos) => !slow.has(pos.toString())) || candidates[0];
+            // A pickup can put us on the last stump. Prefer other logs, then let
+            // the bounded approach walk off it. The dig still checks our feet.
+            const underfoot = plot && this.bot.entity.position.floored().offset(0, -1, 0);
+            const position =
+              candidates.find((pos) => !sameBlock(pos, underfoot) && !slow.has(pos.toString())) || candidates[0];
             if (!position) {
               // A drop can settle after we leave a tree. Revisit nearby drops from
               // our cut sites without spending another cut or chasing unrelated items.
