@@ -102,7 +102,7 @@ you create by hand gets `--no-env` and `--name minecraft-autopilot-<purpose>`
 once with `boat rename <id> minecraft-autopilot-<purpose>`.
 
 - One-shot job: `boat run --no-env --push . -- <command>` (new sandbox, run, cost, delete; exits with the command's exit code)
-- Create: `id=$(boat new --json --no-env --fail-fast --name minecraft-autopilot-<purpose> | jq -r 'select(.event=="ready") | .id')`
+- Create: `id=$(boat new --json --no-env --fail-fast --name minecraft-autopilot-<purpose> --ttl 1800 | jq -r 'select(.event=="ready") | .id')` (never use `--no-auto-stop`; extend with `boat extend "$id" --ttl <seconds>` if needed)
 - Run: `boat exec "$id" --cwd my-app "npm test"` (30 s timeout; `--timeout 0` = no limit)
 - Server: `boat exec "$id" --detach "npm run dev"`, then `boat exec "$id" --status <pid>`
 - Copy files: `boat push "$id" ./my-app` (git-tracked files, to /home/user/my-app), `boat scp -r "$id":<path> .`
