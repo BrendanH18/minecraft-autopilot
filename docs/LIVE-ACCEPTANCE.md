@@ -139,7 +139,8 @@ trials changes release eligibility. For a full-duration watch add
 ```sh
 npm run acceptance:bot -- --accept-eula --scenario task-logs --scenario task-stack \
   --scenario task-blocked --scenario task-full --scenario task-hungry --scenario task-trees \
-  --scenario task-rise --scenario task-crown --scenario task-tools --scenario task-charcoal --scenario task-warm \
+  --scenario task-rise --scenario task-crown --scenario task-stumps \
+  --scenario task-tools --scenario task-charcoal --scenario task-warm \
   --scenario task-shed --scenario task-guard
 npm run acceptance:fabric -- --accept-eula --scenario task-panel --scenario task-panel-stop
 npm run acceptance:fabric -- --accept-eula --scenario fabric-store-model \
@@ -157,6 +158,8 @@ must stay intact while eight logs from two accessible trees reach the chest.
 the player can gather them from below and that a leaf beside each stays intact.
 `task-rise` puts eight logs on separate one-block rises. All eight must reach
 the chest, with their supports intact and no loose logs left behind.
+`task-stumps` starts beyond reach of eight logs flush with the ground.
+Only their top faces are exposed. The grass next to each must stay intact.
 `task-stack` starts without an axe and needs several minutes.
 A chest full of unstackable tools must stop work before the
 first log breaks. Starting hungry with bread must allow the player to eat,
