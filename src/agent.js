@@ -254,6 +254,43 @@ export async function listModels({
 // Backends whose deposits report their container and whose inspect_storage accepts a containers list.
 const SCOPED_STORAGE_BACKENDS = new Set(['mineflayer', 'fabric', 'demo']);
 
+// Do the arithmetic for the model. Starting items are not new, and credit for a transfer
+// comes from the last observation until a done decision triggers the fresh storage read.
+function gatherReceipt(progress, allowed) {
+  const { inventory, deposit, home } = progress?.checks ?? {};
+  if (
+    !inventory ||
+    !deposit ||
+    inventory.item !== deposit.item ||
+    !Number.isInteger(inventory.currentCount) ||
+    !Number.isInteger(deposit.storedAdditional) ||
+    deposit.error ||
+    !progress.samePlayer
+  )
+    return;
+  const item = inventory.item;
+  const gained = inventory.currentCount - inventory.initialCount + deposit.storedAdditional;
+  const collectRemaining = Math.max(0, inventory.requiredAdditional - gained);
+  const depositRemaining = Math.max(0, deposit.requiredAdditional - deposit.storedAdditional);
+  const receipt = { item, gained, collectRemaining, depositRemaining, homeRequired: home?.met === false };
+  // Only offer a sequence when the requested amounts match. Other goals can include
+  // recipes or additional constraints. Never widen the action list or submit a suggestion.
+  if (
+    inventory.requiredAdditional !== deposit.requiredAdditional ||
+    Object.keys(progress.checks).some((key) => !['inventory', 'deposit', 'home'].includes(key)) ||
+    gained < 0 ||
+    deposit.storedAdditional < 0
+  )
+    return receipt;
+  let next;
+  if (collectRemaining) next = { type: 'collect', block: item, count: Math.min(64, collectRemaining) };
+  else if (depositRemaining && inventory.currentCount >= depositRemaining)
+    next = { type: 'deposit', item, count: Math.min(64, depositRemaining) };
+  else if (!depositRemaining && home?.met === false) next = { type: 'home' };
+  if (next && (!allowed || allowed.has(next.type))) receipt.nextForCriteria = next;
+  return receipt;
+}
+
 const numberWords = ['', 'One', 'Two', 'Three', 'Four', 'Five', 'Six', 'Seven', 'Eight', 'Nine', 'Ten'];
 const finalView = (state) =>
   state?.connected && state.player
@@ -416,7 +453,15 @@ export async function runAgent(
     throw new Error(
       `Collection recovery runs ${blocked.join(' and ')} steps, so the allowed actions must include ${blocked.join(' and ')}.`,
     );
-  const prompt = recovery ? `${systemPrompt}\n${recoveryPrompt(recovery)}` : systemPrompt;
+  const prompt = [
+    systemPrompt,
+    recovery && recoveryPrompt(recovery),
+    criteria.collect &&
+      criteria.deposit &&
+      'For gather and store, use gatherReceipt for the exact remaining amounts. Starting inventory does not reduce the collection request. Prefer nextForCriteria when safe and consistent with the goal. If homeRequired is true after storage, choose home before done. The latest progress takes precedence over history.',
+  ]
+    .filter(Boolean)
+    .join('\n');
   const format = allowed
     ? { ...decisionJsonSchema, properties: { ...decisionJsonSchema.properties, type: { enum: [...allowed, 'done'] } } }
     : decisionJsonSchema;
@@ -473,19 +518,23 @@ export async function runAgent(
       criteria: objective?.description ?? null,
     });
     // The one builder for what the model sees, so --show-prompt cannot drift from real requests.
-    const userMessage = (state, history) => ({
-      role: 'user',
-      content: JSON.stringify({
-        goal,
-        initialState,
-        state,
-        criteria: objective?.description,
-        progress: objective?.check(state),
-        history: history.slice(-historyWindow),
-        ...(allowed && { allowedActions: [...allowed, 'done'] }),
-        ...(start && { fence: { ...start, radius: fence } }),
-      }),
-    });
+    const userMessage = (state, history) => {
+      const progress = objective?.check(state);
+      return {
+        role: 'user',
+        content: JSON.stringify({
+          goal,
+          initialState,
+          state,
+          criteria: objective?.description,
+          progress,
+          history: history.slice(-historyWindow),
+          ...(allowed && { allowedActions: [...allowed, 'done'] }),
+          ...(start && { fence: { ...start, radius: fence } }),
+          gatherReceipt: gatherReceipt(progress, allowed),
+        }),
+      };
+    };
     if (dryRun)
       return {
         status: 'dry_run',

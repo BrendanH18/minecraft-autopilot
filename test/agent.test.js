@@ -1060,3 +1060,67 @@ test('the output schema bounds the done reason as the validator does, so a rambl
   assert.equal((await finish('x'.repeat(1000))).status, 'model_finished');
   await assert.rejects(finish('x'.repeat(1001)), /invalid action/);
 });
+
+test('gather and store shows the exact remaining work after a partial pickup, transfer and return', async () => {
+  const adapter = scopedStorageAdapter();
+  const original = adapter.execute.bind(adapter);
+  adapter.execute = async (action) => {
+    if (action.type === 'collect') adapter.state.inventory[0].count += action.count;
+    if (action.type === 'deposit') adapter.state.player.position.x = 4;
+    if (action.type === 'home') adapter.state.player.position.x = 0;
+    return original(action);
+  };
+  const item = 'minecraft:oak_log';
+  const decisions = [
+    { type: 'collect', block: item, count: 3 },
+    { type: 'collect', block: item, count: 5 },
+    { type: 'deposit', item, count: 8 },
+    { type: 'home' },
+    { type: 'done', reason: 'Back.' },
+  ];
+  const receipts = [];
+  const result = await runAgent(adapter, 'Gather eight new logs, deposit eight, and return home', {
+    model: 'test',
+    log() {},
+    allowActions: 'collect,deposit,home',
+    criteria: { collect: { block: item, count: 8 }, deposit: { item, count: 8 }, returnHome: true },
+    fetchImpl: async (_url, opts) => {
+      receipts.push(JSON.parse(JSON.parse(opts.body).messages[1].content).gatherReceipt);
+      return reply(decisions.shift());
+    },
+  });
+  assert.equal(result.status, 'criteria_met');
+  assert.deepEqual(
+    receipts.map((r) => r.gained),
+    [0, 3, 8, 8, 8],
+  );
+  assert.deepEqual(
+    receipts.map((r) => r.nextForCriteria),
+    [
+      { type: 'collect', block: item, count: 8 },
+      { type: 'collect', block: item, count: 5 },
+      { type: 'deposit', item, count: 8 },
+      { type: 'home' },
+      undefined,
+    ],
+  );
+  assert.equal(receipts[3].homeRequired, true);
+  assert.equal(receipts[4].homeRequired, false);
+  assert.equal(adapter.inspections.length, 1);
+});
+
+test('gather suggestions respect the action list and never dispatch an action themselves', async () => {
+  const adapter = scopedStorageAdapter();
+  const state = await runAgent(adapter, 'Preview', {
+    model: 'test',
+    log() {},
+    dryRun: true,
+    showPrompt: true,
+    allowActions: 'home,deposit',
+    criteria: { collect: { block: 'oak_log', count: 8 }, deposit: { item: 'oak_log', count: 8 } },
+  });
+  const { gatherReceipt } = JSON.parse(state.firstMessage.content);
+  assert.equal(gatherReceipt.collectRemaining, 8);
+  assert.equal(gatherReceipt.nextForCriteria, undefined);
+  assert.deepEqual(adapter.actions, []);
+});
