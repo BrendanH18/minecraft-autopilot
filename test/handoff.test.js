@@ -3,7 +3,31 @@ import test from 'node:test';
 import minecraftProtocol from 'minecraft-protocol';
 import minecraftData from 'minecraft-data';
 import itemLoader from 'prismarine-item';
-import { handoff, botProfile } from '../src/handoff.js';
+import { PassThrough } from 'node:stream';
+import { handoff, botProfile, confirmDeparture } from '../src/handoff.js';
+
+test('only the specific departure challenge counts, and a closed prompt never hangs', async () => {
+  for (const mode of ['right', 'wrong', 'closed', 'stop']) {
+    const input = new PassThrough();
+    const stop = new AbortController();
+    const answer = confirmDeparture(
+      'client',
+      stop.signal,
+      (line) => {
+        const code = line.match(/type left ([a-f0-9]{6})$/)[1];
+        queueMicrotask(() => {
+          if (mode === 'closed') input.end();
+          else if (mode === 'stop') stop.abort(new Error('F8'));
+          else input.write(mode === 'right' ? `left ${code}\n` : 'yes\n');
+        });
+      },
+      input,
+    );
+    if (mode === 'right') await answer;
+    else await assert.rejects(answer, mode === 'stop' ? /F8/ : mode === 'wrong' ? /not confirmed/ : /input is closed/);
+    input.destroy();
+  }
+});
 
 const version = '1.21.1';
 const Item = itemLoader(version);

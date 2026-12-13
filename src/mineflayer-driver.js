@@ -294,6 +294,7 @@ export class MineflayerDriver {
       profilesFolder,
       respawn: false,
       logErrors: false, // Logged below to stderr; mineflayer would print raw errors to stdout.
+      hideErrors: true, // Also keep minecraft-protocol's partial-packet dumps out of CLI JSON.
       onMsaCode: (code) => log(`Microsoft sign-in: open ${code.verification_uri} and enter ${code.user_code}`),
     });
     bot.loadPlugin(pathfinder);

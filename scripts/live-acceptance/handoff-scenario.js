@@ -84,11 +84,20 @@ export const handoffScenario = {
 
 // Exercise the player's actual CLI, the same running Fabric process and the vanilla disconnect screen.
 // Damage, armor and offhand slots prevent a comparison of item totals from passing as an exact transfer.
-function guidedPlan(input) {
+function guidedPlan(input, kind) {
   const plan = planHandoff(input);
   const { x, z } = plan.origin;
+  plan.kind = kind;
+  plan.goal = kind === 'craft' ? 'Make stone tools' : kind === 'stop' ? 'Guard for 60 seconds' : 'Guard for 8 seconds';
+  plan.arguments = kind === 'craft' ? ['--station', `${x + 2},${STAND},${z + 2}`] : [];
   plan.fixture.push(`forceload add ${x} ${z}`, `setblock ${x} ${STAND + 3} ${z} minecraft:stone`);
   plan.prepare.push(`give ${input.bot} minecraft:iron_axe[minecraft:damage=7] 1`);
+  if (kind === 'craft') {
+    const table = `${x + 2} ${STAND} ${z + 2}`;
+    plan.fixture.push(`setblock ${table} minecraft:crafting_table`);
+    plan.prepare.push(`give ${input.bot} minecraft:cobblestone 7`);
+    plan.cleanup.push(`setblock ${table} air`);
+  }
   plan.equip = [
     `item replace entity ${input.bot} armor.feet with minecraft:iron_boots[minecraft:damage=3]`,
     `item replace entity ${input.bot} weapon.offhand with minecraft:torch 6`,
@@ -102,7 +111,7 @@ async function runGuided(ctx, plan) {
   await ctx.bridge.execute({ type: 'set_home' });
   await ctx.bridge.release();
   const before = await readPlayer(ctx, 'Fabric');
-  const args = ['--json', 'handoff', 'Guard for 8 seconds', '--auth', 'offline'];
+  const args = ['--json', 'handoff', plan.goal, ...plan.arguments, '--auth', 'offline'];
   const preview = await ctx.cli.run(args);
   if (preview.code !== 0) throw new Error(preview.stderr || preview.stdout);
   const { approvalCode } = JSON.parse(preview.stdout);
@@ -125,6 +134,15 @@ async function runGuided(ctx, plan) {
     ctx.note(`${stage}Left`, roster);
     cli.answer(`left ${code}`);
   }
+  async function waitForExit(ms) {
+    let timer;
+    return Promise.race([
+      cli.exited,
+      new Promise((resolve) => {
+        timer = setTimeout(resolve, ms);
+      }),
+    ]).finally(() => clearTimeout(timer));
+  }
   try {
     await ctx.step('disconnect the client and confirm the roster is empty', async () => {
       await waitFor(/Disconnect in Minecraft now/);
@@ -132,7 +150,6 @@ async function runGuided(ctx, plan) {
       await confirm('client');
     });
     await waitFor(/Bot identity and inventory verified/);
-    const bot = await readPlayer(ctx, 'Mineflayer');
     ctx.check(
       'the fixture includes armor, offhand and item damage',
       before.inventory.some((s) => s.Slot === 100) &&
@@ -140,14 +157,36 @@ async function runGuided(ctx, plan) {
         before.inventory.some((s) => s.components?.['minecraft:damage'] === 7),
       { inventory: before.inventory },
     );
-    ctx.check('same UUID, inventory slots, item damage, armor and offhand on bot', isDeepStrictEqual(before, bot), {
-      before,
-      bot,
-    });
-    await ctx.step('wait for the watch and confirm the bot has left', async () => {
-      await confirm('bot');
-      await waitFor(/Rejoin the same server now/);
-    });
+    if (plan.kind !== 'craft') {
+      const bot = await readPlayer(ctx, 'Mineflayer');
+      ctx.check('same UUID, inventory slots, item damage, armor and offhand on bot', isDeepStrictEqual(before, bot), {
+        before,
+        bot,
+      });
+    }
+    if (plan.kind === 'stop') {
+      await ctx.step('interrupt the active bot with F8 from the disconnected game', async () => {
+        await waitFor(/Guarding at home/);
+        await ctx.keys.press('f8');
+        const exit = await waitForExit(10000);
+        const roster = await ctx.server.command('list');
+        ctx.check(
+          'the helper refused to resume, the bot left and no rejoin was authorized',
+          exit?.code === 1 &&
+            /Handoff stopped/.test(exit.stderr) &&
+            !/Rejoin the same server now/.test(exit.stderr) &&
+            /^There are 0 of a max of \\d+ players online: ?$/.test(roster),
+          { roster, code: exit?.code, diagnostic: exit?.stderr.slice(-400) },
+        );
+        if (!exit || !roster.startsWith('There are 0 '))
+          throw new Error('Cannot safely reconnect while bot departure is uncertain.');
+      });
+    } else {
+      await ctx.step('wait for the chore and confirm the bot has left', async () => {
+        await confirm('bot');
+        await waitFor(/Rejoin the same server now/);
+      });
+    }
     await ctx.step('rejoin from the original client and wait for the inventory check', async () => {
       await ctx.keys.press('tab');
       await ctx.keys.press('enter');
@@ -156,19 +195,21 @@ async function runGuided(ctx, plan) {
       await ctx.sleep(1500);
       await ctx.keys.type(`127.0.0.1:${ctx.options.port}`);
       await ctx.keys.press('enter');
-      let timer;
-      const exit = await Promise.race([
-        cli.exited,
-        new Promise((resolve) => {
-          timer = setTimeout(resolve, 75000);
-        }),
-      ]).finally(() => clearTimeout(timer));
+      if (plan.kind === 'stop') {
+        const end = ctx.now() + 30000;
+        while (!(await ctx.bridge.observe()).connected) {
+          if (ctx.now() > end) throw new Error('Manual rejoin timed out.');
+          await ctx.sleep(250);
+        }
+        return;
+      }
+      const exit = await waitForExit(75000);
       if (exit?.code !== 0) throw new Error(`Failed to return to the player. ${cli.output().stderr.slice(-850)}`);
       const result = JSON.parse(exit.stdout);
       ctx.check(
         'verified task and return with bot disconnected',
         result.status === 'verified' &&
-          result.task?.guard?.seconds >= 8 &&
+          (plan.kind === 'craft' ? result.task?.checks?.tools?.met : result.task?.guard?.seconds >= 8) &&
           result.identityVerified &&
           result.inventoryVerified &&
           result.manualControl &&
@@ -177,6 +218,28 @@ async function runGuided(ctx, plan) {
       );
     });
     const after = await readPlayer(ctx, 'returning Fabric');
+    if (plan.kind === 'craft') {
+      const expected = {
+        ...itemTotals(before.inventory),
+        'minecraft:oak_log': 2,
+        'minecraft:cobblestone': 0,
+        'minecraft:stick': 2,
+        'minecraft:stone_axe': 1,
+        'minecraft:stone_shovel': 1,
+        'minecraft:stone_pickaxe': 1,
+      };
+      const equipment = (slots) =>
+        slots.filter((s) => s.Slot === 100 || s.Slot === -106 || s.id === 'minecraft:iron_axe');
+      ctx.check(
+        'server confirms the tools, actual ingredients spent and unchanged armor and offhand',
+        isDeepStrictEqual(after.uuid, before.uuid) &&
+          isDeepStrictEqual(equipment(after.inventory), equipment(before.inventory)) &&
+          sameTotals(itemTotals(after.inventory), expected) &&
+          (await ctx.bridge.observe()).mode === 'manual',
+        { after, expected },
+      );
+      return;
+    }
     ctx.check(
       'same UUID and exact inventory in the returning client',
       isDeepStrictEqual(after, before) && (await ctx.bridge.observe()).mode === 'manual',
@@ -187,24 +250,35 @@ async function runGuided(ctx, plan) {
   }
 }
 
-export const guidedHandoffScenario = {
-  id: 'handoff-task',
-  lane: 170,
+export const guidedHandoffScenarios = ['task', 'stop', 'craft'].map((kind, i) => ({
+  id: `handoff-${kind}`,
+  lane: 170 + i,
   backends: ['fabric'],
   experimental: true,
   longRunning: true,
   keyboard: true,
-  title: 'Guided transfer to a temporary bot for one approved chore and back',
+  title: {
+    task: 'Guided transfer to a temporary bot for one approved chore and back',
+    stop: 'F8 in the disconnected game stops the temporary bot',
+    craft: 'Return with newly crafted stone tools and the same character',
+  }[kind],
   release: ['Offline loopback rehearsal only. Authenticated handoff still requires the account owner.'],
-  plan: guidedPlan,
+  plan: (input) => guidedPlan(input, kind),
   run: runGuided,
-  actions: [
+  actions: (plan) => [
+    ...plan.equip,
     'set-home',
-    'handoff "Guard for 8 seconds" --auth offline',
-    'approve in a second call, disconnect, confirm both departures and rejoin through Direct Connection',
+    `handoff "${plan.goal}" ${plan.arguments.join(' ')} --auth offline`,
+    kind === 'stop'
+      ? 'approve, disconnect, confirm client departure, interrupt the bot with F8 and verify departure before rejoining manually'
+      : 'approve in a second call, disconnect, confirm both departures and rejoin through Direct Connection',
   ],
   expect: [
-    'same UUID and exact slots at all three joins',
-    'bot finishes one watch before the player resumes manual control',
+    'same UUID, armor, offhand and damage on return',
+    kind === 'stop'
+      ? 'bot disconnects after F8 before authorizing a rejoin'
+      : kind === 'craft'
+        ? 'player has the crafted tools and expected materials'
+        : 'bot finishes one watch before the player resumes manual control',
   ],
-};
+}));

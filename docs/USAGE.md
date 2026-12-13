@@ -7,6 +7,7 @@ Start with the [README](../README.md) for installation. Run commands from the ch
 ```sh
 npm start -- --help
 npm start -- task --help
+npm start -- handoff --help
 npm start -- agent --help
 npm start -- server --help
 ```
@@ -27,6 +28,7 @@ npm start -- server --help
 | `eat [--until HUNGER]` / `home` | Eat supported food, optionally repeating up to a hunger level / navigate to the saved home |
 | `guard --seconds N` | Maintain a session with eating/retreat reflexes for 1–3600 seconds |
 | `play` | Keep the local [F7 task panel](PLAYER-TASKS.md#run-a-chore-in-minecraft) connected while playing in Fabric |
+| `handoff [REQUEST] [--run --approve CODE]` | [Guide a transfer](PLAYER-TASKS.md#4-continue-on-a-dedicated-server) from a connected Fabric player to a temporary bot and back, optionally doing one chore |
 | `task "REQUEST" [--run --approve CODE]` | [Preview, then run a bounded chore](PLAYER-TASKS.md#choose-materials-and-boundaries) on Fabric, a server bot or the workshop demo |
 | `agent [GOAL] --model MODEL` | Run a bounded local Ollama planner; `--goal-file` reads the goal from a file |
 | `models` | List locally installed Ollama models |
@@ -66,6 +68,14 @@ Nearby blocks and hostile entities are partial observations of loaded terrain. I
 ## Use the server bot
 
 Mineflayer connects independently. On authenticated servers, the account's Minecraft UUID determines server-side character data. Microsoft-authenticated handoff is implemented but has not yet been validated live.
+
+If the game is still open and you have server console access, use the
+[guided handoff](PLAYER-TASKS.md#4-continue-on-a-dedicated-server) for a
+single task. It takes the server address from Fabric and uses
+`MC_AGENT_ACCOUNT` or `--account` for Microsoft sign-in. You confirm each
+departure with a new code. Each confirmation and client transition has a
+three-minute limit. `--auth offline` is restricted to a local test server
+at `127.0.0.1`. The instructions below cover a separate standalone session.
 
 Disconnect your regular client before connecting the same account. Leave this terminal running:
 

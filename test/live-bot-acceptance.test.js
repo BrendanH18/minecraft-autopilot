@@ -3791,12 +3791,21 @@ test('player chores, panel and model trials stay opt-in and bound to their backe
   for (const id of [
     'task-panel',
     'task-panel-stop',
+    'handoff-task',
+    'handoff-stop',
+    'handoff-craft',
     'fabric-store-model',
     'fabric-store-model-f8',
     'fabric-store-model-blocked',
   ]) {
     assert.ok(optIn.includes(id));
     assert.throws(() => parseOptions(['--scenario', id]), /only with --backend fabric/);
+  }
+  for (const id of ['handoff-task', 'handoff-stop', 'handoff-craft']) {
+    assert.ok(!ids(all).includes(id));
+    assert.ok(!ids(['--backend', 'fabric', '--fast', '--experimental']).includes(id));
+    const plan = buildPlan(parseOptions(['--backend', 'fabric', '--scenario', id])).scenarios[0];
+    assert.match(plan.actions.join(' '), /--auth offline/);
   }
   const model = buildPlan(parseOptions(['--backend', 'fabric', '--scenario', 'fabric-store-model'])).scenarios[0];
   assert.ok(model.willSkip);

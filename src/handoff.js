@@ -80,15 +80,21 @@ async function matchProfile(read, expected, signal, label) {
   throw new Error(`Could not verify every inventory slot and item component on the ${label}.`);
 }
 
-async function confirmDeparture(stage, signal, log) {
+export async function confirmDeparture(stage, signal, log, input = process.stdin) {
   const code = randomBytes(3).toString('hex');
-  const prompt = createInterface({ input: process.stdin, terminal: false });
+  if (input.readableEnded || input.destroyed) throw new Error('Confirmation input is closed.');
+  const prompt = createInterface({ input, terminal: false });
+  const closed = new AbortController();
+  prompt.once('close', () => closed.abort(new Error('Confirmation input is closed.')));
+  const deadline = AbortSignal.any([signal, closed.signal, AbortSignal.timeout(timeout)]);
   try {
     log(
       `Check the server log for the ${stage} departure and run list. Only after the player is absent, type left ${code}`,
     );
-    const answer = await prompt.question('', { signal: AbortSignal.any([signal, AbortSignal.timeout(timeout)]) });
+    const answer = await prompt.question('', { signal: deadline });
     if (answer.trim() !== `left ${code}`) throw new Error('Server departure was not confirmed.');
+  } catch (error) {
+    throw deadline.aborted ? deadline.reason : error;
   } finally {
     prompt.close();
   }
