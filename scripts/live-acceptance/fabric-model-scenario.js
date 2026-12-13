@@ -29,12 +29,15 @@ function collectionPlan({ bot, lane }) {
   };
 }
 
-async function runModelCli(ctx) {
+const STORE_GOAL = 'Collect eight additional oak logs, deposit eight in the nearby chest and return home.';
+const ALLOWED = 'collect,deposit,home';
+
+async function runModelCli(ctx, variant) {
   const { model, ollama, modelTimeout, noThinking } = ctx.options;
   const cli = ctx.cli.start([
     '--json',
     'agent',
-    GOAL,
+    variant ? STORE_GOAL : GOAL,
     '--model',
     model,
     '--ollama',
@@ -46,6 +49,8 @@ async function runModelCli(ctx) {
     '--verify-collect',
     `oak_log:${QUOTA}`,
     '--verify-home',
+    ...(variant ? ['--steps', '20', '--allow-actions', ALLOWED, '--verify-deposit', 'oak_log:8'] : []),
+    ...(variant === 'blocked' ? ['--max-failures', '1'] : []),
     ...(noThinking ? ['--no-thinking'] : []),
   ]);
   const timer = new AbortController();
@@ -56,6 +61,10 @@ async function runModelCli(ctx) {
         throw new Error('The model CLI did not exit after its task deadline.');
       }),
     ]);
+    if (variant === 'blocked' && code === 1 && /failed action|failed|consecutive|blocked/i.test(stderr)) {
+      ctx.note('blockedCli', { code, stderr: stderr.slice(-1000) });
+      return { status: 'failed', code };
+    }
     if (code !== 0) {
       ctx.note('modelCliOutput', { code, signal, stdout: stdout.slice(-1500), stderr: stderr.slice(-1500) });
       throw new Error(`The model CLI exited with ${signal ?? code}: ${(stderr.trim() || stdout.trim()).slice(-500)}`);
@@ -67,7 +76,7 @@ async function runModelCli(ctx) {
   }
 }
 
-async function runCollection(ctx) {
+async function saveHome(ctx) {
   const home = await ctx.step('save home with mc-agent set-home', async () => {
     const { code, stdout, stderr } = await ctx.cli.run(['--json', 'set-home']);
     if (code !== 0) throw new Error(`mc-agent set-home failed: ${stderr.trim() || stdout.trim()}`);
@@ -77,6 +86,11 @@ async function runCollection(ctx) {
     // Fabric saves the player's block position as home.
     return { x: Math.floor(x), y: Math.floor(y), z: Math.floor(z) };
   });
+  return home;
+}
+
+async function runCollection(ctx) {
+  const home = await saveHome(ctx);
   const before = itemTotals(await ctx.server.inventory());
   ctx.note('initial', { home, inventory: before });
 
@@ -139,3 +153,142 @@ export const fabricModelScenario = {
     'the CLI exits and the bridge is in manual mode with no running or stopping job',
   ],
 };
+
+function storePlan(input, variant) {
+  const plan = collectionPlan(input);
+  const { x, z } = laneOrigin(input.lane);
+  const chest = { x: x + 2, y: STAND, z };
+  const at = `${chest.x} ${STAND} ${z}`;
+  const above = `${chest.x} ${STAND + 1} ${z}`;
+  plan.points.chest = chest;
+  plan.fixture.push(`setblock ${at} minecraft:chest[facing=west]{Items:[{Slot:0b,id:"${LOG}",count:3}]}`);
+  if (variant === 'blocked') plan.fixture.push(`setblock ${above} minecraft:stone`);
+  plan.prepare.push(`give ${input.bot} ${LOG} 4`);
+  plan.cleanup.unshift(`setblock ${above} air`, `setblock ${at} air`);
+  plan.reads = [`data get block ${at} Items`];
+  return { ...plan, variant };
+}
+
+async function takeOverDuringInference(ctx) {
+  let requests = 0,
+    answer = false;
+  try {
+    const result = await ctx.agent({
+      goal: STORE_GOAL,
+      criteria: { collect: { block: LOG, count: QUOTA }, deposit: { item: LOG, count: QUOTA }, returnHome: true },
+      model: ctx.options.model,
+      allowActions: ALLOWED,
+      fetchImpl: async (url, init) => {
+        if (++requests !== 1) throw new Error('The agent sent another request after F8.');
+        // Exercise a real, late model reply even when the consumer has already cancelled.
+        const pending = fetch(url, {
+          ...init,
+          signal: AbortSignal.any([ctx.signal, AbortSignal.timeout(ctx.options.modelTimeout * 1000)]),
+        });
+        pending.catch(() => {});
+        await ctx.sleep(200);
+        const state = await ctx.bridge.observe();
+        ctx.check('control was held during inference', state.mode === 'agent' && state.job?.type === 'set_home');
+        await ctx.keys.press('f8');
+        const manual = await watchBridge(ctx, { timeoutMs: 3000, until: (s) => s.mode === 'manual' }).done;
+        ctx.check('F8 took back control before delivering the reply', !manual.timedOut);
+        const response = await pending;
+        const data = await response.json();
+        answer = response.ok && typeof data?.message?.content === 'string' && data.message.content.length > 0;
+        return Response.json(data, { status: response.status });
+      },
+    });
+    ctx.note('unexpectedAgentResult', result);
+  } catch (error) {
+    ctx.note('inferenceStop', error.message);
+  }
+  await ctx.sleep(2000);
+  ctx.check('one real model answer arrived after the takeover', requests === 1 && answer, { requests, answer });
+}
+
+async function runStore(ctx, { variant, points: { chest }, marker }) {
+  const home = await saveHome(ctx);
+  const before = itemTotals(await ctx.server.inventory());
+  const original = itemTotals(await ctx.server.items(chest));
+  ctx.note('initial', { before, original, home });
+  const result = await ctx.step('request eight additional logs, store eight and return home', () =>
+    variant === 'f8' ? takeOverDuringInference(ctx) : runModelCli(ctx, variant),
+  );
+  const { state, timedOut } = await watchBridge(ctx, {
+    timeoutMs: 5000,
+    until: (s) => s.connected && s.mode === 'manual' && !s.stopping && s.job?.status !== 'running',
+  }).done;
+  const inventory = itemTotals(await ctx.server.inventory());
+  const contents = itemTotals(await ctx.server.items(chest));
+  const position = await ctx.server.position();
+  const gain = (inventory[LOG] ?? 0) - (before[LOG] ?? 0);
+  const stored = (contents[LOG] ?? 0) - (original[LOG] ?? 0);
+  ctx.note('final', { inventory, contents, position, gain, stored, mode: state.mode, job: state.job });
+  ctx.check(
+    'the player has control and the server confirms inventory',
+    !timedOut && sameTotals(inventory, bridgeItemTotals(state.inventory)),
+  );
+  if (variant === 'f8') {
+    ctx.check(
+      'no movement, inventory change or action after F8',
+      state.job?.type === 'set_home' &&
+        distance(position, home) <= HOME_RADIUS &&
+        sameTotals(inventory, before) &&
+        sameTotals(contents, original) &&
+        (await ctx.server.testBlock(marker, LOG)),
+    );
+  } else if (variant === 'blocked') {
+    ctx.check(
+      'a blocked chest cannot yield success or move existing logs',
+      result.status === 'failed' &&
+        state.job?.type === 'deposit' &&
+        state.job.status === 'failed' &&
+        gain >= QUOTA &&
+        sameTotals(contents, original),
+    );
+  } else {
+    const checks = result.verification?.checks;
+    ctx.check(
+      'real decisions and fresh verification of all three criteria',
+      result.model?.requests > 0 &&
+        result.actionCounts?.collect > 0 &&
+        result.actionCounts?.deposit > 0 &&
+        result.status === 'criteria_met' &&
+        checks?.inventory?.met &&
+        checks?.home?.met &&
+        checks?.deposit?.met &&
+        checks.deposit.evidence === 'refreshed',
+    );
+    ctx.check(
+      'server confirms eight new logs, eight stored, original stock intact and player home',
+      gain >= 0 && gain + stored >= QUOTA && stored === QUOTA && distance(position, home) <= HOME_RADIUS,
+    );
+  }
+}
+
+export const storeModelScenarios = ['store', 'blocked', 'f8'].map((variant, i) => ({
+  id: `fabric-store-model${i ? `-${variant}` : ''}`,
+  lane: 165 + i,
+  title: [
+    'Real local model gathers, stores and returns home',
+    'Real local model meets a blocked chest',
+    'F8 while the local model is thinking',
+  ][i],
+  backends: ['fabric'],
+  experimental: true,
+  requiresModel: true,
+  keyboard: variant === 'f8',
+  release: ['Supplemental Fabric planner trial. No v0.1 release gate.'],
+  plan: (input) => storePlan(input, variant),
+  run: runStore,
+  actions: [
+    'mc-agent set-home',
+    `agent "${STORE_GOAL}" --model <model> --steps 20 --minutes 10 --allow-actions ${ALLOWED} --verify-collect oak_log:8 --verify-deposit oak_log:8 --verify-home`,
+    ...(variant === 'f8' ? ['press F8 during the first real request and deliver the late reply'] : []),
+    ...(variant === 'blocked' ? ['use --max-failures 1 with a solid block above the chest'] : []),
+  ],
+  expect: [
+    'the server confirms the inventory, chest and position and control returns to the player',
+    ['eight new logs stored and player home', 'no false success or transfer', 'no actions after F8'][i],
+  ],
+}));

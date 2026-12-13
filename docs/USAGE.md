@@ -6,6 +6,7 @@ Start with the [README](../README.md) for installation. Run commands from the ch
 
 ```sh
 npm start -- --help
+npm start -- task --help
 npm start -- agent --help
 npm start -- server --help
 ```
@@ -25,6 +26,8 @@ npm start -- server --help
 | `inspect-blocks --at X Y Z [--cells FILE]` | Read what one cell, or the listed cells, hold without moving |
 | `eat [--until HUNGER]` / `home` | Eat supported food, optionally repeating up to a hunger level / navigate to the saved home |
 | `guard --seconds N` | Maintain a session with eating/retreat reflexes for 1–3600 seconds |
+| `play` | Keep the local [F7 task panel](PLAYER-TASKS.md#run-a-chore-in-minecraft) connected while playing in Fabric |
+| `task "REQUEST" [--run --approve CODE]` | [Preview, then run a bounded chore](PLAYER-TASKS.md#choose-materials-and-boundaries) on Fabric, a server bot or the workshop demo |
 | `agent [GOAL] --model MODEL` | Run a bounded local Ollama planner; `--goal-file` reads the goal from a file |
 | `models` | List locally installed Ollama models |
 | `mcp` | Start the MCP stdio server |
@@ -163,11 +166,17 @@ Collection targets: oak, birch, spruce, jungle, acacia, dark oak, cherry, and ma
 
 Collection allows up to 180 seconds of mining plus up to 60 seconds for its return, including after a mining timeout or when matching blocks run out; returning may break blocks. A failed return is a failure even when the quota was met. Cancellation/handoff never starts a collection return trip. A separate survival response may retreat home. Observe inventory before retrying a failed collection.
 
+The [bounded chores](PLAYER-TASKS.md) have a separate harvest rule. They add
+five seconds per requested log to the 180-second mining allowance. Travel
+cannot break or place blocks. The overall task deadline still applies.
+
 ### Getting unstuck
 
-`goto`, `home`, the return after collection, and the walks to and from storage (deposit, withdraw, craft, and storage inspection) watch for terrain that stops the player. Both backends apply the same rule. The walk makes progress whenever the player gets 2 blocks from where it last made progress; breaking a block on the collection return counts as working, not as a stall. When the pathfinder keeps trying for 10 seconds without progress, or gives up on a `goto` or `home` before the player has moved at all (a sealed space, the bottom of a well), the job reports `Stuck at X Y Z; trying to get free.` and makes one escape attempt of at most 5 seconds. The player faces the target and holds jump. In water that swims up and out: rising alone isn't enough, so the attempt goes on until the player leaves the water or swims 2 blocks across it. On land, it steps forward only into a wall or step, or onto solid footing, never toward a drop or a liquid. The escape never breaks or places a block. The collection return still digs as before.
+`goto`, `home`, the return after collection, and the walks to and from storage (deposit, withdraw, craft, and storage inspection) watch for terrain that stops the player. Both backends apply the same rule. The walk makes progress whenever the player gets 2 blocks from where it last made progress; breaking a block on the collection return counts as working, not as a stall. When the pathfinder keeps trying for 10 seconds without progress, or gives up on a `goto` or `home` before the player has moved at all (a sealed space, the bottom of a well), the job reports `Stuck at X Y Z; trying to get free.` and makes one escape attempt of at most 5 seconds. The player faces the target and holds jump. In water that swims up and out: rising alone isn't enough, so the attempt goes on until the player leaves the water or swims 2 blocks across it. On land, it steps forward only into a wall or step, or onto solid footing, never toward a drop or a liquid. The escape never breaks or places a block.
 
-If the escape gets the player moving, the walk continues and the job's earlier message comes back. If not, the job fails at once with `Stuck at X Y Z.`, the player's block, well before the action timeout. A collection return that stays stuck ends `... Inventory: N/T. Could not return to the starting point; stuck at X Y Z.` F8, menus, stop, cancel, lease expiry, death, and the survival reflexes interrupt an escape at once. A survival retreat isn't watched; it keeps its own 60-second budget. A `goto` or `home` that stops short after the player has moved still fails as before: `No path to destination.` on Fabric, `Could not reach X Y Z; stopped N blocks away.` on the bot.
+If the escape gets the player moving, the walk continues and the job's earlier message comes back. Otherwise the walk reports `Stuck at X Y Z.`, the player's block. On the way back from collecting, the server bot can try one more step around a corner on matching level ground. It needs a clear path for its feet and head, and the step must bring it closer to the starting point. This stays inside the return deadline. Only ordinary collection can then try digging out. A collection return that stays stuck reports the location of the stall.
+
+F8, menus, stop, cancel, lease expiry, death, and the survival reflexes interrupt an escape at once. A survival retreat keeps its own 60-second budget. A `goto` or `home` that stops short after the player has moved still fails with `No path to destination.` on Fabric or `Could not reach X Y Z; stopped N blocks away.` on the bot.
 
 Fabric checks action and retreat deadlines before food handling and waits ten seconds before automatically retrying failed consumption. During active sessions, supported food is consumed at hunger 16 or lower, and health 8 or lower can trigger retreat. Supported food includes bread, apples, golden carrots, carrots, baked potatoes, cooked meats/fish, melon slices, and beetroot. Fabric may move food into the hotbar and leave it there. Bot eating can interrupt work and require replanning.
 
@@ -533,6 +542,21 @@ The fence is shown to the model; a refused `goto` is recorded as a failed action
 `set_home`, `collect`, `eat`, `inspect_storage`, `deposit`, `withdraw`, `craft`, `smelt`, `build`, and `wait`; unknown names are rejected before
 connecting. The model's output schema lists only the allowed actions, and any other decision is
 refused without running. Storage inspections required by `--verify-deposit` and the block read required by `--verify-build` still run.
+
+When gathering and storing the same item, the planner shows the remaining counts.
+`collect` walks to the blocks and `deposit` walks to nearby storage within 16 blocks.
+For matching quantities the planner can suggest a direct action. If the model repeats
+a `goto` that changed nothing, the planner can omit `goto` for one decision while that
+suggestion is available and the observed state is unchanged. The model still chooses
+the action. This never adds to the actions you allowed.
+
+For a single matching collection and deposit, optionally with a return home, the
+planner waits for the full net gain before delivering that item. It can deposit
+other items first to make room. It refuses a transfer of the gathered item that
+would take the inventory below the starting count,
+including a deposit with no count that would take everything. Different quotas and
+additional criteria can require other sequences. Explicit `--store-when-full`
+recovery can still deposit all held stacks during collection, including starting stock.
 
 Transcripts are append-only JSON Lines with `start`, `decision`, `result`, `error`, `rejection`,
 and `finish` events, each with an ISO timestamp. New files are created owner-only (mode 600);

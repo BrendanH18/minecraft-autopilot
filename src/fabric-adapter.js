@@ -44,14 +44,19 @@ export class FabricAdapter {
     return this.request('/v1/state');
   }
 
-  async acquire() {
+  async acquire({ task, ticket, signal, controlEpoch } = {}) {
+    signal?.throwIfAborted();
     if (this.closed) throw new Error('Adapter is closed.');
     if (this.releaseTask) throw new Error('Control is still being released.');
     if (this.leaseId) {
+      if (task) throw new Error('Start a task on a fresh control session.');
       if (this.leaseError) throw this.leaseError;
       return;
     }
-    if (this.pendingAcquire) return this.pendingAcquire;
+    if (this.pendingAcquire) {
+      if (task) throw new Error('Control acquisition is already pending.');
+      return this.pendingAcquire;
+    }
     const generation = this.generation;
     this.pendingAcquire = Promise.resolve()
       .then(async () => {
@@ -63,11 +68,16 @@ export class FabricAdapter {
           state = await this.observe();
         }
         assertPlayable(state);
+        signal?.throwIfAborted();
         if (generation !== this.generation || this.closed) throw new Error('Control acquisition was cancelled.');
         const leaseId = randomUUID();
         try {
           // Await confirmation so a late reply can be released explicitly after shutdown.
-          await this.request('/v1/control', { action: 'acquire', leaseId });
+          await this.request(
+            '/v1/control',
+            task ? { action: 'acquire_task', leaseId, task, ticket, controlEpoch } : { action: 'acquire', leaseId },
+          );
+          signal?.throwIfAborted();
           if (generation !== this.generation || this.closed) throw new Error('Control acquisition was cancelled.');
         } catch (error) {
           await this.request('/v1/control', { action: 'release', leaseId }).catch(() => {});
@@ -96,7 +106,7 @@ export class FabricAdapter {
     return this.pendingAcquire;
   }
 
-  async execute(action, { signal, onProgress = () => {} } = {}) {
+  async execute(action, { signal, onProgress = () => {}, requireLease = false } = {}) {
     const parsed = normalizeAction(action);
     signal?.throwIfAborted();
     if (this.actionInFlight) throw new Error('An action is already running on this adapter.');
@@ -105,6 +115,7 @@ export class FabricAdapter {
     let leaseId;
     let submitted = false;
     try {
+      if (requireLease && !this.leaseId) throw new Error('Control was released.');
       await this.acquire();
       signal?.throwIfAborted();
       if (generation !== this.generation) throw new Error('Control was released.');

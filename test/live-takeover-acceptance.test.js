@@ -234,7 +234,9 @@ test('key presses focus the client window and press through xdotool', () => {
   assert.deepEqual(keyPressCommands('f8', 4194311).press, ['xdotool', 'windowfocus', '4194311', 'key', 'F8']);
   assert.deepEqual(keyPressCommands('escape', '7').press.at(-1), 'Escape');
   assert.deepEqual(keyPressCommands('inventory', '7').press.at(-1), 'e');
-  assert.deepEqual(Object.keys(KEYS), ['f8', 'escape', 'inventory', 'tab', 'enter']);
+  assert.equal(keyPressCommands('tasks', '7').press.at(-1), 'F7');
+  assert.equal(keyPressCommands('startTask', '7').press.at(-1), 'ctrl+Return');
+  assert.deepEqual(Object.keys(KEYS), ['tasks', 'startTask', 'f8', 'escape', 'inventory', 'tab', 'enter']);
   assert.throws(() => keyPressCommands('f9'), /Unknown key "f9"/);
 });
 

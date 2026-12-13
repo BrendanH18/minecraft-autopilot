@@ -254,6 +254,56 @@ export async function listModels({
 // Backends whose deposits report their container and whose inspect_storage accepts a containers list.
 const SCOPED_STORAGE_BACKENDS = new Set(['mineflayer', 'fabric', 'demo']);
 
+// A single collection quota and a matching delivery, optionally with a trip home.
+function simpleDelivery(checks) {
+  return (
+    checks?.inventory &&
+    checks.deposit &&
+    checks.inventory.item === checks.deposit.item &&
+    checks.inventory.requiredAdditional === checks.deposit.requiredAdditional &&
+    Object.keys(checks).every((key) => ['inventory', 'deposit', 'home'].includes(key))
+  );
+}
+
+// Reserve starting stock for the matching item only. Other deposits can
+// clear space before collection, including when every slot is occupied.
+function deliveryLimit(checks, storeWhenFull) {
+  if (storeWhenFull || !simpleDelivery(checks)) return;
+  const { met, currentCount, initialCount } = checks.inventory;
+  return met ? Math.max(0, currentCount - initialCount) : 0;
+}
+
+// Starting items are not new. Transfer credit comes from the last observation
+// until a done decision triggers the fresh storage read.
+function gatherReceipt(progress, allowed) {
+  const { inventory, deposit, home } = progress?.checks ?? {};
+  if (
+    !inventory ||
+    !deposit ||
+    inventory.item !== deposit.item ||
+    !Number.isInteger(inventory.currentCount) ||
+    !Number.isInteger(deposit.storedAdditional) ||
+    deposit.error ||
+    !progress.samePlayer
+  )
+    return;
+  const item = inventory.item;
+  const gained = inventory.currentCount - inventory.initialCount + deposit.storedAdditional;
+  const collectRemaining = Math.max(0, inventory.requiredAdditional - gained);
+  const depositRemaining = Math.max(0, deposit.requiredAdditional - deposit.storedAdditional);
+  const receipt = { item, gained, collectRemaining, depositRemaining, homeRequired: home?.met === false };
+  // Only offer a sequence when the requested amounts match. Other goals can include
+  // recipes or additional constraints. Never widen the action list or submit a suggestion.
+  if (!simpleDelivery(progress.checks) || gained < 0 || deposit.storedAdditional < 0) return receipt;
+  let next;
+  if (collectRemaining) next = { type: 'collect', block: item, count: Math.min(64, collectRemaining) };
+  else if (depositRemaining && inventory.currentCount >= depositRemaining)
+    next = { type: 'deposit', item, count: Math.min(64, depositRemaining) };
+  else if (!depositRemaining && home?.met === false) next = { type: 'home' };
+  if (next && (!allowed || allowed.has(next.type))) receipt.nextForCriteria = next;
+  return receipt;
+}
+
 const numberWords = ['', 'One', 'Two', 'Three', 'Four', 'Five', 'Six', 'Seven', 'Eight', 'Nine', 'Ten'];
 const finalView = (state) =>
   state?.connected && state.player
@@ -416,10 +466,16 @@ export async function runAgent(
     throw new Error(
       `Collection recovery runs ${blocked.join(' and ')} steps, so the allowed actions must include ${blocked.join(' and ')}.`,
     );
-  const prompt = recovery ? `${systemPrompt}\n${recoveryPrompt(recovery)}` : systemPrompt;
-  const format = allowed
-    ? { ...decisionJsonSchema, properties: { ...decisionJsonSchema.properties, type: { enum: [...allowed, 'done'] } } }
-    : decisionJsonSchema;
+  const prompt = [
+    systemPrompt,
+    recovery && recoveryPrompt(recovery),
+    criteria.collect &&
+      criteria.deposit &&
+      'For gather and store, collect walks to the blocks and deposit walks to nearby storage within 16 blocks. Do not goto a block to collect it. Use gatherReceipt for the exact remaining amounts. If nextForCriteria is present, use it directly when safe and consistent with the goal, including its count. Starting inventory does not reduce the request. maxDepositNow applies only to the gathered item. If homeRequired is true after storage, choose home before done. The latest progress takes precedence over history.',
+  ]
+    .filter(Boolean)
+    .join('\n');
+  const choices = allowed ? [...allowed, 'done'] : decisionJsonSchema.properties.type.enum;
   const endpoint = ollamaEndpoint(ollamaUrl, '/api/chat');
   const started = Date.now();
   const actionCounts = {};
@@ -473,26 +529,39 @@ export async function runAgent(
       criteria: objective?.description ?? null,
     });
     // The one builder for what the model sees, so --show-prompt cannot drift from real requests.
-    const userMessage = (state, history) => ({
-      role: 'user',
-      content: JSON.stringify({
-        goal,
-        initialState,
-        state,
-        criteria: objective?.description,
-        progress: objective?.check(state),
-        history: history.slice(-historyWindow),
-        ...(allowed && { allowedActions: [...allowed, 'done'] }),
-        ...(start && { fence: { ...start, radius: fence } }),
-      }),
-    });
+    const turn = (state, history, stalledAt) => {
+      const progress = objective?.check(state);
+      const receipt = gatherReceipt(progress, allowed);
+      if (receipt) receipt.maxDepositNow = deliveryLimit(progress.checks, storeWhenFull);
+      // A small model can keep copying the same useless goto from history, even
+      // after its rejection. Give it one turn without goto when a direct action
+      // is available. Never choose or submit an action on the model's behalf.
+      const retry = receipt?.nextForCriteria && stalledAt && footprint(state) === stalledAt;
+      const types = retry ? choices.filter((type) => type !== 'goto') : choices;
+      const format = { ...decisionJsonSchema, properties: { ...decisionJsonSchema.properties, type: { enum: types } } };
+      const message = {
+        role: 'user',
+        content: JSON.stringify({
+          goal,
+          initialState,
+          state,
+          criteria: objective?.description,
+          progress,
+          history: history.slice(-historyWindow),
+          ...((allowed || types.length !== choices.length) && { allowedActions: types }),
+          ...(start && { fence: { ...start, radius: fence } }),
+          gatherReceipt: receipt,
+        }),
+      };
+      return { format, message };
+    };
     if (dryRun)
       return {
         status: 'dry_run',
         ...(recovery && { recovery }),
         criteria: objective?.description ?? null,
         progress: objective?.check(initialState) ?? null,
-        ...(showPrompt && { systemPrompt: prompt, firstMessage: userMessage(initialState, []) }),
+        ...(showPrompt && { systemPrompt: prompt, firstMessage: turn(initialState, []).message }),
       };
     bounded.throwIfAborted();
     await adapter.acquire();
@@ -500,6 +569,7 @@ export async function runAgent(
     let failures = 0;
     let rejectedDone = 0;
     let completed = null;
+    let stalledAt;
     let invalid = 0;
     // Health below the limit ends the task between actions; an action already running is never interrupted for it.
     const healthStop = (state, steps) => {
@@ -622,6 +692,8 @@ export async function runAgent(
         const remaining = objective?.budgetRemainingMs() ?? Number.POSITIVE_INFINITY;
         const budgetTimeout = Number.isFinite(remaining) ? AbortSignal.timeout(Math.ceil(remaining) + 1) : null;
         let output;
+        const { format, message } = turn(state, history, stalledAt);
+        stalledAt = undefined;
         try {
           const response = await fetchImpl(endpoint, {
             method: 'POST',
@@ -634,7 +706,7 @@ export async function runAgent(
               format,
               ...(think !== undefined && { think }),
               options: { temperature, num_ctx: contextTokens, ...(seed !== undefined && { seed }) },
-              messages: [{ role: 'system', content: prompt }, userMessage(state, history)],
+              messages: [{ role: 'system', content: prompt }, message],
             }),
           });
           if (!response.ok)
@@ -863,14 +935,35 @@ export async function runAgent(
             ...(verification && { verification }),
           };
         }
-        if (allowed && !allowed.has(decision.type)) {
+        const offered = format.properties.type.enum;
+        if (!offered.includes(decision.type)) {
           await reject(
             step + 1,
             decision,
-            `${decision.type} is not allowed for this task. Choose one of: ${[...allowed, 'done'].join(', ')}.`,
+            `${decision.type} is not allowed for this decision. Choose one of: ${offered.join(', ')}.`,
           );
           log(`Refused disallowed action ${decision.type}.`);
           continue;
+        }
+        if (decision.type === 'deposit' && criteria.collect && criteria.deposit) {
+          // Inventory can change while the model is thinking. Even after a
+          // successful gather, an omitted count can put starting stock at risk.
+          const { checks } = objective.check(currentState);
+          const limit = deliveryLimit(checks, storeWhenFull);
+          if (limit !== undefined && normalizeAction(decision).item === checks.inventory.item) {
+            const { item, currentCount } = checks.inventory;
+            if (!limit || (decision.count ?? currentCount) > limit) {
+              await reject(
+                step + 1,
+                decision,
+                limit
+                  ? `Deposit at most ${limit} ${item} to preserve starting stock. Give an exact count.`
+                  : `Finish collecting new ${item} before depositing it. Keep starting stock.`,
+              );
+              log('Refused an early deposit or a transfer of starting stock.');
+              continue;
+            }
+          }
         }
         const conflicting = conflict(decision);
         if (conflicting) {
@@ -885,6 +978,7 @@ export async function runAgent(
           JSON.stringify(normalizeAction(decision)) === completed?.action &&
           footprint(currentState) === completed.before
         ) {
+          if (decision.type === 'goto') stalledAt = completed.before;
           await reject(
             step + 1,
             decision,

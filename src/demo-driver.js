@@ -2,8 +2,9 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { RECIPES, craftsFor, describeMissing, planCraft } from './recipes.js';
 import { FUELS, SMELTS, SMELT_TICKS, planSmelt, smeltMessages, smeltRoom } from './smelting.js';
 import { EMPTY_BLOCKS, buildMessages, heldCount, overlapsPlayer, planBuild } from './building.js';
+import { harvestCells, sameBlock, smeltingStock } from './task-area.js';
 
-export const demoScenarios = ['default', 'hungry', 'hostile', 'stocked', 'full'];
+export const demoScenarios = ['default', 'hungry', 'hostile', 'stocked', 'full', 'workshop'];
 const MAIN_SLOTS = 36;
 const STACK_SIZE = 64;
 const short = (name) => name.replace('minecraft:', '');
@@ -78,6 +79,21 @@ export class DemoDriver {
     this.furnaces = [];
     // Blocks placed by build, by "x,y,z". They are not listed in observe(); inspect_blocks reads them.
     this.built = new Map();
+    this.hasLog = true;
+    if (scenario === 'workshop') {
+      this.player.hunger = 20;
+      this.home = { ...this.player.position };
+      this.craftingTable = { x: 2, y: 64, z: 1 };
+      this.furnaces.push({ x: 2, y: 64, z: -1, slots: { input: null, fuel: null, output: null } });
+      this.chest.items = [
+        { name: 'minecraft:cobblestone', count: 64 },
+        { name: 'minecraft:oak_log', count: 16 },
+        { name: 'minecraft:coal', count: 2 },
+      ];
+      this.built.set('0,67,0', 'minecraft:stone');
+      for (let x = 6; x <= 9; x++)
+        for (let z = 4; z <= 7; z++) for (let y = 64; y <= 67; y++) this.built.set(cellKey({ x, y, z }), OAK_LOG.name);
+    }
     this.threats = [];
     this.stopCount = 0;
     if (scenario === 'hungry') Object.assign(this.player, { health: 10, hunger: 4 });
@@ -112,15 +128,26 @@ export class DemoDriver {
       threats,
       survival: 'Simulation only',
       blocks: [
-        OAK_LOG,
+        ...(this.hasLog ? [OAK_LOG] : []),
         ...(this.craftingTable ? [{ name: 'minecraft:crafting_table', ...this.craftingTable }] : []),
         ...this.furnaces.map(({ x, y, z }) => ({ name: 'minecraft:furnace', x, y, z })),
       ],
       containers: [this.chest],
     });
   }
-  async execute(action, { signal, onProgress }) {
+  async execute(action, { signal, onProgress, area }) {
     signal.throwIfAborted();
+    if (area && ['deposit', 'withdraw', 'inspect_storage'].includes(action.type)) {
+      if (!sameBlock(this.chest, area.storage)) throw new Error('The selected chest is missing.');
+      this.chest.items ??= [];
+    }
+    if (
+      area &&
+      action.type === 'craft' &&
+      RECIPES[action.item].table &&
+      (!sameBlock(this.craftingTable, area.station) || this.distanceTo(area.station) > 16)
+    )
+      throw new Error('The selected crafting table is missing or too far away.');
     if (action.type === 'inspect_storage') {
       // Scoped like the server bot: only the one demo chest, and only once it has been opened.
       for (const { x, y, z } of action.containers || []) {
@@ -132,6 +159,13 @@ export class DemoDriver {
           );
       }
       this.chest.observedAt = Date.now();
+      if (area) {
+        const used = this.chest.items.reduce((n, s) => n + Math.ceil(s.count / stackSize(s.name)), 0);
+        const partial = this.chest.items
+          .filter((s) => s.name === 'minecraft:oak_log')
+          .reduce((n, s) => n + Math.ceil(s.count / 64) * 64 - s.count, 0);
+        this.chest.oakLogRoom = (27 - used) * 64 + partial;
+      }
       return { message: action.containers ? 'Inspected the requested demo storage.' : 'Inspected demo storage.' };
     }
     if (action.type === 'set_home') {
@@ -154,7 +188,18 @@ export class DemoDriver {
       await delay(200, undefined, { signal });
       // Like the server bot: partial stacks of the target fill first, then empty main slots; what was collected stays.
       this.inventory = this.inventory.filter((stack) => stack.count > 0);
-      const added = addItems(this.inventory, action.block, action.count);
+      let added = 0;
+      if (area) {
+        for (const cell of harvestCells(area)) {
+          if (this.blockAt(cell).name !== action.block) continue;
+          if (!addItems(this.inventory, action.block, 1)) break;
+          this.built.delete(cellKey(cell));
+          if (sameBlock(cell, OAK_LOG)) this.hasLog = false;
+          if (++added === action.count) break;
+        }
+        if (added < action.count && roomFor(this.inventory, action.block) > 0)
+          throw new Error(`Gathering plot exhausted after ${added} of ${action.count}.`);
+      } else added = addItems(this.inventory, action.block, action.count);
       if (added < action.count)
         throw new Error(`Inventory full; collected ${added} of ${action.count} ${short(action.block)}.`);
       return { message: `Simulated collecting ${action.count} ${action.block}.` };
@@ -186,10 +231,13 @@ export class DemoDriver {
     }
     if (action.type === 'withdraw') return this.withdraw(action, signal);
     if (action.type === 'craft') return this.craft(action, signal, onProgress);
-    if (action.type === 'smelt') return this.smelt(action, signal, onProgress);
+    if (action.type === 'smelt') return this.smelt(action, signal, onProgress, area);
     if (action.type === 'build') return this.build(action, signal, onProgress);
     if (action.type === 'inspect_blocks') {
-      const blocks = action.cells.map((cell) => ({ ...cell, name: this.blockAt(cell).name }));
+      const blocks = action.cells.map((cell) => ({
+        ...cell,
+        ...(area ? this.blockAt(cell) : { name: this.blockAt(cell).name }),
+      }));
       return { message: buildMessages.inspected(blocks.length), blocks };
     }
     const target = action.type === 'home' ? this.home : { x: action.x, y: action.y, z: action.z };
@@ -202,6 +250,10 @@ export class DemoDriver {
       onProgress(`Moving: ${step * 20}%`);
     }
     return { message: 'Reached demo destination.' };
+  }
+  distanceTo(p) {
+    const { x, y, z } = this.player.position;
+    return Math.hypot(p.x - x, p.y - y, p.z - z);
   }
   // The demo has one chest: it is a candidate while unopened or while its last-seen contents include the item.
   async withdraw(action, signal) {
@@ -307,8 +359,7 @@ export class DemoDriver {
   blockAt(cell) {
     const built = this.built.get(cellKey(cell));
     if (built) return { name: built, solid: true };
-    if (OAK_LOG.x === cell.x && OAK_LOG.y === cell.y && OAK_LOG.z === cell.z)
-      return { name: OAK_LOG.name, solid: true };
+    if (this.hasLog && sameBlock(cell, OAK_LOG)) return { name: OAK_LOG.name, solid: true };
     const same = (block) => block && block.x === cell.x && block.y === cell.y && block.z === cell.z;
     if (same(this.chest)) return { name: this.chest.name, solid: false };
     if (same(this.craftingTable)) return { name: 'minecraft:crafting_table', solid: false };
@@ -385,18 +436,22 @@ export class DemoDriver {
     return { message: buildMessages.done(count, block).replace(/^Placed/, 'Simulated placing'), placed };
   }
   // Follows the shared smelt rules and sentences in smelting.js; the furnace turns out one item every 50 ms.
-  async smelt(action, signal, onProgress) {
+  async smelt(action, signal, onProgress, area) {
     const recipe = SMELTS[action.item];
     if (!recipe) throw new Error(`${short(action.item)} is not a supported smelting output.`);
     const { item, count } = action;
     this.inventory = this.inventory.filter((stack) => stack.count > 0);
-    const plan = planSmelt(recipe, count, this.inventory);
+    const plan = planSmelt(recipe, count, area ? smeltingStock(this.inventory, {}, area.fuel, count) : this.inventory);
+    if (area && plan.ok && plan.fuel.name !== area.fuel) throw new Error('The approved fuel is no longer available.');
     if (!plan.ok) throw new Error(plan.message);
     if (smeltRoom(plan, recipe.output, this.inventory) < count)
       throw new Error(smeltMessages.inventoryFull(0, count, item));
     const { x, y, z } = this.player.position;
     const distance = (block) => Math.hypot(block.x - x, block.y - y, block.z - z);
-    let furnace = this.furnaces.filter((block) => distance(block) <= 16).sort((a, b) => distance(a) - distance(b))[0];
+    let furnace = this.furnaces
+      .filter((block) => distance(block) <= 16 && (!area || sameBlock(area.station, block)))
+      .sort((a, b) => distance(a) - distance(b))[0];
+    if (area && !furnace) throw new Error('The selected furnace is missing or too far away.');
     const placed = !furnace;
     if (placed) {
       if (!this.inventory.some((stack) => stack.name === 'minecraft:furnace'))

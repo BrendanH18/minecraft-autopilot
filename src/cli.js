@@ -895,6 +895,71 @@ const numberIn = (min, max, integer) => (value) => {
 };
 const ollamaOption = () =>
   new Option('--ollama <url>', 'local Ollama URL').env('MC_AGENT_OLLAMA').default('http://127.0.0.1:11434');
+const repeatValue = (value, list) => [...list, value];
+program
+  .command('play')
+  .description('Connect the local task helper to the Fabric F7 panel. Ctrl+C stops it.')
+  .action(async () => {
+    const { play } = await import('./play.js');
+    const adapter = await connect();
+    try {
+      if (adapter.config.backend !== 'fabric')
+        throw new Error('Open Minecraft with the Fabric mod and attach its bridge first.');
+      log('Task helper ready. Open F7 in your world to review a chore. F8 returns control.');
+      await play(adapter, { signal: abortController.signal, log });
+    } catch (error) {
+      if (!abortController.signal.aborted) throw error;
+    } finally {
+      await adapter.close();
+    }
+  });
+program
+  .command('task')
+  .description('Preview a bounded chore. Use --run to take control for this plan.')
+  .argument(
+    '<goal>',
+    'Gather and store oak logs, replenish stone tools, make charcoal, build a storage shed or guard at home',
+  )
+  .option('--run', 'execute the plan once and verify the result')
+  .option('--approve <code>', 'approval code from the matching preview, required with --run')
+  .option('--radius <blocks>', 'horizontal distance limit from home on each axis, 6 to 64', numberIn(6, 64, true), 24)
+  .option('--plot <corners>', 'oak harvest area, x,y,z:x,y,z (both corners included)')
+  .option(
+    '--protect <corners>',
+    'exclude edits and storage use, walking remains possible. Repeat up to eight times',
+    repeatValue,
+    [],
+  )
+  .option('--storage <x,y,z>', 'single chest or barrel for supplies, or the destination for logs')
+  .option('--station <x,y,z>', 'existing furnace or crafting table')
+  .option('--at <x,y,z>', 'north-west bottom corner of the shed')
+  .option('--keep <item:count>', 'reserve materials already in inventory, repeat for more items', repeatValue, [])
+  .option('--minutes <limit>', 'maximum run time, up to 120 minutes', positiveNumber)
+  .action(async (goal, options) => {
+    const { planTask, approvalCode } = await import('./task-plan.js');
+    const adapter = await connect();
+    try {
+      const plan = planTask(goal, options, await adapter.observe());
+      const code = approvalCode(plan);
+      if (!options.run) {
+        const { planLines } = await import('./play.js');
+        for (const line of planLines(plan)) log(line);
+        return print({ status: 'preview', plan, approvalCode: code, startWith: `--run --approve ${code}` });
+      }
+      if (options.approve !== code)
+        throw new Error('Review a fresh preview and add --run --approve <code> with its approval code.');
+      const { runTask } = await import('./tasks.js');
+      const report = await runTask(adapter, goal, options, {
+        signal: abortController.signal,
+        progress: log,
+        approved: plan,
+      });
+      print(report);
+      if (report.status !== 'verified') process.exitCode = 1;
+    } finally {
+      await adapter.close();
+    }
+  });
 program
   .command('agent')
   .description('Run a bounded natural-language task using a local Ollama model.')
@@ -1124,7 +1189,7 @@ program
   .addOption(
     new Option(
       '--scenario <name>',
-      'starting state: default, hungry (hunger 4, health 10), hostile (a nearby zombie), stocked (a pre-opened chest with items), or full (all 36 inventory slots occupied)',
+      'starting state: default, hungry, hostile, stocked, full (all 36 inventory slots occupied), or workshop (all five player tasks)',
     )
       .choices(demoScenarios)
       .default('default'),
