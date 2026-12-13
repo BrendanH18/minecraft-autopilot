@@ -1050,7 +1050,7 @@ export class MineflayerDriver {
         await this.goTo(home, signal, this.movements, {
           watched: true,
           escapeWhenBlocked: true,
-          ...(this.area && { exactNode: this.area.home }),
+          ...(this.area && { exactNode: this.landingNode(home) }),
         });
         return;
       }
@@ -1326,6 +1326,14 @@ export class MineflayerDriver {
     return [...records.values()];
   }
 
+  // Pathfinder represents a partial-height support by the node above it. Arrival is
+  // still checked against the original feet block, including when returning to a slab.
+  landingNode(position, grounded = true) {
+    const feet = new Vec3(position.x, position.y, position.z).floored();
+    const support = grounded && position.y - feet.y > 0.001 ? this.bot.blockAt(feet) : null;
+    return support && !this.movements.emptyBlocks.has(support.type) ? feet.offset(0, 1, 0) : feet;
+  }
+
   async inspectStorage(signal, requested) {
     // Never substitute cached contents when a required container is gone, blocked, or out of reach.
     const known = this.normalizeContainers();
@@ -1336,9 +1344,7 @@ export class MineflayerDriver {
         : Object.values(known);
     const start = this.bot.entity.position.clone();
     const feet = start.floored();
-    // Mineflayer Pathfinder plans from one node above the feet on a partial-height solid block.
-    const support = this.bot.entity.onGround && start.y - feet.y > 0.001 ? this.bot.blockAt(feet) : null;
-    const returnNode = support && !this.movements.emptyBlocks.has(support.type) ? feet.offset(0, 1, 0) : feet;
+    const returnNode = this.landingNode(start, !!this.bot.entity.onGround);
     for (const record of records) {
       signal.throwIfAborted();
       const position = new Vec3(record.x, record.y, record.z);

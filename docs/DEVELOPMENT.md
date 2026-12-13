@@ -186,7 +186,17 @@ targets. The larger shed also exposed an unreachable return to the bot's
 last work position. After the fixes, the bot and packaged test client at
 `abe428b` each passed the seven shorter [task trials](LIVE-ACCEPTANCE.md#player-task-trials)
 through the full 64-log delivery. The development client also passed the
-two F7 and F8 trials. These checks cover a controlled world.
+two F7 and F8 trials. Both 30-minute watches at the same commit lasted
+1,800 seconds. The bot took 1,543 samples and the packaged test client
+took 1,665. Minimum health and hunger were 20 on both. This peaceful,
+roofed fixture measures time, control and observation. Survival in combat
+remains untested.
+
+At `65e42e8` the bot passed nine trials, including a full chest refusal and
+a hungry start. These also check the exact number of blocks left in the plot
+and preservation of other types of wood and stone. A separate lit-furnace
+run on each driver confirmed that the player can take one charcoal and keep
+the unused coal.
 
 On the first three Fabric model trials only the F8 trial passed. The planner
 could lose track of the net gain or finish before returning home. With the

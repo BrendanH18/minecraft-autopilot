@@ -27,20 +27,22 @@ const cases = [
   ['guard-30m', 'Guard for 30 minutes'],
   ['full', 'Gather and store 8 oak logs and return home'],
   ['hungry', 'Gather and store 8 oak logs and return home'],
+  ['warm', 'Make 1 charcoal', 162],
 ];
 
 function fixture({ bot, lane }, kind, goal) {
   const x = 96 + 64 * lane;
   const p = (dx, dz = 0, dy = 0) => ({ x: x + dx, y: -60 + dy, z: dz });
   const start = p(0.5, 0.5);
-  const chest = p(2, -1),
+  // The hungry run must also get back from a plot outside the chest's 16-block range.
+  const chest = p(kind === 'hungry' ? -11 : 2, -1),
     station = p(2, 2),
     near = p(-1, 2),
     outside = p(-2, -1),
     protectedLog = p(4, 0);
   const origin = p(3, -1);
   const line = `${x - 16} -16 ${x + 16} 16`;
-  const clear = `fill ${pos(p(-10, -10))} ${pos(p(14, 10, 6))} air`;
+  const clear = `fill ${pos(p(-12, -10))} ${pos(p(16, 10, 6))} air`;
   const reset = [`clear ${bot}`, `effect clear ${bot}`];
   const prepare = [...reset, `tp ${bot} ${pos(start)}`];
   const commands = [`forceload add ${line}`, clear];
@@ -71,11 +73,12 @@ function fixture({ bot, lane }, kind, goal) {
     reads.push(`data get block ${pos(near)} Items`);
   }
   if (['logs', 'stack', 'blocked', 'full', 'hungry'].includes(kind)) {
-    const far = p(12, 3, 1);
-    for (let dx = 5; dx <= 12; dx++)
+    const first = kind === 'hungry' ? 9 : 5;
+    const far = p(first + 7, 3, 1);
+    for (let dx = first; dx < first + 8; dx++)
       for (let dy = 0; dy < 2; dy++) for (let dz = 0; dz < 4; dz++) plot.push(p(dx, dz, dy));
     commands.push(
-      `fill ${pos(p(5))} ${pos(far)} ${log}`,
+      `fill ${pos(p(first))} ${pos(far)} ${log}`,
       `setblock ${pos(outside)} ${log}`,
       `setblock ${pos(protectedLog)} ${log}`,
     );
@@ -86,6 +89,10 @@ function fixture({ bot, lane }, kind, goal) {
     if (kind === 'hungry') prepare.push(`give ${bot} minecraft:bread 8`);
     args.push('--plot', `${key(protectedLog)}:${key(far)}`, '--protect', `${key(protectedLog)}:${key(protectedLog)}`);
     for (const point of [outside, protectedLog]) cells.push({ point, expected: log });
+  } else if (kind === 'warm') {
+    commands.push(`setblock ${pos(station)} minecraft:furnace[lit=true]{BurnTime:1600s}`);
+    args.push('--station', key(station));
+    reads.push(`data get block ${pos(station)} Items`);
   } else if (kind === 'tools' || kind === 'charcoal') {
     for (const item of decoys) prepare.push(`give ${bot} ${item} 8`);
     commands.push(`setblock ${pos(station)} minecraft:${kind === 'tools' ? 'crafting_table' : 'furnace'}`);
@@ -247,6 +254,19 @@ async function run(ctx, plan) {
           after['minecraft:stick'] === 2,
       );
     }
+    if (kind === 'warm') {
+      expected[log]--;
+      expected[coal]--;
+      ctx.check(
+        'the lit furnace saved the coal without changing the log or output requirement',
+        after['minecraft:charcoal'] === 1 &&
+          after[coal] === 1 &&
+          !after[log] &&
+          result.checks?.materials?.unusedFuel?.count === 1 &&
+          (await ctx.server.items(station)).length === 0,
+        { after },
+      );
+    }
     if (kind === 'charcoal') {
       expected[log] = 0;
       expected[coal] = 0;
@@ -272,9 +292,9 @@ async function run(ctx, plan) {
     ctx.check(`${key(point)} is ${expected}`, await ctx.server.testBlock(point, expected));
 }
 
-export const taskScenarios = cases.map(([kind, goal], i) => ({
+export const taskScenarios = cases.map(([kind, goal, lane], i) => ({
   id: `task-${kind}`,
-  lane: 150 + i,
+  lane: lane ?? 150 + i,
   title: `Bounded task: ${goal}${({ blocked: ' (blocked lid)', full: ' (full chest)', hungry: ' (starting hungry)' })[kind] ?? ''}`,
   experimental: true,
   longRunning: ['guard-30m', 'stack', 'charcoal'].includes(kind),

@@ -23,16 +23,40 @@ const materials = new Set([
   'minecraft:coal',
   'minecraft:charcoal',
 ]);
-function verifyMaterials(plan, before, after) {
+function verifyMaterials(plan, before, after, harvestExtras) {
   const expected = new Map(plan.expectedChanges.map(({ name, delta }) => [name, delta]));
   const actual = new Map(changes(before, after).map(({ name, delta }) => [name, delta]));
   const mismatches = [];
+  // Residual heat can leave some of the cold-furnace fuel budget in inventory.
+  // Keep the input exact even if the recipe also burns oak logs.
+  const fuel = plan.steps.find((step) => step.action?.type === 'smelt')?.cost[1];
+  let unusedFuel;
   for (const name of new Set([...materials, ...expected.keys()])) {
-    const planned = expected.get(name) ?? 0,
+    const planned = (expected.get(name) ?? 0) + (harvestExtras.get(name) ?? 0),
       observed = actual.get(name) ?? 0;
+    // A delivery can pick up a loose log or a stick from decaying leaves on the way
+    // back. It must still put exactly the approved count in the chest.
+    if (
+      plan.intent.kind === 'gather' &&
+      ['minecraft:oak_log', 'minecraft:stick'].includes(name) &&
+      observed > planned
+    ) {
+      harvestExtras.set(name, observed);
+      continue;
+    }
+    if (name === fuel?.name && observed > planned && observed - planned <= fuel.count) {
+      unusedFuel = { name, count: observed - planned };
+      continue;
+    }
     if (planned !== observed) mismatches.push({ name, planned, observed });
   }
-  return { met: mismatches.length === 0, mismatches };
+  const extraPickups = Array.from(harvestExtras, ([name, delta]) => ({ name, delta }));
+  return {
+    met: mismatches.length === 0,
+    mismatches,
+    ...(unusedFuel && { unusedFuel }),
+    ...(extraPickups.length && { extraPickups }),
+  };
 }
 
 function changes(before, after) {
@@ -169,6 +193,7 @@ export async function runTask(
   const timeout = AbortSignal.timeout(Math.ceil(plan.minutes * 60_000));
   const signal = outer ? AbortSignal.any([outer, timeout]) : timeout;
   const report = { status: 'stopped', plan, completed: [], manualControl: false };
+  const harvestExtras = new Map();
   const objective = createObjective(plan.criteria, initial, { scopedStorage: true });
   let lastJob,
     storageBefore,
@@ -254,6 +279,14 @@ export async function runTask(
           if (heldCount(after.inventory, name) - heldCount(state.inventory, name) < action.count)
             throw new Error(`Could not confirm the gain of ${short(name)}.`);
         }
+        if (action.type === 'collect') {
+          // Count extras at the source so crafting and smelting can't silently spend them.
+          for (const name of [action.block, 'minecraft:stick']) {
+            const gained = heldCount(after.inventory, name) - heldCount(state.inventory, name);
+            const extra = gained - (name === action.block ? action.count : 0);
+            if (extra > 0) harvestExtras.set(name, (harvestExtras.get(name) ?? 0) + extra);
+          }
+        }
       }
       report.completed.push(step.title);
     }
@@ -261,7 +294,7 @@ export async function runTask(
     const final = await read();
     const result = objective.check(final, { storageRefreshed: !!storageAfter, blocks });
     report.checks = result.checks;
-    report.checks.materials = verifyMaterials(plan, initial.inventory, final.inventory);
+    report.checks.materials = verifyMaterials(plan, initial.inventory, final.inventory, harvestExtras);
     if (plan.tools)
       report.checks.tools = {
         met: plan.tools.every((item) => heldCount(final.inventory, item) > 0),

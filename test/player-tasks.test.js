@@ -460,3 +460,62 @@ test('guard accepts a solid roof outside the build palette and checks cover over
   assert.ok(result.guard.samples >= 2);
   assert.match(result.reason, /roof/);
 });
+
+test('unused oak fuel is allowed up to the budget but the input log must still be spent', async (t) => {
+  const { driver, adapter } = await fixture(t);
+  const goal = 'Make 1 charcoal',
+    opts = { station: '2,64,-1' };
+  const execute = driver.execute.bind(driver);
+  let returned = 1;
+  driver.execute = async (action, options) => {
+    const result = await execute(action, options);
+    if (action.type === 'smelt') driver.inventory.push({ name: 'minecraft:oak_log', slot: 4, count: returned });
+    return result;
+  };
+  for (returned of [1, 2]) {
+    driver.inventory = [{ slot: 0, name: 'minecraft:oak_log', count: 2 }];
+    const preview = planTask(goal, opts, await adapter.observe());
+    assert.match(planLines(preview).join('\n'), /1 oak log \+ up to 1 oak log/);
+    const result = await runTask(adapter, goal, opts);
+    assert.equal(result.status, returned === 1 ? 'verified' : 'stopped', result.reason);
+    assert.equal(result.checks.materials.met, returned === 1);
+    if (returned === 1) assert.deepEqual(result.checks.materials.unusedFuel, { name: 'minecraft:oak_log', count: 1 });
+  }
+});
+
+test('loose oak and sticks stay with the player after an exact delivery via home', async (t) => {
+  const { driver, adapter } = await fixture(t);
+  const execute = driver.execute.bind(driver);
+  driver.execute = async (action, opts) => {
+    const result = await execute(action, opts);
+    if (action.type === 'collect') {
+      driver.inventory.push({ name: 'minecraft:oak_log', slot: 7, count: 2 });
+      driver.inventory.push({ name: 'minecraft:stick', slot: 8, count: 3 });
+    }
+    if (action.type === 'deposit') driver.inventory.find((s) => s.name === 'minecraft:stick').count++;
+    return result;
+  };
+  const result = await runTask(adapter, gather, options);
+  assert.equal(result.status, 'verified', result.reason);
+  assert.deepEqual(result.checks.materials.extraPickups, [
+    { name: 'minecraft:oak_log', delta: 2 },
+    { name: 'minecraft:stick', delta: 4 },
+  ]);
+  assert.deepEqual(result.storageChanges, [{ name: 'minecraft:oak_log', delta: 64 }]);
+  const steps = result.plan.steps.map((step) => step.action.type);
+  assert.deepEqual(steps.slice(1, 4), ['collect', 'home', 'deposit']);
+});
+
+test('a plot task cannot spend the incidental sticks it picked up while gathering wood', async (t) => {
+  const { driver, adapter } = await fixture(t);
+  const execute = driver.execute.bind(driver);
+  driver.execute = async (action, opts) => {
+    const result = await execute(action, opts);
+    if (action.type === 'collect') driver.inventory.push({ name: 'minecraft:stick', slot: 8, count: 2 });
+    if (action.item === 'minecraft:stone_shovel') driver.inventory.find((s) => s.name === 'minecraft:stick').count--;
+    return result;
+  };
+  const result = await runTask(adapter, 'Make stone tools', { ...options, station: '2,64,1' });
+  assert.equal(result.status, 'stopped');
+  assert.deepEqual(result.checks.materials.mismatches, [{ name: 'minecraft:stick', planned: 4, observed: 3 }]);
+});

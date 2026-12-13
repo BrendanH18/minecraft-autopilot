@@ -132,6 +132,8 @@ fall through to a model when they cannot parse the whole request.
   The task uses held supplies first. A plot can supply missing logs,
   otherwise the selected container can supply logs, coal and cobblestone.
   When you only supply a plot, the charcoal task can craft its own plank fuel.
+  The preview budgets fuel for a cold furnace. If the furnace is still hot,
+  unused fuel can come back into your inventory.
 - Use `--keep oak_log:4` on the CLI to reserve four held logs. Repeat for
   `oak_planks`, `stick`, `cobblestone` or `coal`. The task can consume food,
   change equipped items and wear out a tool. Different stacks of the same
@@ -151,8 +153,9 @@ fall through to a model when they cannot parse the whole request.
 A completed action alone cannot establish success. The task checks the
 character, dimension, position, inventory and any required blocks or newly
 opened storage. It compares net material use with the preview and requires
-the exact delivery amount. Changes to the same materials by another player
-or stray pickups can make verification fail. A receipt lists completed
+the exact delivery amount. Extra oak logs and sticks picked up while gathering
+stay in inventory and appear on the receipt. Other changes to the same
+materials can make verification fail. A receipt lists completed
 steps and changes to your items.
 On a stop, check the last observed contents, the furnace and any partial build.
 A transfer sent to the server can still settle. No automatic rollback or

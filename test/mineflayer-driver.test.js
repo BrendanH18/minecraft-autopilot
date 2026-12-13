@@ -1545,7 +1545,7 @@ test('fresh storage verification preserves a one-block waypoint after a 1.5-bloc
   assert.equal(objective.check(driver.observe(), { totalRefreshed: true }).met, true);
 });
 
-test('storage inspection returns onto a bottom slab using its pathfinder landing node', async (t) => {
+test('storage inspection and task home return onto a bottom slab using its pathfinder landing node', async (t) => {
   const { driver } = depositFixture(t);
   const signal = new AbortController().signal;
   await driver.execute({ type: 'deposit', item: 'oak_log', count: 8 }, { signal, onProgress() {} });
@@ -1567,6 +1567,11 @@ test('storage inspection returns onto a bottom slab using its pathfinder landing
     bot.entity.position = node.offset(0.5, -0.5, 0.5);
   };
   await driver.execute({ type: 'inspect_storage' }, { signal, onProgress() {} });
+  assert.deepEqual(bot.entity.position, start);
+  driver.homes[driver.identity()] = { x: start.x, y: start.y, z: start.z };
+  bot.entity.position = start.offset(4, -0.5, 0);
+  restrictTask(driver);
+  await driver.execute({ type: 'home' }, { signal, onProgress() {} });
   assert.deepEqual(bot.entity.position, start);
 });
 

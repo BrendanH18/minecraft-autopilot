@@ -38,9 +38,12 @@ export function planLines(plan) {
   if (area.build)
     rows.push(`Build from ${coord(area.build[0])} east and south. Leave a 2×2 interior and an open doorway.`);
   for (const p of area.protect) rows.push(`No edits in ${box(p)}. Walking is possible.`);
-  for (const [i, { title, cost }] of steps.entries()) {
+  for (const [i, { title, cost, action }] of steps.entries()) {
     rows.push(`${i + 1}. ${title}`);
-    if (cost?.length) rows.push(`   Uses ${cost.map((s) => `${s.count} ${item(s.name)}`).join(' + ')}`);
+    if (cost?.length)
+      rows.push(
+        `   Uses ${cost.map((s, index) => `${action.type === 'smelt' && index === 1 ? 'up to ' : ''}${s.count} ${item(s.name)}`).join(' + ')}`,
+      );
   }
   if (plan.intent.kind === 'guard') rows.push('Stay under cover and eat as needed. No combat. Stay nearby.');
   if (plan.intent.kind === 'tools') rows.push('Only missing tools are crafted. Damaged tools count as held.');
@@ -52,6 +55,8 @@ function reportLines(report) {
   const rows = [];
   const describe = (stacks) => stacks.map((s) => `${s.delta > 0 ? '+' : ''}${s.delta} ${item(s.name)}`).join(', ');
   if (report.inventoryChanges?.length) rows.push(`Inventory  ${describe(report.inventoryChanges)}`);
+  const extras = report.checks?.materials?.extraPickups;
+  if (extras) rows.push(`Extra pickups  ${describe(extras)}`);
   if (report.storageChanges?.length) rows.push(`Storage  ${describe(report.storageChanges)}`);
   if (report.lastObservedStorageChanges?.length)
     rows.push(`Last storage read  ${describe(report.lastObservedStorageChanges)}`);

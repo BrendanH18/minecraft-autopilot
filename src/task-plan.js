@@ -294,6 +294,11 @@ export function planTask(goal, options, state) {
   // The drivers look for stations and storage within 16 blocks of the current player.
   // Walk home between distant sites. A completed shed may make the last work position unreachable
   // on the return from a storage inspection, so leave the shed first.
+  const homeStep = () => ({
+    title: 'Return home between work sites',
+    action: normalizeAction({ type: 'home' }),
+    cost: [],
+  });
   if (
     area.storage &&
     (area.build ||
@@ -303,14 +308,12 @@ export function planTask(goal, options, state) {
   ) {
     const site = (type) => ['craft', 'smelt', 'build'].includes(type);
     const first = steps.findIndex((step) => site(step.action.type));
-    const homeStep = () => ({
-      title: 'Return home between work sites',
-      action: normalizeAction({ type: 'home' }),
-      cost: [],
-    });
     steps.splice(first, 0, homeStep());
     steps.splice(steps.length - 1, 0, homeStep());
   }
+  // A plot may be far outside the storage or workstation's interaction range.
+  const lastHarvest = steps.findLastIndex((step) => step.action.type === 'collect');
+  if (lastHarvest >= 0 && steps[lastHarvest + 1]?.action.type !== 'home') steps.splice(lastHarvest + 1, 0, homeStep());
   const hasTools = kind === 'tools' && !steps.length;
   add(hasTools ? 'All three tools are held. Return home without crafting.' : 'Return to the original home', {
     type: 'home',

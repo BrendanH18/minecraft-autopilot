@@ -131,6 +131,7 @@ test('review-bot groups coverage and prefers the latest attempt over older attem
       'task-guard-30m',
       'task-full',
       'task-hungry',
+      'task-warm',
       'smelt-exact',
       'smelt-charcoal-logs',
       'smelt-place-furnace',
