@@ -759,6 +759,42 @@ test('cancel during an escape stops at once and releases the controls', async (t
   assert.equal(bot.jumpQueued, false);
 });
 
+test('a collection return outside two blocks continues from a lower terrace before giving up', async (t) => {
+  for (const mode of ['walk', 'dig', 'restricted']) {
+    const { driver, bot, controller, movements } = collectionFixture(t);
+    if (mode === 'restricted') restrictTask(driver);
+    const start = new Vec3(0.05, 65, 0.5);
+    const ledge = new Vec3(1.9, 64, 0.5);
+    bot.entity.position = new Vec3(6.5, 64, 0.5);
+    const trips = [];
+    bot.pathfinder.goto = async (goal) => {
+      const exact = goal.rangeSq === undefined;
+      trips.push([exact, movements().canDig]);
+      if (exact) assert.deepEqual([goal.x, goal.y, goal.z], [0, 65, 0]);
+      if (exact && mode !== 'walk' && !movements().canDig) throw new Error('Blocked ledge');
+      bot.entity.position = exact ? start.clone() : ledge.clone();
+    };
+    const failure = await driver.returnFromCollection(start, controller.signal);
+    if (mode === 'restricted') {
+      assert.match(failure, /Blocked ledge/);
+      assert.ok(start.distanceTo(bot.entity.position) > 2);
+    } else {
+      assert.equal(failure, null);
+      assert.deepEqual(bot.entity.position, start);
+    }
+    assert.deepEqual(trips, [
+      [false, false],
+      [true, false],
+      ...(mode === 'dig'
+        ? [
+            [false, true],
+            [true, true],
+          ]
+        : []),
+    ]);
+  }
+});
+
 test('a collection return that stays stuck reports where, after the digging fallback', async (t) => {
   const { driver, bot, controller } = stuckFixture(t, { stallMs: 200, escapeMs: 200 });
   bot.entity.position = new Vec3(3, 60, 0);

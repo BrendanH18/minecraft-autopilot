@@ -1048,6 +1048,15 @@ export class MineflayerDriver {
     for (let waited = 0; !collected() && waited < 500; waited += 250) await delay(250, undefined, { signal });
   }
 
+  // GoalNear also accepts the block above our feet. On a lower terrace
+  // that can still be over two blocks from the original fractional position.
+  async reachCollectionStart(start, signal, movements) {
+    await this.goTo(start, signal, movements, { watched: true });
+    if (start.distanceTo(this.bot.entity.position) <= 2) return;
+    signal.throwIfAborted();
+    await this.goTo(start, signal, movements, { exactNode: this.landingNode(start), watched: true });
+  }
+
   // A diagonal route can keep clipping a canopy or the end of a pile of
   // logs. Try one clear cardinal step on matching ground before giving up.
   async walkBackFromHarvest(start, area, signal) {
@@ -1055,7 +1064,7 @@ export class MineflayerDriver {
     // budget while keeping time for ordinary collection to dig out.
     const walk = (ms) => {
       const attempt = area ? signal : AbortSignal.any([signal, AbortSignal.timeout(ms)]);
-      return this.goTo(start, attempt, this.movements, { watched: true });
+      return this.reachCollectionStart(start, attempt, this.movements);
     };
     try {
       await walk(20_000);
@@ -1113,7 +1122,7 @@ export class MineflayerDriver {
       if (bounded.aborted) return failed;
     }
     try {
-      await this.goTo(start, bounded, this.collectMovements, { watched: true });
+      await this.reachCollectionStart(start, bounded, this.collectMovements);
       return start.distanceTo(this.bot.entity.position) <= 2 ? null : failed;
     } catch (error) {
       signal.throwIfAborted();
