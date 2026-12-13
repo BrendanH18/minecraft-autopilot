@@ -7,6 +7,7 @@ import { join } from 'node:path';
 import { dataDirectory, writePrivateJson } from './config.js';
 import { Vec3 } from 'vec3';
 import { OperationGate } from './operation-gate.js';
+import { harvestCells, insideWalk, sameBlock } from './task-area.js';
 import { RECIPES, craftsFor, describeMissing, planCraft } from './recipes.js';
 import { SMELT_STALL_MS, SMELTS, planSmelt, smeltMessages, smeltRoom } from './smelting.js';
 import { BUILD_CONFIRM_MS, buildMessages, overlapsPlayer, planBuild } from './building.js';
@@ -226,6 +227,14 @@ export class MineflayerDriver {
     this.controlIdentity = null;
     this.movements = new Movements(bot);
     this.movements.canDig = false;
+    this.area = null;
+    this.movements.exclusionAreasStep.push((block) => (this.area && !insideWalk(this.area, block.position) ? 100 : 0));
+    bot.on('move', () => {
+      if (this.area && this.controlController && !insideWalk(this.area, this.bot.entity?.position)) {
+        this.controlController.abort(new Error('Reached the task boundary.'));
+        this.stop();
+      }
+    });
     // Collection already permits breaking blocks; it may dig back out of the pits it creates.
     this.collectMovements = new Movements(bot);
     for (const movements of [this.movements, this.collectMovements]) {
@@ -343,13 +352,14 @@ export class MineflayerDriver {
     return dimension?.includes(':') ? dimension : `minecraft:${dimension}`;
   }
   healthState() {
-    return { connected: this.connected, player: { health: this.bot.health } };
+    return { connected: this.connected, player: { health: this.bot.health, position: this.bot.entity?.position } };
   }
   isBusy() {
     return this.activeAction || !!this.idleTask || this.operations.busy;
   }
 
-  setControlled(controlled) {
+  setControlled(controlled, area = null) {
+    this.area = area;
     clearInterval(this.idleTimer);
     if (!controlled) {
       this.controlController?.abort(new Error('Control released.'));
@@ -416,6 +426,7 @@ export class MineflayerDriver {
     return {
       backend: 'mineflayer',
       connected: true,
+      timeOfDay: bot.time?.timeOfDay,
       paused: false,
       survival: this.survival,
       recovering: !!this.idleTask,
@@ -578,9 +589,10 @@ export class MineflayerDriver {
   // Mineflayer cannot cancel an opening, and a blocked lid never answers, so stop waiting rather than hold the operation gate.
   // A window the server opens late performs no clicks, and the next opening replaces it.
   async openContainer(block) {
+    const area = this.area;
     let timer;
     try {
-      return await Promise.race([
+      const window = await Promise.race([
         this.bot.openContainer(block),
         new Promise((_, reject) => {
           timer = setTimeout(
@@ -589,6 +601,16 @@ export class MineflayerDriver {
           );
         }),
       ]);
+      if (
+        area &&
+        (window.inventoryStart !== 27 ||
+          !sameBlock(block.position, area.storage) ||
+          this.containerMembers(block.position).length !== 1)
+      ) {
+        window.close();
+        throw new Error('The selected single container changed before opening.');
+      }
+      return window;
     } finally {
       clearTimeout(timer);
     }
@@ -728,7 +750,7 @@ export class MineflayerDriver {
           await this.goTo(
             home,
             retreatSignal,
-            action.type === 'collect' ? this.collectMovements : this.movements,
+            action.type === 'collect' && !this.area ? this.collectMovements : this.movements,
           ).catch((retreatError) => {
             if (scopedSignal.aborted) throw withProgress(scopedSignal.reason, error?.progress, placed);
             this.survival = `Retreat failed: ${retreatError.message}`;
@@ -953,6 +975,17 @@ export class MineflayerDriver {
     signal.throwIfAborted();
     const failed = 'Could not return to the starting point.';
     if (start.distanceTo(this.bot.entity.position) <= 2) return null;
+    if (this.area) {
+      try {
+        await this.goTo(start, AbortSignal.any([signal, AbortSignal.timeout(60_000)]), this.movements, {
+          watched: true,
+        });
+        return start.distanceTo(this.bot.entity.position) <= 2 ? null : failed;
+      } catch (error) {
+        signal.throwIfAborted();
+        return `${failed} ${error.message}`;
+      }
+    }
     const bounded = AbortSignal.any([signal, AbortSignal.timeout(60_000)]);
     let failure = failed;
     // Reserve time for digging out if walking stalls instead of failing promptly.
@@ -1062,6 +1095,8 @@ export class MineflayerDriver {
           );
         const start = this.bot.entity.position.clone();
         const failed = new Set();
+        // Keep the plot on the operation even if the lease is released during a native call.
+        const plot = this.area ? Array.from(harvestCells(this.area), (p) => new Vec3(p.x, p.y, p.z)) : null;
         // Blocks whose path took too long to plan; retried with the full planning budget once quicker ones run out.
         const slow = new Set();
         const triedDrops = new Set();
@@ -1077,11 +1112,14 @@ export class MineflayerDriver {
             // that needs a tool).
             if (!hasTool()) throw new Error('Collection stopped because no pickaxe remains.');
             if (!hasRoom()) throw inventoryFull();
-            const positions = this.bot.findBlocks({ matching: blockId, maxDistance: 48, count: 64 });
+            const positions = plot
+              ? plot.filter((p) => this.bot.blockAt(p)?.type === blockId)
+              : this.bot.findBlocks({ matching: blockId, maxDistance: 48, count: 64 });
             positions.sort((a, b) => a.distanceTo(this.bot.entity.position) - b.distanceTo(this.bot.entity.position));
             const candidates = positions.filter((pos) => !failed.has(pos.toString()));
             const position = candidates.find((pos) => !slow.has(pos.toString())) || candidates[0];
             if (!position) {
+              if (plot) throw exhausted;
               const drop = this.nearbyDrops(name, 16).find((entity) => !triedDrops.has(entity.id));
               if (!drop) throw exhausted;
               triedDrops.add(drop.id);
@@ -1096,7 +1134,12 @@ export class MineflayerDriver {
             // A single block can stall the pathfinder for a minute or more; skip it and try another.
             const step = AbortSignal.any([miningSignal, AbortSignal.timeout(20_000)]);
             try {
-              await this.approach(position, step, patient);
+              if (plot) {
+                if (!(await this.walkIntoReach(position, step))) {
+                  failed.add(position.toString());
+                  continue;
+                }
+              } else await this.approach(position, step, patient);
               const block = this.bot.blockAt(position);
               if (!block || block.type !== blockId) continue;
               forgetSpent();
@@ -1123,7 +1166,11 @@ export class MineflayerDriver {
                   1 &&
                 !held.enchants?.some((enchant) => enchant.name === 'unbreaking') &&
                 !held.componentMap?.has('unbreakable');
-              await this.abortable(() => this.bot.dig(block), step);
+              await this.abortable(() => {
+                if (plot && (this.bot.blockAt(position)?.type !== blockId || count() >= target))
+                  throw new Error('The selected block or quota changed.');
+                return this.bot.dig(block);
+              }, step);
               if (lastUse) spent = { slot: held.slot, type: held.type, durabilityUsed: held.durabilityUsed };
               // A drop the inventory cannot take is not worth walking to; the next pass reports the full inventory.
               if (hasRoom()) await this.pickUpDrop(position, () => count() > before, step, name);
@@ -1179,6 +1226,13 @@ export class MineflayerDriver {
     const current = this.bot.blockAt(position);
     if (!current || !CONTAINERS.has(current.name))
       throw new Error('The container disappeared before it could be opened.');
+    if (
+      this.area &&
+      (!sameBlock(position, this.area.storage) ||
+        current.name === 'trapped_chest' ||
+        this.containerMembers(position).length !== 1)
+    )
+      throw new Error('Task storage must be the selected single chest or barrel.');
     return current;
   }
 
@@ -1220,7 +1274,11 @@ export class MineflayerDriver {
   async inspectStorage(signal, requested) {
     // Never substitute cached contents when a required container is gone, blocked, or out of reach.
     const known = this.normalizeContainers();
-    const records = requested ? this.requestedContainers(known, requested) : Object.values(known);
+    const records = this.area
+      ? [this.area.storage]
+      : requested
+        ? this.requestedContainers(known, requested)
+        : Object.values(known);
     const start = this.bot.entity.position.clone();
     const feet = start.floored();
     // Mineflayer Pathfinder plans from one node above the feet on a partial-height solid block.
@@ -1270,7 +1328,9 @@ export class MineflayerDriver {
     if (before === 0) throw new Error(`No ${name} in inventory to deposit.`);
     if (action.count > before) throw new Error(`Only ${before} ${name} in inventory; cannot deposit ${action.count}.`);
     const amount = action.count ?? before;
-    const target = this.nearbyContainers()[0];
+    const target = this.area
+      ? this.nearbyContainers().find(({ position }) => sameBlock(position, this.area.storage))
+      : this.nearbyContainers()[0];
     if (!target) throw new Error('No chest or barrel within 16 blocks. Move near storage first.');
     const { position } = target;
     const block = await this.reachContainer(position, signal);
@@ -1341,7 +1401,9 @@ export class MineflayerDriver {
     const name = action.item.replace('minecraft:', '');
     const type = this.bot.registry.itemsByName[name]?.id;
     if (type === undefined) throw new Error(`Unknown item ${name}.`);
-    const source = this.withdrawSource(action.item);
+    const source = this.area
+      ? this.nearbyContainers().find(({ position }) => sameBlock(position, this.area.storage))
+      : this.withdrawSource(action.item);
     if (!source)
       throw new Error(
         `No chest or barrel within 16 blocks is known to hold ${name}, and none nearby is unopened. Move near storage that holds it first.`,
@@ -1430,6 +1492,13 @@ export class MineflayerDriver {
 
   // The nearest block of one kind (`crafting_table`, `furnace`) within 16 blocks. A lit furnace is the same block.
   nearestBlock(name) {
+    if (this.area) {
+      const p = this.area.station;
+      const at = p && new Vec3(p.x, p.y, p.z);
+      if (!at || this.bot.blockAt(at)?.name !== name || at.distanceTo(this.bot.entity.position) > 16)
+        throw new Error(`Task needs the selected ${name} within 16 blocks.`);
+      return at;
+    }
     const id = this.bot.registry.blocksByName[name]?.id;
     if (id === undefined) return null;
     const here = this.bot.entity.position;
