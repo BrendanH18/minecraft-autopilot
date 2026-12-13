@@ -950,6 +950,10 @@ choreOptions(
   const adapter = await connect();
   try {
     const result = await handoff(adapter, goal, options, { signal: abortController.signal });
+    if (result.status === 'preview' && result.task) {
+      const { planLines } = await import('./play.js');
+      for (const line of planLines(result.task)) log(line);
+    }
     print(result);
     if (result.status === 'stopped') process.exitCode = 1;
   } finally {

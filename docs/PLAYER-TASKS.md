@@ -210,6 +210,8 @@ and bridge file private. Do not run a standalone bot alongside this command.
    carry at least one item. Stand in a safe place with room for the bot.
    To check the transfer alone, omit the goal from both commands. For a
    chore, save home first and use the same [task flags](#choose-materials-and-boundaries).
+   Before you leave and when the bot starts, a chore needs health of at
+   least 12, hunger of at least 7 and no visible threat within five blocks.
 2. Preview the transfer. Check the server address, occupied slots, materials
    and proposed work. Repeat with the returned approval code.
 
@@ -219,7 +221,8 @@ and bridge file private. Do not run a standalone bot alongside this command.
    ```
 
 3. Wait for the terminal to ask you to disconnect. In Minecraft, disconnect
-   and stay in the menu. Check the departure in the server log and confirm
+   within three minutes and stay in the menu. At the next prompt you have
+   three minutes to check the departure in the server log and confirm
    that `list` no longer includes the player. Only then type the requested
    `left` phrase with its one-time code. Complete Microsoft sign-in if asked.
 4. The helper checks the signed-in Microsoft profile before connecting the
@@ -227,11 +230,16 @@ and bridge file private. Do not run a standalone bot alongside this command.
    occupied inventory slot, including item components, armor and offhand.
    It refuses work on a mismatch. Keep the terminal and game open. The
    temporary bot has no externally accessible bridge.
-5. After the bot disconnects, check the second departure on the server.
-   Type the new confirmation phrase. **Wait for the rejoin prompt.** Rejoin
-   the same server from the original client. Leave inventory alone until
+5. After the bot disconnects, you have 30 minutes to verify its departure
+   on the server and type the new confirmation phrase. **Wait for the rejoin
+   prompt.** Rejoin the same server from the original client within another
+   30 minutes. Leave inventory alone until
    the terminal checks it against the departing bot and confirms manual
-   control. A completed chore can change your inventory.
+   control. A server name that routes you to a different address or port
+   on return fails the check. A completed chore can change your inventory. If the last check
+   fails, compare the reported player slots with the server inventory.
+   Slots 0–8 are the hotbar, 9–35 the main inventory, 36–39 armor from
+   boots to helmet, and 40 the offhand.
 
 Use **F8** in Minecraft, Ctrl+C in the terminal, or `npm start -- stop`
 against the same Fabric bridge to cancel. The helper notices a cancellation

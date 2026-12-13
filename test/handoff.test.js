@@ -109,10 +109,10 @@ function rig() {
       events.push(`confirmed-${who}`);
     },
   };
-  const preview = async (opts = settings) => handoff(adapter, undefined, opts, deps);
-  const run = async () => {
-    const { approvalCode } = await preview();
-    return handoff(adapter, undefined, { ...settings, run: true, approve: approvalCode }, deps);
+  const preview = async (opts = settings, goal) => handoff(adapter, goal, opts, deps);
+  const run = async (goal) => {
+    const { approvalCode } = await preview(settings, goal);
+    return handoff(adapter, goal, { ...settings, run: true, approve: approvalCode }, deps);
   };
   return { driver, profile, adapter, state, deps, events, run, preview };
 }
@@ -240,4 +240,98 @@ test('a missing departure, wrong player, failed close or early takeover never te
     if (['uuid', 'dimension'].includes(fault)) assert.ok(events.includes('closed'), fault);
     assert.equal(events.at(-1), 'finish');
   }
+});
+
+test('an unsafe start refuses the transfer before asking the player to disconnect', async () => {
+  const goal = 'Guard for 5 seconds';
+  const { adapter, preview, deps, state, events } = rig();
+  const { approvalCode } = await preview(settings, goal);
+  state.player.health = 11;
+  await assert.rejects(preview(settings, goal), /Move to safety/);
+  state.player.health = 20;
+  state.player.hunger = 6;
+  await assert.rejects(
+    handoff(adapter, goal, { ...settings, run: true, approve: approvalCode }, deps),
+    /Move to safety/,
+  );
+  state.player.hunger = 20;
+  state.threats = [{ distance: 4, visible: true }];
+  await assert.rejects(
+    handoff(adapter, goal, { ...settings, run: true, approve: approvalCode }, deps),
+    /Move to safety/,
+  );
+  assert.deepEqual(events, []);
+});
+
+test('a rejected heartbeat during a chore cancels the task, closes the bot and never issues a return', async () => {
+  const { driver, adapter, events, state, run } = rig();
+  Object.assign(driver, {
+    homes: {},
+    identity: () => state.player.uuid,
+    stop() {},
+    observe: () =>
+      structuredClone({ connected: true, player: state.player, inventory: state.inventory, home: state.home }),
+    execute(action) {
+      events.push(action.type);
+      if (action.type === 'home') return;
+      assert.equal(action.type, 'inspect_blocks');
+      return {
+        blocks: action.cells.map((p) => {
+          const solid = p.y === 63 || p.y === 67;
+          return { ...p, name: solid ? 'minecraft:stone' : 'minecraft:air', solid };
+        }),
+      };
+    },
+  });
+  const request = adapter.request.bind(adapter);
+  adapter.request = async (path, body) => {
+    if (body.action === 'poll' && events.includes('inspect_blocks')) throw new Error('Handoff stopped by F8.');
+    return request(path, body);
+  };
+  await assert.rejects(run('Guard for 8 seconds'), /Handoff stopped by F8/);
+  assert.deepEqual(events, [
+    'begin',
+    'confirmed-client',
+    'bot',
+    'joined',
+    'home',
+    'inspect_blocks',
+    'closed',
+    'finish',
+  ]);
+});
+
+test('a different server behind the same name cannot be verified on return', async () => {
+  const { adapter, events, run, profile } = rig();
+  const request = adapter.request.bind(adapter);
+  adapter.request = async (path, body) => {
+    const reply = await request(path, body);
+    if (body.action === 'poll' && reply.phase === 'RETURNING')
+      return { ...reply, profile: { ...profile, endpoint: { ...profile.endpoint, port: 25566 } } };
+    return reply;
+  };
+  await assert.rejects(run(), /address or port changed on return/);
+  assert.equal(events.at(-1), 'finish');
+});
+
+test('a returning inventory mismatch identifies changed slots and leaves the player in game', async (t) => {
+  const { adapter, events, run, profile } = rig();
+  // Advance only the wall clock used by the matching deadline, after the rejoin.
+  t.mock.timers.enable({ apis: ['Date'] });
+  const request = adapter.request.bind(adapter);
+  adapter.request = async (path, body) => {
+    const reply = await request(path, body);
+    if (body.action === 'poll' && reply.phase === 'RETURNING') {
+      t.mock.timers.tick(11000);
+      return { ...reply, profile: { ...profile, inventory: [{ ...profile.inventory[0], slot: 40 }] } };
+    }
+    return reply;
+  };
+  await assert.rejects(run(), (error) => {
+    assert.match(error.message, /returning client.*slots: 0, 40.*stay in the game/);
+    assert.ok(!error.message.includes(profile.inventory[0].digest));
+    assert.doesNotMatch(error.message, /Keep the bot stopped/);
+    return true;
+  });
+  assert.deepEqual(events.slice(-4), ['closed', 'confirmed-bot', 'return', 'finish']);
 });

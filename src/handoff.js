@@ -7,12 +7,12 @@ import { FabricAdapter } from './fabric-adapter.js';
 import { Harness } from './harness.js';
 import { assertPlayable } from './protocol.js';
 import { approvalCode, planTask } from './task-plan.js';
-import { runTask } from './tasks.js';
+import { requireSafeStart, runTask } from './tasks.js';
 
 const api = '/v1/handoff';
 const version = '1.21.1';
-const timeout = 180_000;
-const recover = 'Keep the bot stopped. Check the server log and list before joining manually. Never join twice.';
+const departureTimeout = 3 * 60_000;
+const returnTimeout = 30 * 60_000;
 
 // Fabric numbers the main inventory, armor and offhand from 0 to 40. Mineflayer numbers
 // slots in the player screen, with the crafting grid first and the hotbar near the end.
@@ -67,18 +67,29 @@ function checkIdentity(current, expected) {
 async function matchProfile(read, expected, signal, label) {
   // The spawn and inventory packets can arrive on different ticks. Never accept a partial first read.
   const until = Date.now() + 10_000;
-  let matches = 0;
+  let matches = 0,
+    last;
   do {
     signal.throwIfAborted();
     const profile = await read();
     if (profile) {
       checkIdentity(profile, expected);
-      matches = isDeepStrictEqual(profile.inventory, expected.inventory) ? matches + 1 : 0;
+      last = profile.inventory;
+      matches = isDeepStrictEqual(last, expected.inventory) ? matches + 1 : 0;
       if (matches >= 2) return;
     } else matches = 0;
     await delay(250, undefined, { signal });
   } while (Date.now() < until);
-  throw new Error(`Could not verify every inventory slot and item component on the ${label}.`);
+  const digests = (slots) => new Map(slots.map(({ slot, digest }) => [slot, digest]));
+  const before = digests(expected.inventory);
+  const after = digests(last ?? []);
+  const differences = last
+    ? [...new Set([...before.keys(), ...after.keys()])]
+        .filter((slot) => before.get(slot) !== after.get(slot))
+        .sort((a, b) => a - b)
+    : [];
+  const details = differences.length ? ` Changed player slots: ${differences.join(', ')}.` : '';
+  throw new Error(`Could not verify every inventory slot and item component on the ${label}.${details}`);
 }
 
 export async function confirmDeparture(stage, signal, log, input = process.stdin) {
@@ -87,10 +98,11 @@ export async function confirmDeparture(stage, signal, log, input = process.stdin
   const prompt = createInterface({ input, terminal: false });
   const closed = new AbortController();
   prompt.once('close', () => closed.abort(new Error('Confirmation input is closed.')));
+  const timeout = stage === 'bot' ? returnTimeout : departureTimeout;
   const deadline = AbortSignal.any([signal, closed.signal, AbortSignal.timeout(timeout)]);
   try {
     log(
-      `Check the server log for the ${stage} departure and run list. Only after the player is absent, type left ${code}`,
+      `Check the server log for the ${stage} departure and run list. You have ${timeout / 60_000} minutes. Only after the player is absent, type left ${code}`,
     );
     const answer = await prompt.question('', { signal: deadline });
     if (answer.trim() !== `left ${code}`) throw new Error('Server departure was not confirmed.');
@@ -156,7 +168,7 @@ async function runApprovedTask(driver, plan, goal, options, signal, progress) {
   }
 }
 
-async function waitFor(check, signal, description) {
+async function waitFor(check, signal, description, timeout) {
   const until = Date.now() + timeout;
   do {
     signal.throwIfAborted();
@@ -180,6 +192,7 @@ export async function handoff(
   assertPlayable(state);
   if (state.backend !== 'fabric' || state.mode !== 'manual' || state.stopping)
     throw new Error('Start with manual control in the attached Fabric game on a dedicated server.');
+  if (goal) requireSafeStart(state);
   const { profile, controlEpoch } = await adapter.request(api, { action: 'preview' }, outer);
   if (
     !profile ||
@@ -225,6 +238,8 @@ export async function handoff(
   const request = (action) => adapter.request(api, { action, ticket: started.ticket }, signal);
   const poll = () => request('poll');
   let pending, driver, task;
+  let recovery =
+    'Stay in the game if still connected. If disconnected, check the server log and list before rejoining. Never join twice.';
   const heartbeat = setInterval(() => {
     if (!pending && !signal.aborted)
       pending = poll()
@@ -236,11 +251,19 @@ export async function handoff(
   heartbeat.unref();
   try {
     if (!isDeepStrictEqual(started.profile, profile)) throw new Error('Inventory or player changed. Preview again.');
-    log('Disconnect in Minecraft now. Stay in the multiplayer menu with Minecraft open. Use F8 to cancel.');
-    await waitFor(async () => (await poll()).phase === 'OFFLINE', signal, 'the game connection to close');
+    log(
+      'Disconnect in Minecraft now. You have 3 minutes. Stay in the multiplayer menu with Minecraft open. Use F8 to cancel.',
+    );
+    await waitFor(
+      async () => (await poll()).phase === 'OFFLINE',
+      signal,
+      'the game connection to close',
+      departureTimeout,
+    );
     await confirm('client', signal, log);
     signal.throwIfAborted();
     if ((await request('bot')).phase !== 'BOT') throw new Error('Client departure was interrupted.');
+    recovery = 'Keep the bot stopped. Check the server log and list before joining manually. Never join twice.';
     log('Connecting the bot. Stay in the menu until the return prompt.');
     driver = await connect(
       { host, port, version, auth, account },
@@ -257,12 +280,26 @@ export async function handoff(
     }
     await driver.close();
     if (driver.connected || !driver.bot._client.ended) throw new Error('Could not confirm the bot connection closed.');
+    recovery =
+      'The bot disconnected. Confirm its departure in the server log and list before rejoining manually. Never join twice.';
     await confirm('bot', signal, log);
     signal.throwIfAborted();
     if ((await request('return')).phase !== 'RETURNING') throw new Error('Could not prepare the return.');
-    log('Rejoin the same server now. Wait for the inventory check before playing.');
-    await waitFor(async () => (await poll()).profile, signal, 'the Fabric player to rejoin');
-    await matchProfile(async () => (await poll()).profile, final, signal, 'returning client');
+    recovery =
+      'The bot has left. If already connected, stay in the game and check your character. Otherwise rejoin the original server manually.';
+    log('Rejoin the same server now. You have 30 minutes. Wait for the inventory check before playing.');
+    await waitFor(async () => (await poll()).profile, signal, 'the Fabric player to rejoin', returnTimeout);
+    await matchProfile(
+      async () => {
+        const current = (await poll()).profile;
+        if (current && !isDeepStrictEqual(current.endpoint, peer))
+          throw new Error('The connected server address or port changed on return.');
+        return current;
+      },
+      final,
+      signal,
+      'returning client',
+    );
     const state = await adapter.observe();
     signal.throwIfAborted();
     if (!state.connected || state.mode !== 'manual' || state.stopping || state.player?.uuid !== profile.uuid)
@@ -278,7 +315,7 @@ export async function handoff(
   } catch (error) {
     const reason = signal.aborted ? signal.reason : error;
     const message = reason?.name === 'TimeoutError' ? 'Handoff timed out.' : reason.message;
-    throw new Error(`${message} ${recover} Check inventory, storage and any partial work before retrying.`);
+    throw new Error(`${message} ${recovery} Check inventory, storage and any partial work before retrying.`);
   } finally {
     clearInterval(heartbeat);
     // A failed connect can leave the sign-in provider running with a pending callback.

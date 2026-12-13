@@ -163,10 +163,11 @@ a fifth of a core when idle on the default 4 vCPU, 8 GB sandbox.
 5. **Local planner:** a bounded Ollama loop that chooses one structured action at a time.
 6. **Simulation:** a deterministic demo that exercises the real HTTP adapter and CLI.
 7. **Player tasks:** F7 plus a local `play` helper, or `task` with a preview and approval code. Both use the same restricted lease and [five chore plans](PLAYER-TASKS.md).
+8. **Guided server handoff:** a player can check the round trip or approve one chore. The helper verifies the connected server, identity and inventory across the two joins. A person confirms each departure. See [the handoff procedure](PLAYER-TASKS.md#4-continue-on-a-dedicated-server).
 
 **Not implemented:**
 - Combat, unrestricted construction, and recipes beyond the allowlists for [crafting](USAGE.md#craft-items), [smelting](USAGE.md#smelt-items) and [building](USAGE.md#build-blocks).
-- Seamless reconnect or account transfer between the client and the bot.
+- Automatic disconnect and reconnect, or unattended transfer between accounts.
 - Automatic takeover from ordinary mouse or movement input.
 
 Single-player automation needs the game running, unpaused, and the computer awake. A standalone bot cannot keep a closed single-player world running.
@@ -205,6 +206,16 @@ development client passed all three trials, including the blocked chest.
 The bot passed both model trials for stale storage and crafting. These runs
 used `qwen3.5:4b --no-thinking` on a CPU. The owner's model and launcher
 checks remain open.
+
+**Guided handoff trials (12 December 2026).** The first offline runs found
+that a packet diagnostic could break JSON output and the test misread the
+server's empty roster after F8. After those fixes, all three guided trials
+passed on a loopback 1.21.1 server. The same Fabric client disconnected
+and returned after a short watch, an F8 interruption from the menu and a
+stone tool crafting job. Independent server reads checked the UUID,
+ingredients and output, including unchanged worn equipment and offhand.
+These trials use an offline identity. An authenticated session still needs
+the account owner on an online-mode server.
 
 **Interrupted Fabric jobs (11 December 2026).** The Minecraft 1.21.1
 development client passed `expiry-deposit`, `expiry-withdraw` and

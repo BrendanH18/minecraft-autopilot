@@ -73,8 +73,10 @@ If the game is still open and you have server console access, use the
 [guided handoff](PLAYER-TASKS.md#4-continue-on-a-dedicated-server) for a
 single task. It takes the server address from Fabric and uses
 `MC_AGENT_ACCOUNT` or `--account` for Microsoft sign-in. You confirm each
-departure with a new code. Each confirmation and client transition has a
-three-minute limit. Bot sign-in and spawn have a two-minute limit. A
+departure with a new code. Disconnect and confirm the player's departure
+within three minutes of each prompt. After the bot stops, you have 30
+minutes for its departure check and another 30 to rejoin.
+Bot sign-in and spawn have a two-minute limit. A
 cancelled or late sign-in cannot start a new bot connection.
 `--auth offline` is restricted to a local test server
 at `127.0.0.1`. The instructions below cover a separate standalone session.

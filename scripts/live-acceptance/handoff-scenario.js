@@ -127,10 +127,18 @@ async function runGuided(ctx, plan) {
     }
     throw new Error(`Timeout waiting for ${regex}: ${cli.output().stderr.slice(-750)}`);
   };
+  async function waitForEmptyRoster() {
+    const until = ctx.now() + 5000;
+    do {
+      const roster = await ctx.server.command('list');
+      if (emptyRoster.test(roster)) return roster;
+      await ctx.sleep(150);
+    } while (ctx.now() < until);
+    throw new Error('Cannot confirm a departure while the server roster is not empty.');
+  }
   async function confirm(stage) {
     const [, code] = await waitFor(new RegExp(`${stage} departure.+type left ([0-9a-f]{6})`));
-    const roster = await ctx.server.command('list');
-    if (!emptyRoster.test(roster)) throw new Error('Refused to confirm a departure while a player is present.');
+    const roster = await waitForEmptyRoster();
     ctx.note(`${stage}Left`, roster);
     cli.answer(`left ${code}`);
   }
@@ -169,7 +177,7 @@ async function runGuided(ctx, plan) {
         await waitFor(/Guarding at home/);
         await ctx.keys.press('f8');
         const exit = await waitForExit(10000);
-        const roster = await ctx.server.command('list');
+        const roster = await waitForEmptyRoster();
         ctx.check(
           'the helper refused to resume, the bot left and no rejoin was authorized',
           exit?.code === 1 &&

@@ -66,7 +66,8 @@ connection is closed and the world and player are gone. Only then does
 `OFFLINE` allow `bot`. The operator confirms each server departure in the CLI.
 The helper closes its private bot before sending `return` from `BOT`.
 `RETURNING` exposes the new client profile after the world loads. The CLI
-verifies it before reporting success. `finish`, F8, stop, an early world
+checks that the original host and connected endpoint match, and verifies
+the player and inventory before reporting success. `finish`, F8, stop, an early world
 join or eight seconds without a heartbeat invalidates the ticket. The mod
 does not sign in or initiate connections.
 
