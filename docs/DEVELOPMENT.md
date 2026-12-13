@@ -233,7 +233,13 @@ request was for eight additional logs. A simple matching delivery now
 checks the net gain and starting stock before transferring. In the retest
 the player held 12 logs, the blocked chest still held three and control
 returned to the player. All three Fabric model trials passed in that run.
-The owner's model and launcher checks remain open.
+
+A separate bot trial checked that a player with all 36 slots full could
+store unrelated items to make room. With scripted decisions, the player
+stored 64 cobblestone, gathered and stored eight new logs and returned
+home. The server saw the chest go from five cobblestone and three logs
+to 69 cobblestone and 11 logs. The owner's model and launcher checks
+remain open.
 
 **Guided handoff trials (12 December 2026).** The first offline runs found
 that a packet diagnostic could break JSON output and the test misread the

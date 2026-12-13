@@ -265,6 +265,14 @@ function simpleDelivery(checks) {
   );
 }
 
+// Reserve starting stock for the matching item only. Other deposits can
+// clear space before collection, including when every slot is occupied.
+function deliveryLimit(checks, storeWhenFull) {
+  if (storeWhenFull || !simpleDelivery(checks)) return;
+  const { met, currentCount, initialCount } = checks.inventory;
+  return met ? Math.max(0, currentCount - initialCount) : 0;
+}
+
 // Starting items are not new. Transfer credit comes from the last observation
 // until a done decision triggers the fresh storage read.
 function gatherReceipt(progress, allowed) {
@@ -463,7 +471,7 @@ export async function runAgent(
     recovery && recoveryPrompt(recovery),
     criteria.collect &&
       criteria.deposit &&
-      'For gather and store, collect walks to the blocks and deposit walks to nearby storage within 16 blocks. Do not goto a block to collect it. Use gatherReceipt for the exact remaining amounts. If nextForCriteria is present, use it directly when safe and consistent with the goal, including its count. Starting inventory does not reduce the request. If homeRequired is true after storage, choose home before done. The latest progress takes precedence over history.',
+      'For gather and store, collect walks to the blocks and deposit walks to nearby storage within 16 blocks. Do not goto a block to collect it. Use gatherReceipt for the exact remaining amounts. If nextForCriteria is present, use it directly when safe and consistent with the goal, including its count. Starting inventory does not reduce the request. maxDepositNow applies only to the gathered item. If homeRequired is true after storage, choose home before done. The latest progress takes precedence over history.',
   ]
     .filter(Boolean)
     .join('\n');
@@ -524,14 +532,12 @@ export async function runAgent(
     const turn = (state, history, stalledAt) => {
       const progress = objective?.check(state);
       const receipt = gatherReceipt(progress, allowed);
+      if (receipt) receipt.maxDepositNow = deliveryLimit(progress.checks, storeWhenFull);
       // A small model can keep copying the same useless goto from history, even
       // after its rejection. Give it one turn without goto when a direct action
       // is available. Never choose or submit an action on the model's behalf.
       const retry = receipt?.nextForCriteria && stalledAt && footprint(state) === stalledAt;
-      // For a single matching delivery, starting stock must not make the
-      // deposit look ready. Explicit overflow recovery can store mid-collection.
-      const gathering = !storeWhenFull && receipt?.nextForCriteria?.type === 'collect';
-      const types = choices.filter((type) => !(retry && type === 'goto') && !(gathering && type === 'deposit'));
+      const types = retry ? choices.filter((type) => type !== 'goto') : choices;
       const format = { ...decisionJsonSchema, properties: { ...decisionJsonSchema.properties, type: { enum: types } } };
       const message = {
         role: 'user',
@@ -939,18 +945,20 @@ export async function runAgent(
           log(`Refused disallowed action ${decision.type}.`);
           continue;
         }
-        if (decision.type === 'deposit' && criteria.collect && criteria.deposit && !storeWhenFull) {
+        if (decision.type === 'deposit' && criteria.collect && criteria.deposit) {
           // Inventory can change while the model is thinking. Even after a
           // successful gather, an omitted count can put starting stock at risk.
           const { checks } = objective.check(currentState);
-          if (simpleDelivery(checks) && normalizeAction(decision).item === checks.inventory.item) {
-            const { initialCount, currentCount } = checks.inventory;
-            const available = currentCount - initialCount;
-            if (currentCount === null || !checks.inventory.met || (decision.count ?? currentCount) > available) {
+          const limit = deliveryLimit(checks, storeWhenFull);
+          if (limit !== undefined && normalizeAction(decision).item === checks.inventory.item) {
+            const { item, currentCount } = checks.inventory;
+            if (!limit || (decision.count ?? currentCount) > limit) {
               await reject(
                 step + 1,
                 decision,
-                'Finish collecting before depositing. Give an exact count that preserves starting stock.',
+                limit
+                  ? `Deposit at most ${limit} ${item} to preserve starting stock. Give an exact count.`
+                  : `Finish collecting new ${item} before depositing it. Keep starting stock.`,
               );
               log('Refused an early deposit or a transfer of starting stock.');
               continue;

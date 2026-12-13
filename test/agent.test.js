@@ -1085,8 +1085,8 @@ test('a stalled gather omits goto for one decision without widening permissions 
         return reply(decisions.shift());
       },
     });
-    const normal = direct ? ['goto', 'collect', 'done'] : [...allowActions, 'done'];
-    assert.deepEqual(offers, [normal, normal, direct ? ['collect', 'done'] : normal, normal]);
+    const normal = [...allowActions, 'done'];
+    assert.deepEqual(offers, [normal, normal, direct ? ['collect', 'deposit', 'done'] : normal, normal]);
     assert.deepEqual(adapter.actions, [here, elsewhere]);
     assert.equal(adapter.releases, 1);
   }
@@ -1128,6 +1128,40 @@ test('a model stuck on the same goto gets one retry without it unless observatio
   }
 });
 
+test('a full inventory can store cobblestone before collecting and delivering eight new logs', async (t) => {
+  const directory = await testDirectory(t, 'gather-room-');
+  const driver = new DemoDriver({ scenario: 'full' });
+  driver.player.hunger = 20;
+  assert.equal(driver.inventory.length, 36);
+  const path = join(directory, 'bridge.json');
+  const bridge = await startBridge(new Harness(driver), { discoveryPath: path });
+  t.after(() => bridge.close());
+  const adapter = await FabricAdapter.connect(path);
+  t.after(() => adapter.close());
+  const decisions = [
+    { type: 'deposit', item: 'cobblestone', count: 64 },
+    { type: 'collect', block: 'oak_log', count: 8 },
+    { type: 'deposit', item: 'oak_log', count: 8 },
+    { type: 'done', reason: 'Stored both.' },
+  ];
+  const result = await runAgent(adapter, 'Store one stack of cobblestone, then gather and store eight new logs', {
+    model: 'test',
+    log() {},
+    allowActions: 'collect,deposit',
+    criteria: { collect: { block: 'oak_log', count: 8 }, deposit: { item: 'oak_log', count: 8 } },
+    fetchImpl: async (_url, opts) => {
+      assert.ok(JSON.parse(opts.body).format.properties.type.enum.includes('deposit'));
+      return reply(decisions.shift());
+    },
+  });
+  assert.equal(result.status, 'criteria_met');
+  assert.deepEqual(driver.chest.items, [
+    { name: 'minecraft:cobblestone', count: 64 },
+    { name: 'minecraft:oak_log', count: 8 },
+  ]);
+  assert.equal((await adapter.observe()).mode, 'manual');
+});
+
 test('a matching delivery waits for new stock and checks the amount again after inference', async () => {
   const adapter = scopedStorageAdapter();
   adapter.state.inventory[0].count = 4;
@@ -1150,18 +1184,19 @@ test('a matching delivery waits for new stock and checks the amount again after 
     deposit,
     { type: 'done', reason: 'Stored eight new logs.' },
   ];
-  const offered = [];
+  const limits = [];
   const result = await runAgent(adapter, 'Gather eight new logs and store them', {
     model: 'test',
     log() {},
     criteria: { collect: { block: item, count: 8 }, deposit: { item, count: 8 } },
     fetchImpl: async (_url, opts) => {
-      offered.push(JSON.parse(opts.body).format.properties.type.enum.includes('deposit'));
-      if (offered.length === 6) adapter.state.inventory[0].count--;
+      const { messages } = JSON.parse(opts.body);
+      limits.push(JSON.parse(messages[1].content).gatherReceipt.maxDepositNow);
+      if (limits.length === 6) adapter.state.inventory[0].count--;
       return reply(decisions.shift());
     },
   });
-  assert.deepEqual(offered, [false, false, false, true, true, true, false, true, true]);
+  assert.deepEqual(limits, [0, 0, 0, 8, 8, 8, 0, 8, 0]);
   assert.equal(result.status, 'criteria_met');
   assert.deepEqual(result.actionCounts, { collect: 3, deposit: 1 });
   assert.equal(adapter.world[1], 30);
@@ -1182,7 +1217,9 @@ test('unequal quotas and explicit overflow recovery still permit mid-collection 
       storeWhenFull,
       criteria: { collect: { block: 'oak_log', count: 8 }, deposit: { item: 'oak_log', count } },
     });
-    assert.deepEqual(JSON.parse(firstMessage.content).allowedActions, ['collect', 'deposit', 'done']);
+    const { allowedActions, gatherReceipt } = JSON.parse(firstMessage.content);
+    assert.deepEqual(allowedActions, ['collect', 'deposit', 'done']);
+    assert.equal(gatherReceipt.maxDepositNow, undefined);
   }
 });
 
