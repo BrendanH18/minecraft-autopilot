@@ -9,7 +9,7 @@ The agent can be a local [Ollama](https://ollama.com/) model or any [MCP](https:
 
 > **Status: experimental.** v0.1.0 is in preparation for Minecraft Java 1.21.1.
 >
-> - **Verified live in development worlds:** gathering, storing, withdrawing and crafting with the server bot, real Ollama and MCP agents driving the bot, and storage on the Fabric development client.
+> - **Verified live in development worlds:** gathering, storing, withdrawing and crafting with the server bot, real Ollama and MCP agents driving the bot, and bounded chores on the Fabric development client.
 > - **Still needs live acceptance:** the packaged Fabric mod in a normal launcher, and handing an account between your client and the bot.
 >
 > See the [release checklist](docs/RELEASE.md) and [validation record](docs/DEVELOPMENT.md#validation).
@@ -26,6 +26,7 @@ The agent can be a local [Ollama](https://ollama.com/) model or any [MCP](https:
 | **Smelt** | Charcoal, stone, smooth stone, glass, iron ingots, cooked meat, and baked potatoes, 1–16 at a time, with fuel from the inventory. Places a held furnace if none is nearby |
 | **Build** | Place up to 64 held blocks (stone, cobblestone, dirt, glass, planks, or logs) as a floor, wall, pillar, or box, or into listed cells. Never breaks a block and fills only empty cells |
 | **Survive** | Eat when hungry and retreat to a saved shelter when health is low |
+| **Chores** | Preview a supported request, mark the blocks the task can use and check the result in the [F7 panel or CLI](docs/PLAYER-TASKS.md) |
 | **Plan** | An Ollama planner picks one checked action at a time within step and time limits |
 | **Verify** | Check inventory gains, stored, crafted, or smelted items, built blocks, and the return home, independently of what the model claims |
 | **Hand back** | F8 or any game menu returns control in Fabric; `stop` works from any terminal; a dead client's lease expires in eight seconds |
@@ -99,6 +100,12 @@ npm start -- home
 ```
 
 Counts mean *additional* items, not a final total. Collecting can dig into terrain, so use an area you don't mind changing. Cobblestone needs a pickaxe.
+
+### Give your character a chore
+
+With a matching Fabric mod and CLI, run `npm start -- play` once. In a copy of your world press **F7**, save home in a shelter and select **Logs**. Mark one chest and two corners around disposable oak. Press **Enter** to check the plan, then **Start**. Press **F8** to take control back. The helper shows how many logs reached storage and whether you made it home.
+
+The [player task guide](docs/PLAYER-TASKS.md#run-a-chore-in-minecraft) also covers replacing missing stone tools, making charcoal, building a small shed and watching a shelter. These five experimental tasks use fixed recipes and checks. You can [try them in the workshop](docs/PLAYER-TASKS.md#try-the-workshop-without-minecraft) without a game or model.
 
 ### Use the server bot
 

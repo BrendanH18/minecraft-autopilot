@@ -1,9 +1,10 @@
 import { isDeepStrictEqual } from 'node:util';
+import { createHash } from 'node:crypto';
 import { heldCount } from './building.js';
 import { assertPlayable, normalizeAction } from './protocol.js';
-import { RECIPES, PLANKS, STONE_MATERIALS, planCraft, craftsFor } from './recipes.js';
+import { RECIPES, planCraft, craftsFor } from './recipes.js';
 import { SMELTS, MAX_SMELT_COUNT, fuelFor, planSmelt } from './smelting.js';
-import { blockOf, point, region, taskArea } from './task-area.js';
+import { blockOf, point, region, taskArea, taskBatch, smeltingStock } from './task-area.js';
 
 const oak = 'minecraft:oak_log';
 const stone = 'minecraft:cobblestone';
@@ -57,8 +58,7 @@ export function parseTask(goal) {
       throw new Error('Use the same quantity for gathering and storage.');
     return { kind: 'gather', count };
   }
-  if (/^(?:replenish|restock|replace|make|craft) (?:my |the |a set of )?stone tools$/.test(text))
-    return { kind: 'tools' };
+  if (/^(?:replenish|restock|make|craft) (?:my |the |a set of )?stone tools$/.test(text)) return { kind: 'tools' };
   const smelt = /^(?:make|smelt|produce) (\w+) charcoal$/.exec(text);
   if (smelt) return { kind: 'charcoal', count: quantity(smelt[1], MAX_SMELT_COUNT) };
   if (/^build (?:me )?(?:a )?(?:small )?(?:cobblestone )?storage shed$/.test(text)) return { kind: 'shed' };
@@ -77,12 +77,12 @@ export function shedAt(at) {
     clear = [],
     floor = [];
   for (let y = 0; y < 3; y++)
-    for (let z = 0; z < 3; z++)
-      for (let x = 0; x < 3; x++) {
+    for (let z = 0; z < 4; z++)
+      for (let x = 0; x < 4; x++) {
         const cell = { x: at.x + x, y: at.y + y, z: at.z + z };
         if (!y) floor.push({ ...cell, y: cell.y - 1 });
-        // Clear the doorway and one standing space. The roof crosses the opening last.
-        if (y < 2 && x === 1 && z <= 1) clear.push(cell);
+        // Keep an open north doorway and a 2×2 interior. Place the roof last.
+        if (y < 2 && ((z === 0 && x === 1) || (x > 0 && x < 3 && z > 0 && z < 3))) clear.push(cell);
         else walls.push(cell);
       }
   return { walls, clear, floor };
@@ -116,7 +116,11 @@ function quantityChange(inventory, name, amount) {
   else inventory.push({ name, count: amount });
 }
 
-export function actionCost(action, inventory) {
+export function approvalCode(plan) {
+  return createHash('sha256').update(JSON.stringify(plan)).digest('hex').slice(0, 20);
+}
+
+export function actionCost(action, inventory, reserve = {}) {
   if (action.type === 'craft') {
     const recipe = RECIPES[action.item];
     const plan = planCraft(recipe, craftsFor(recipe, action.count), inventory);
@@ -124,10 +128,8 @@ export function actionCost(action, inventory) {
     return plan.consume;
   }
   if (action.type === 'smelt') {
-    const plan = planSmelt(SMELTS[action.item], action.count, inventory);
+    const plan = planSmelt(SMELTS[action.item], action.count, smeltingStock(inventory, reserve));
     if (!plan.ok) throw new Error(plan.message);
-    if (plan.fuel.name === action.item)
-      throw new Error('This batch would burn existing charcoal. Bring coal or move the charcoal to storage first.');
     return [plan.input, plan.fuel];
   }
   if (action.type === 'build') return [{ name: action.block, count: action.cells.length }];
@@ -135,9 +137,10 @@ export function actionCost(action, inventory) {
   return [];
 }
 export function checkSupplies(step, inventory, reserve) {
-  if (!isDeepStrictEqual(actionCost(step.action, inventory), step.cost))
+  if (!isDeepStrictEqual(actionCost(step.action, inventory, reserve), step.cost))
     throw new Error('The materials or fuel changed. Review a fresh plan.');
-  for (const { name, count } of step.cost) {
+  for (const name of new Set(step.cost.map((stack) => stack.name))) {
+    const count = heldCount(step.cost, name);
     if (heldCount(inventory, name) < count + (reserve[name] ?? 0))
       throw new Error(`Need ${count} spendable ${short(name)}. Check the inventory and reserves.`);
   }
@@ -148,6 +151,10 @@ function reserves(list, inventory) {
     const m = /^(?:minecraft:)?([a-z0-9_]+):(\d+)$/.exec(entry);
     if (!m) throw new Error('Use --keep item:count.');
     const name = `minecraft:${m[1]}`;
+    if (![oak, planks, stick, stone, 'minecraft:coal'].includes(name))
+      throw new Error(
+        'Reserve oak_log, oak_planks, stick, cobblestone or coal. Food and tool durability can be used during a task.',
+      );
     if (Number(m[2]) < 1 || heldCount(inventory, name) < Number(m[2]))
       throw new Error(`Cannot reserve ${entry} from current inventory.`);
     result[name] = Math.max(result[name] ?? 0, Number(m[2]));
@@ -179,7 +186,7 @@ export function planTask(goal, options, state) {
   const stock = [];
   function add(title, raw) {
     const action = normalizeAction(raw);
-    const cost = actionCost(action, inventory);
+    const cost = actionCost(action, inventory, reserve);
     const step = { title, action, cost };
     checkSupplies(step, inventory, reserve);
     steps.push(step);
@@ -226,10 +233,10 @@ export function planTask(goal, options, state) {
     const missing = tools.filter((name) => !heldCount(inventory, name));
     if (missing.length) station('crafting table');
     const need = missing.reduce((n, name) => n + RECIPES[name].ingredients[0].count, 0);
-    supply(stone, need - available(STONE_MATERIALS));
+    supply(stone, need - available([stone]));
     const sticks = missing.length * 2 - available([stick]);
     if (sticks > 0) {
-      const boards = craftsFor(RECIPES[stick], sticks) * 2 - available(PLANKS);
+      const boards = craftsFor(RECIPES[stick], sticks) * 2 - available([planks]);
       if (boards > 0) {
         supply(oak, craftsFor(RECIPES[planks], boards) - available([oak]));
         add('Turn oak logs into planks', { type: 'craft', item: planks, count: boards });
@@ -239,9 +246,9 @@ export function planTask(goal, options, state) {
     for (const item of missing) add(`Craft a ${short(item)}`, { type: 'craft', item, count: 1 });
   } else if (kind === 'charcoal') {
     station('furnace');
-    if (!SMELTS[charcoal].inputs.some((name) => available([name]) >= count)) supply(oak, count - available([oak]));
-    const batch = planSmelt(SMELTS[charcoal], count, inventory);
-    if (!batch.ok || batch.fuel.name === charcoal) {
+    supply(oak, count - available([oak]));
+    const batch = planSmelt(SMELTS[charcoal], count, smeltingStock(inventory, reserve));
+    if (!batch.ok) {
       if (!options.storage && options.plot) {
         const needed = fuelFor(count, 300) - available([planks]);
         supply(oak, craftsFor(RECIPES[planks], needed) + count - available([oak]));
@@ -255,7 +262,7 @@ export function planTask(goal, options, state) {
     const { walls } = shedAt(point(options.at));
     area.build = walls;
     supply(stone, walls.length - available([stone]));
-    add(`Place ${walls.length} cobblestone for a 3×3 shed, doorway north`, {
+    add(`Place ${walls.length} cobblestone for a 4×4 shed, doorway north`, {
       type: 'build',
       block: stone,
       cells: walls,
@@ -275,11 +282,37 @@ export function planTask(goal, options, state) {
     });
     add('Reopen storage and verify its contents', inspect);
   }
-  add('Return to the original home', { type: 'home' });
+  // The drivers look for stations and storage within 16 blocks of the current player.
+  // Walk home between distant sites. A completed shed may make the last work position unreachable
+  // on the return from a storage inspection, so leave the shed first.
+  if (
+    area.storage &&
+    (area.build ||
+      (area.station &&
+        Math.hypot(area.station.x - area.storage.x, area.station.y - area.storage.y, area.station.z - area.storage.z) >
+          9))
+  ) {
+    const site = (type) => ['craft', 'smelt', 'build'].includes(type);
+    const first = steps.findIndex((step) => site(step.action.type));
+    const homeStep = () => ({
+      title: 'Return home between work sites',
+      action: normalizeAction({ type: 'home' }),
+      cost: [],
+    });
+    steps.splice(first, 0, homeStep());
+    steps.splice(steps.length - 1, 0, homeStep());
+  }
+  const hasTools = kind === 'tools' && !steps.length;
+  add(hasTools ? 'All three tools are held. Return home without crafting.' : 'Return to the original home', {
+    type: 'home',
+  });
   if (kind === 'guard')
     steps.push({ title: `Watch health, food and shelter for ${intent.seconds} seconds`, guard: intent.seconds });
+  area.batches = steps.map((step) => step.action && taskBatch(step.action)).filter(Boolean);
+  if (kind === 'charcoal') area.fuel = steps.find((step) => step.action?.type === 'smelt').cost[1].name;
   return {
     intent,
+    controlEpoch: state.controlEpoch,
     area: taskArea(area, state),
     reserve,
     stock,

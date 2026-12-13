@@ -2,7 +2,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { RECIPES, craftsFor, describeMissing, planCraft } from './recipes.js';
 import { FUELS, SMELTS, SMELT_TICKS, planSmelt, smeltMessages, smeltRoom } from './smelting.js';
 import { EMPTY_BLOCKS, buildMessages, heldCount, overlapsPlayer, planBuild } from './building.js';
-import { harvestCells, sameBlock } from './task-area.js';
+import { harvestCells, sameBlock, smeltingStock } from './task-area.js';
 
 export const demoScenarios = ['default', 'hungry', 'hostile', 'stocked', 'full', 'workshop'];
 const MAIN_SLOTS = 36;
@@ -431,7 +431,8 @@ export class DemoDriver {
     if (!recipe) throw new Error(`${short(action.item)} is not a supported smelting output.`);
     const { item, count } = action;
     this.inventory = this.inventory.filter((stack) => stack.count > 0);
-    const plan = planSmelt(recipe, count, this.inventory);
+    const plan = planSmelt(recipe, count, area ? smeltingStock(this.inventory, {}, area.fuel, count) : this.inventory);
+    if (area && plan.ok && plan.fuel.name !== area.fuel) throw new Error('The approved fuel is no longer available.');
     if (!plan.ok) throw new Error(plan.message);
     if (smeltRoom(plan, recipe.output, this.inventory) < count)
       throw new Error(smeltMessages.inventoryFull(0, count, item));

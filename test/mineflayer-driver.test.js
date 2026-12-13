@@ -1883,3 +1883,101 @@ test('observations report the nearest blocks of each kind, not only the dirt und
     [...distances].sort((a, b) => a - b),
   );
 });
+
+function restrictTask(driver, options = {}) {
+  driver.setControlled(true, { home: { x: 0, y: 64, z: 0 }, radius: 16, protect: [], ...options });
+}
+
+test('task harvest only tries unprotected marked logs and never digs under the player or to walk', async (t) => {
+  const { driver, bot, controller, movements } = collectionFixture(t, { material: 'oak_log' });
+  const min = { x: 0, y: 63, z: 0 };
+  const skip = { x: 1, y: 63, z: 0 };
+  restrictTask(driver, { plot: { min, max: { ...min, x: 2 } }, protect: [{ min: skip, max: skip }] });
+  const touched = [];
+  const dig = bot.dig;
+  bot.pathfinder.goto = async (goal) => {
+    assert.equal(movements().canDig, false);
+    bot.entity.position = new Vec3(goal.x, goal.y, goal.z);
+  };
+  const blockAt = bot.blockAt;
+  bot.blockAt = (p) => ({ ...blockAt(p), position: p });
+  bot.findBlocks = () => assert.fail('must not search outside the marked plot');
+  bot.dig = async (block) => {
+    assert.equal(movements().canDig, false);
+    touched.push(block.position.x);
+    await dig();
+  };
+  await driver.execute(
+    { type: 'collect', block: 'minecraft:oak_log', count: 1 },
+    { signal: controller.signal, onProgress() {} },
+  );
+  assert.deepEqual(touched, [2]);
+});
+
+test('bot rejects paths beyond the marked radius and stops immediately on displacement', (t) => {
+  const { driver, bot } = collectionFixture(t);
+  restrictTask(driver);
+  const cost = driver.movements.exclusionAreasStep.at(-1);
+  assert.equal(cost({ position: new Vec3(15, 64, -15) }), 0);
+  assert.equal(cost({ position: new Vec3(16, 64, -15) }), Infinity);
+  const { signal } = driver.controlController;
+  bot.entity.position.x = -15.1;
+  bot.emit('move');
+  assert.equal(signal.aborted, true);
+  assert.match(signal.reason.message, /boundary/);
+});
+
+test('a blocked line of sight shields the guard, unknown visibility stays conservative', (t) => {
+  const { driver, bot } = collectionFixture(t);
+  restrictTask(driver);
+  const mob = { name: 'zombie', position: new Vec3(3, 64, 0), height: 1.9 };
+  bot.entities[1] = mob;
+  assert.equal(driver.observe().threats[0].visible, true);
+  bot.world = { raycast: (_eye, _direction, max, match) => max > 2 && match({ boundingBox: 'block' }) };
+  assert.equal(driver.observe().threats[0].visible, false);
+  bot.world.raycast = () => null;
+  assert.equal(driver.observe().threats[0].visible, true);
+});
+
+test('task storage never substitutes the nearest chest or trusts a changed window', async (t) => {
+  const { driver, windows, halves, batches } = depositFixture(t, { start: new Vec3(0, 64, 0) });
+  const p = { x: 3, y: 64, z: 0 };
+  const { signal } = new AbortController();
+  restrictTask(driver, { storage: p });
+  const deposit = { type: 'deposit', item: 'minecraft:oak_log', count: 2 };
+  await assert.rejects(driver.deposit(deposit, signal), /gone/);
+  await assert.rejects(driver.withdraw({ ...deposit, type: 'withdraw' }, signal), /gone/);
+  assert.equal(windows.length, 0);
+  halves['3,64,0'] = 'barrel';
+  const original = driver.bot.openContainer;
+  const opens = [];
+  let size = 54;
+  driver.bot.openContainer = async (block) => {
+    opens.push(block.position.x);
+    return Object.assign(await original(block), { inventoryStart: size });
+  };
+  await assert.rejects(driver.deposit(deposit, signal), /single container changed/);
+  assert.ok(windows[0].closed);
+  assert.deepEqual(batches, []);
+  size = 27;
+  await driver.inspectStorage(signal, [p]);
+  const result = await driver.deposit(deposit, signal);
+  assert.equal(result.container.x, p.x);
+  assert.deepEqual(opens, [3, 3, 3]);
+  assert.deepEqual(batches, [2]);
+  driver.area.storage = { x: 2, y: 64, z: 0 };
+  await assert.rejects(driver.inspectStorage(signal, [driver.area.storage]), /selected single/);
+  assert.equal(opens.length, 3);
+});
+
+test('task crafting and smelting require the named station even if another is closer', (t) => {
+  const { driver, bot } = collectionFixture(t);
+  const station = { x: 5, y: 64, z: 1 };
+  restrictTask(driver, { station });
+  bot.findBlocks = () => assert.fail('must not substitute a station');
+  bot.blockAt = (p) => ({ name: p.x === 5 ? 'crafting_table' : 'furnace' });
+  assert.deepEqual(driver.nearestBlock('crafting_table'), new Vec3(5, 64, 1));
+  assert.throws(() => driver.nearestBlock('furnace'), /selected furnace/);
+  driver.area.station.x = 18;
+  assert.throws(() => driver.nearestBlock('furnace'), /16 blocks/);
+});

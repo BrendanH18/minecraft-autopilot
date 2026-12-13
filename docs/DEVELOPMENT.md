@@ -162,6 +162,7 @@ a fifth of a core when idle on the default 4 vCPU, 8 GB sandbox.
 4. **MCP stdio server:** observe, explicit takeover, validated actions, cancel, and stop.
 5. **Local planner:** a bounded Ollama loop that chooses one structured action at a time.
 6. **Simulation:** a deterministic demo that exercises the real HTTP adapter and CLI.
+7. **Player tasks:** F7 plus a local `play` helper, or `task` with a preview and approval code. Both use the same restricted lease and [five chore plans](PLAYER-TASKS.md).
 
 **Not implemented:**
 - Combat, unrestricted construction, and recipes beyond the allowlists for [crafting](USAGE.md#craft-items), [smelting](USAGE.md#smelt-items) and [building](USAGE.md#build-blocks).
@@ -599,6 +600,7 @@ tail -f console.in | java -Xmx2G -jar server.jar nogui > server.out 2>&1   # run
 | `src/fabric-adapter.js` | HTTP client, lease heartbeats, action polling |
 | `src/harness.js`, `src/operation-gate.js` | Node lease/job lifecycle and native operation serialization |
 | `src/mineflayer-driver.js` | Server bot actions, observations, and survival |
+| `src/task-plan.js`, `src/task-area.js`, `src/tasks.js`, `src/play.js` | Chore parsing, material budgets, permissions, independent checks and the Fabric panel helper |
 | `src/agent.js`, `src/mcp.js` | Ollama planner and MCP interface |
 | `src/objective.js` | Independent inventory and home verification for explicit planner criteria |
 | `src/config.js`, `src/runtime.js`, `src/bridge-server.js` | Paths, private files, process ownership, cleanup, HTTP serving |

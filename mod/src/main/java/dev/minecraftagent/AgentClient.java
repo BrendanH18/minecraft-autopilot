@@ -4,6 +4,7 @@ import net.fabricmc.api.ClientModInitializer;
 import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientLifecycleEvents;
 import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents;
 import net.fabricmc.fabric.api.client.keybinding.v1.KeyBindingHelper;
+import net.fabricmc.fabric.api.client.rendering.v1.HudRenderCallback;
 import net.fabricmc.fabric.api.client.screen.v1.ScreenEvents;
 import net.fabricmc.fabric.api.client.screen.v1.ScreenKeyboardEvents;
 import net.fabricmc.fabric.api.client.screen.v1.ScreenMouseEvents;
@@ -23,6 +24,7 @@ public final class AgentClient implements ClientModInitializer {
     private static final String TAKE_BACK = "Control returned to the player with F8.";
     private static AgentController controller;
     private static KeyBinding takeBack;
+    private static KeyBinding tasks;
     // The press that just returned control. An open screen must not also get it: a rebound button would click a slot.
     private static int takenBackKey = GLFW.GLFW_KEY_UNKNOWN;
     private static int takenBackButton = -1;
@@ -53,7 +55,7 @@ public final class AgentClient implements ClientModInitializer {
     private static boolean pressedInGame(long window) {
         return controller != null
                 && takeBack != null
-                && controller.hasControl()
+                && controller.canTakeBack()
                 && window == MinecraftClient.getInstance().getWindow().getHandle();
     }
 
@@ -61,6 +63,23 @@ public final class AgentClient implements ClientModInitializer {
     public void onInitializeClient() {
         MinecraftClient client = MinecraftClient.getInstance();
         controller = new AgentController(client);
+        tasks = KeyBindingHelper.registerKeyBinding(new KeyBinding(
+                "key.minecraft_agent.tasks", InputUtil.Type.KEYSYM, GLFW.GLFW_KEY_F7, "category.minecraft_agent"));
+        HudRenderCallback.EVENT.register((draw, tick) -> {
+            if (client.player == null || client.options.hudHidden) return;
+            String status = controller.taskStatus();
+            if (status.isEmpty()) return;
+            String info = "Autopilot   HP " + (int) Math.ceil(client.player.getHealth()) + "   Food "
+                    + client.player.getHungerManager().getFoodLevel() + "   "
+                    + takeBack.getBoundKeyLocalizedText().getString() + " to stop";
+            int width = Math.min(315, draw.getScaledWindowWidth() - 18);
+            draw.fill(6, 6, width + 12, 34, 0xb5121e29);
+            draw.fill(6, 6, 8, 34, 0xff73d8b8);
+            draw.drawTextWithShadow(
+                    client.textRenderer, client.textRenderer.trimToWidth(info, width - 4), 11, 11, 0xff9cf6db);
+            draw.drawTextWithShadow(
+                    client.textRenderer, client.textRenderer.trimToWidth(status, width - 4), 11, 22, 0xffffffff);
+        });
         takeBack = KeyBindingHelper.registerKeyBinding(new KeyBinding(
                 "key.minecraft_agent.take_back", InputUtil.Type.KEYSYM, GLFW.GLFW_KEY_F8, "category.minecraft_agent"));
         UseBlockCallback.EVENT.register((player, world, hand, hit) -> {
@@ -78,13 +97,13 @@ public final class AgentClient implements ClientModInitializer {
             // Handled screens consume ordinary keybinding presses, including while the agent opens storage.
             ScreenKeyboardEvents.allowKeyPress(screen).register((current, key, scan, modifiers) -> {
                 if (key == takenBackKey) return false;
-                if (!controller.hasControl() || !takeBack.matchesKey(key, scan)) return true;
+                if (!controller.canTakeBack() || !takeBack.matchesKey(key, scan)) return true;
                 controller.release("Control returned to the player with the takeover binding.");
                 return false;
             });
             ScreenMouseEvents.allowMouseClick(screen).register((current, x, y, button) -> {
                 if (button == takenBackButton) return false;
-                if (!controller.hasControl() || !takeBack.matchesMouse(button)) return true;
+                if (!controller.canTakeBack() || !takeBack.matchesMouse(button)) return true;
                 controller.release("Control returned to the player with the takeover binding.");
                 return false;
             });
@@ -98,6 +117,12 @@ public final class AgentClient implements ClientModInitializer {
                     game.player.sendMessage(Text.literal("Minecraft Agent: you have control."), true);
             }
             controller.tick();
+            while (tasks.wasPressed()) {
+                if (game.player != null
+                        && game.world != null
+                        && game.currentScreen == null
+                        && !controller.canTakeBack()) game.setScreen(new TaskScreen(controller));
+            }
         });
         ClientLifecycleEvents.CLIENT_STARTED.register(game -> {
             AgentController.prepareBaritoneDrops();

@@ -18,7 +18,7 @@ class TaskAreaTest {
 
     private static JsonObject settings() {
         return json("""
-          {"home":{"x":0,"y":64,"z":0},"radius":12,
+          {"home":{"x":0,"y":64,"z":0},"radius":12,"batches":["build:minecraft:cobblestone:1","collect:minecraft:oak_log:8"],
            "plot":{"min":{"x":2,"y":64,"z":0},"max":{"x":8,"y":67,"z":7}},
            "protect":[{"min":{"x":2,"y":63,"z":0},"max":{"x":2,"y":68,"z":7}}],
            "storage":{"x":4,"y":64,"z":-2},"build":[{"x":5,"y":64,"z":-3}]}
@@ -43,6 +43,14 @@ class TaskAreaTest {
     }
 
     @Test
+    void aLargeWalkingRadiusDoesNotExtendInteractionRange() {
+        JsonObject area = settings();
+        area.addProperty("radius", 32);
+        area.add("station", json("{\"x\":0,\"y\":64,\"z\":13}"));
+        assertThrows(IllegalArgumentException.class, () -> TaskArea.parse(area, json(Z), HOME));
+    }
+
+    @Test
     void rejectsStaleHomeLargePlotAndUnscopedActions() {
         JsonObject settings = settings();
         assertThrows(
@@ -57,6 +65,11 @@ class TaskAreaTest {
         area.requireAction("build", block, List.of(new Cell(5, 64, -3)));
         assertThrows(IllegalArgumentException.class, () -> area.requireAction("build", block, List.of(HOME)));
         assertThrows(IllegalArgumentException.class, () -> area.requireAction("collect", block, null));
-        area.requireAction("collect", json("{\"block\":\"oak_log\"}"), null);
+        assertThrows(
+                IllegalArgumentException.class,
+                () -> area.requireAction("collect", json("{\"block\":\"oak_log\",\"count\":9}"), null));
+        JsonObject collect = json("{\"block\":\"oak_log\",\"count\":8}");
+        area.requireAction("collect", collect, null);
+        assertThrows(IllegalArgumentException.class, () -> area.requireAction("collect", collect, null));
     }
 }

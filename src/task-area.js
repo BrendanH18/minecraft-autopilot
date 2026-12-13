@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { positionSchema } from './protocol.js';
+import { heldCount } from './building.js';
 
 // The restricted lease has its own acquire verb. An older bridge must refuse it before the first move.
 const axes = ['x', 'y', 'z'];
@@ -20,6 +21,10 @@ const schema = z
     storage: cell.optional(),
     station: cell.optional(),
     build: z.array(cell).min(1).max(64).optional(),
+    batches: z
+      .array(z.string().regex(/^(collect|withdraw|deposit|craft|smelt|build):minecraft:[a-z0-9_]+:[1-9][0-9]?$/))
+      .max(16),
+    fuel: z.enum(['minecraft:oak_log', 'minecraft:oak_planks', 'minecraft:coal']).optional(),
   })
   .strict();
 
@@ -61,6 +66,8 @@ export function taskArea(input, state) {
   if (!state.home || !sameBlock(blockOf(state.home), scope.home))
     throw new Error('Save home and preview again. The task must use the original home.');
   if (!insideWalk(scope, state.player?.position)) throw new Error('Move inside the task radius around home.');
+  const distance = (p) => Math.hypot(p.x - scope.home.x, p.y - scope.home.y, p.z - scope.home.z);
+  if (distance(state.player.position) > 2) throw new Error('Start within two blocks of the original home.');
   if (scope.plot) {
     const { min, max } = scope.plot;
     if (axes.reduce((n, k) => n * (max[k] - min[k] + 1), 1) > 4096)
@@ -69,13 +76,37 @@ export function taskArea(input, state) {
       throw new Error('The gathering plot extends outside the task radius.');
   }
   for (const p of [scope.storage, scope.station, ...(scope.build ?? [])].filter(Boolean)) {
+    if (distance(p) > 12) throw new Error('Keep storage, workstations and the shed within 12 blocks of home.');
     if (!insideWalk(scope, p) || !editable(scope, p))
       throw new Error(`Block ${p.x},${p.y},${p.z} is protected or outside the task radius.`);
   }
   return scope;
 }
 
+export function smeltingStock(inventory, reserve = {}, fuel, inputCount) {
+  return ['minecraft:oak_log', 'minecraft:oak_planks', 'minecraft:coal']
+    .filter((name) => !fuel || name === fuel || name === 'minecraft:oak_log')
+    .map((name) => ({
+      name,
+      count: Math.min(
+        fuel && name === 'minecraft:oak_log' && fuel !== name ? inputCount : Infinity,
+        Math.max(0, heldCount(inventory, name) - (reserve[name] ?? 0)),
+      ),
+    }));
+}
+
+export function taskBatch(action) {
+  if (!['collect', 'withdraw', 'deposit', 'craft', 'smelt', 'build'].includes(action.type)) return null;
+  return `${action.type}:${action.item ?? action.block}:${action.count ?? action.cells?.length}`;
+}
+
 export function requireTaskAction(scope, action) {
+  const batch = taskBatch(action);
+  if (batch && batch !== scope.batches[0]) throw new Error('Action or amount outside task permissions.');
+  checkTarget(scope, action);
+  if (batch) scope.batches.shift();
+}
+function checkTarget(scope, action) {
   switch (action.type) {
     case 'collect':
       if (scope.plot && action.block === 'minecraft:oak_log') return;

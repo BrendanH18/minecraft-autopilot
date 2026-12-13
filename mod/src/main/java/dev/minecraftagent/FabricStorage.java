@@ -266,7 +266,7 @@ final class FabricStorage {
      */
     void beginSmelt(String identity, SmeltingRecipes.Recipe recipe, int count) {
         reset(identity, Mode.SMELT, null, count);
-        smelting = new FabricSmelting(client, recipe, count);
+        smelting = new FabricSmelting(client, recipe, count, area == null ? null : area.fuel());
         BlockPos furnace = nearest(Blocks.FURNACE);
         if (furnace == null) {
             placeHeld(Items.FURNACE, SmeltingRecipes.noFurnace(recipe.output()));

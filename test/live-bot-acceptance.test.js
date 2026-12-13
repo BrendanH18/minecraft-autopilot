@@ -3764,3 +3764,33 @@ test('a failed packaged smoke check fails the scenario, and a bad archive stops 
   assert.equal(refused.scenarios[0].status, 'skipped');
   assert.equal(refused.packaged.archiveSha256, null);
 });
+
+test('player chores, panel and model trials stay opt-in and bound to their backends', () => {
+  const all = ['--backend', 'fabric', '--all'];
+  const ids = (flags) => parseOptions(flags).scenarios.map((s) => s.id);
+  assert.ok(!ids(all).some((id) => id.startsWith('task-') || id.startsWith('fabric-store-model')));
+  const optIn = ids([...all, '--experimental']);
+  const fast = ids(['--fast', '--experimental']);
+  for (const id of ['task-logs', 'task-blocked', 'task-tools', 'task-guard', 'task-shed']) {
+    assert.ok(optIn.includes(id));
+    assert.ok(fast.includes(id));
+  }
+  for (const id of ['task-guard-30m', 'task-stack', 'task-charcoal']) {
+    assert.ok(optIn.includes(id));
+    assert.ok(!fast.includes(id));
+  }
+  for (const id of [
+    'task-panel',
+    'task-panel-stop',
+    'fabric-store-model',
+    'fabric-store-model-f8',
+    'fabric-store-model-blocked',
+  ]) {
+    assert.ok(optIn.includes(id));
+    assert.throws(() => parseOptions(['--scenario', id]), /only with --backend fabric/);
+  }
+  const model = buildPlan(parseOptions(['--backend', 'fabric', '--scenario', 'fabric-store-model'])).scenarios[0];
+  assert.ok(model.willSkip);
+  assert.match(model.actions.join(' '), /--verify-deposit oak_log:8/);
+  assert.ok(model.verify.some((cmd) => cmd.endsWith(' Items')));
+});

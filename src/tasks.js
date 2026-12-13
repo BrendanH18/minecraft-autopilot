@@ -123,11 +123,13 @@ async function guardHome(plan, { read, execute, signal, progress, report }) {
     record.minHealth = Math.min(record.minHealth, health);
     record.minHunger = Math.min(record.minHunger, hunger);
     record.furthest = Math.max(record.furthest, away);
-    if (health < 12 || away > 2 || state.threats?.some((t) => t.distance <= 5)) {
-      if (away > 2 && !state.recovering) await execute({ type: 'home' });
+    if (state.timeOfDay !== undefined) record.lastTimeOfDay = state.timeOfDay;
+    if (health < 12 || away > 2 || state.threats?.some((t) => t.distance <= 5 && t.visible !== false)) {
+      if (!state.recovering) await execute({ type: 'home' });
       throw new Error('Guard interrupted by low health, danger or displacement. Check your shelter.');
     }
-    if (hunger < 7 || !hasFood(state.inventory)) throw new Error('Guard needs food in inventory.');
+    if (hunger < 7 || (hunger <= 16 && !hasFood(state.inventory)))
+      throw new Error('Hunger is low. Bring food before restarting the guard.');
     if (!state.recovering) {
       if (hunger <= 16) await execute({ type: 'eat' });
       if (record.seconds >= nextCheck || record.seconds >= seconds) {
@@ -190,12 +192,16 @@ export async function runTask(
   };
   try {
     signal.throwIfAborted();
-    await adapter.acquire({ task: plan.area, ticket, signal });
+    await adapter.acquire({ task: plan.area, ticket, signal, controlEpoch: plan.controlEpoch });
     acquired = true;
     const start = await read();
     if (!isDeepStrictEqual(plan, planTask(goal, options, start)) || changes(initial.inventory, start.inventory).length)
       throw new Error('Player or inventory changed during takeover. Preview again.');
-    if (start.player.health < 12 || start.player.hunger < 7 || start.threats?.some((t) => t.distance <= 5))
+    if (
+      start.player.health < 12 ||
+      start.player.hunger < 7 ||
+      start.threats?.some((t) => t.distance <= 5 && t.visible !== false)
+    )
       throw new Error('Move to safety, eat and recover before starting a task.');
     if (plan.area.build) await checkShed(execute, plan, false);
     if (plan.area.station) {
@@ -264,6 +270,9 @@ export async function runTask(
     report.manualControl = !!(samePlayer(after, plan) && after.mode === 'manual' && !after.stopping);
     if (samePlayer(after, plan) && Array.isArray(after.inventory)) {
       report.inventoryChanges = changes(initial.inventory, after.inventory);
+      const contents = after.containers?.find((c) => sameBlock(c, plan.area.storage))?.items;
+      if (storageBefore && contents && !report.storageChanges)
+        report.lastObservedStorageChanges = changes(storageBefore, contents);
       report.position = after.player.position;
     }
     if (!report.manualControl) {
@@ -272,7 +281,7 @@ export async function runTask(
     }
     if (report.status !== 'verified' && acquired)
       report.notice =
-        'Check the last action and inventory before retrying. Items or placed blocks may remain in the world.';
+        'Check inventory, storage and the last action before retrying. Withdrawn items, furnace contents or placed blocks may remain.';
   }
   return report;
 }

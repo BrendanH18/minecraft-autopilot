@@ -10,6 +10,7 @@ import {
 import { recoveryScenarios } from './recovery-scenarios.js';
 import { smeltScenarios } from './smelt-scenarios.js';
 import { buildScenarios } from './build-scenarios.js';
+import { taskScenarios } from './task-scenarios.js';
 import { ESCAPE_MS, STALL_MS } from '../../src/stuck-watch.js';
 
 // Superflat 1.21.1: bedrock -64, dirt -63..-62, grass -61; players stand at y = -60.
@@ -3021,6 +3022,7 @@ export const scenarios = [
       'mode manual',
     ],
   },
+  ...taskScenarios,
   ...smeltScenarios,
   ...buildScenarios,
 ];

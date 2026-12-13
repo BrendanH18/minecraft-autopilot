@@ -5,6 +5,16 @@ chest, come back to their original shelter, and resume play. The player can
 interrupt any step, including a slow model decision. If a chest fills or a
 path fails, the player needs to know what changed and what remains.
 
+**Where we are.** The experimental Fabric panel and the `task` command run
+five specific chores. Start with the eight-log run below. The general planner
+still works separately. Neither mode can promise unattended survival. Use a
+copy of your world and stay close enough to take back control.
+
+- [Run a chore in Minecraft](#run-a-chore-in-minecraft)
+- [Try the workshop without Minecraft](#try-the-workshop-without-minecraft)
+- [Choose materials and boundaries](#choose-materials-and-boundaries)
+- [Check the result](#check-the-result)
+
 ## 1. Keep one release candidate stable
 
 Keep the Minecraft Java 1.21.1 preview separate from development of new tasks.
@@ -30,26 +40,123 @@ Headless runs are rehearsals. No new release gates apply to smelting or building
 
 ## 2. Make a task safe to start, interrupt and inspect
 
-Start in a copy of a world. Give the player control of which blocks can change,
-which inventory and storage can be used and where the agent can go. Show the
-plan before it takes control. Use a saved shelter, a small work area and an
-explicit storage destination. Reject requests that cannot be kept inside the
-selected limits. Avoid guessing which logs belong to the player's house.
+### Run a chore in Minecraft
 
-Let the player enter a task in the game, reuse an earlier task, check health,
-food and progress, and take back control. Show the outcome, the remaining work
-and any uncertainty about actions already sent to the server. A late reply
-must never start a new session.
+1. Start Minecraft Java 1.21.1 with the Fabric mod built from the same revision
+   as the CLI. [Attach to your running profile](../README.md#install-the-fabric-mod)
+   and run `npm start -- play` in a terminal. Leave the helper running.
+   It waits for requests without taking control. No model is required.
+2. Stand on a solid block at the shelter. Open **F7**, click **Set home here**
+   and select **Logs**. This saves a waypoint for this player, world and dimension.
+   Check the request says “Gather and store 8 oak logs”.
+3. Give the coordinates of one single chest or barrel and two opposite corners
+   enclosing at least eight reachable oak logs. Use whole block coordinates
+   `x,y,z`. The **+** beside a field copies the block you were looking at
+   when you opened the panel. Close it, look at the next block and reopen it
+   to keep marking. A plot includes both corners. Exclude any wood you want
+   left alone. The agent cannot tell a house from a tree.
+4. Return within two blocks of home. Press **Enter** for a preview. Read the
+   costs and the blocks that can change. Scroll with the wheel or arrow keys.
+   The helper checks the chest, workstation and site in the world after you
+   start. Previewing cannot move your character or open a chest.
+5. Select **Start** (Ctrl+Enter, Command+Enter on macOS). Watch progress, health
+   and hunger on the HUD. **F8** takes control back even while a request is
+   queued. Use your configured takeover binding if you changed it. Opening
+   the pause menu or inventory also stops a running task. A separate terminal
+   can run `npm start -- stop`.
+6. Reopen **F7** to see the result and remaining work. Edit the last request
+   to repeat it. Drafts last only in the current game session. Another world,
+   a different character, a stop or an expired request invalidates a pending
+   start. Preview again to get a new approval.
+
+If the helper is missing, the preview button stays disabled. Check the
+attachment and run one helper per game. The panel stays live while you edit,
+so use a safe location. Movement keys alone do not take back control.
+
+### Try the workshop without Minecraft
+
+From an installed checkout, run this in the first terminal and leave it running.
+
+```sh
+npm start -- demo --scenario workshop
+```
+
+In a second terminal, preview a request against the simulated chest and trees.
+
+```sh
+npm start -- task "Gather and store 8 oak logs" \
+  --storage 3,64,3 --plot 6,64,4:9,67,7
+```
+
+The preview prints the steps, quantities and an approval code. Read it, then
+repeat the same command with the `startWith` flags, replacing `CODE` below.
+
+```sh
+npm start -- task "Gather and store 8 oak logs" \
+  --storage 3,64,3 --plot 6,64,4:9,67,7 --run --approve CODE
+```
+
+Look for `verified`, a storage gain of 8 oak logs and `manualControl: true`.
+A changed plan, a stop or an intervening lease invalidates the code.
+Restart the workshop between examples to restore the original supplies.
+Use `--json` before `task` for machine-readable output. The same command
+works against an attached Fabric client or server bot with suitable coordinates.
+
+### Choose materials and boundaries
+
+| Request | Workshop flags | What the task may spend or change |
+| --- | --- | --- |
+| Gather and store 64 oak logs and return home | `--storage 3,64,3 --plot 6,64,4:9,67,7` | Break at most the requested number of oak logs, from 1 to 64. Store that many. Bring an axe for speed. |
+| Replenish my stone tools | `--storage 3,64,3 --station 2,64,1` | Make the missing stone pickaxe, axe and shovel at the selected table. Damaged tools count as present. Starting with none costs seven cobblestone and six sticks. One oak log makes enough planks for eight sticks. |
+| Make 16 charcoal | `--storage 3,64,3 --station 2,64,-1` | Smelt 1–16 oak logs in an empty plain furnace. Review the fuel choice of coal, oak planks or extra oak logs. Existing charcoal is never fuel for this request. |
+| Build a small storage shed | `--storage 3,64,3 --at=-5,64,0` | Spend 38 cobblestone. From the lowest north-west corner, build four blocks east by four south, three high, on a flat full-block floor. Leave a two-block-high north opening and a 2×2 interior. Supply your own door and chest. |
+| Guard for 30 minutes | No extra flags | Monitor a prepared shelter for 1–3600 seconds or 1–60 minutes. Carry supported food. The guard eats, attempts to return home on danger or displacement and stops for you to check. It cannot fight, repair the shelter or guarantee safety. |
+
+Use the exact requests above as a starting point. Unsupported instructions
+stop at preview. Counts and recipe batches come from code. These tasks never
+fall through to a model when they cannot parse the whole request.
+
+- The default walking area is a square around the saved home block. Set
+  `--radius` from 6 to 64, default 24. Both horizontal block offsets must
+  stay strictly below the radius. The boundary stops control if reached.
+  It cannot prevent knockback, falling, overshoot or incidental changes such
+  as trampling farmland. Avoid edges and leave a clear walking route.
+- The harvest box covers at most 4,096 cells. `--protect x,y,z:x,y,z`
+  excludes cells from task harvest, construction and direct storage or station
+  use. It allows walking through the area. Mark one box in F7 or up to eight
+  with repeated CLI flags. Keep floors, roofs, supports and builds out of the plot.
+- Keep all storage, workstations and shed cells within 12 blocks of home.
+  Use a single untrapped chest or barrel and an existing crafting table or
+  furnace. The task uses held supplies first. A plot can supply missing logs,
+  otherwise the selected container can supply logs, coal and cobblestone.
+  When you only supply a plot, the charcoal task can craft its own plank fuel.
+- Use `--keep oak_log:4` on the CLI to reserve four held logs. Repeat for
+  `oak_planks`, `stick`, `cobblestone` or `coal`. The task can consume food,
+  change equipped items and wear out a tool. Different stacks of the same
+  material, including renamed items, are interchangeable. Put valuables away.
+- Guard checks for a solid floor under the saved feet block, two air blocks
+  and a solid roof two to four blocks above the feet. Save home off carpets
+  and slabs. Check the walls yourself. Shelter is rechecked every 15 seconds.
+  Low health, a visible threat within five blocks, displacement or running
+  short of food while hungry can end the watch early.
+- `--minutes` sets a positive limit up to 120 minutes. The default is ten
+  minutes, or the requested watch rounded up to minutes plus two. Leave
+  enough time for gathering by hand, smelting and the walk back.
+
+### Check the result
+
+A completed action alone cannot establish success. The task checks the
+character, dimension, position, inventory and any required blocks or newly
+opened storage. A receipt lists completed steps and changes to your items.
+On a stop, check the last observed contents, the furnace and any partial build.
+A transfer sent to the server can still settle. No automatic rollback or
+restart occurs. Inspect the world before approving a retry.
 
 ## 3. Target tasks for development and verification
 
-These are proposed trials. Building uses at most 64 held, allowlisted blocks
-per action. Guard relies on food, retreat and a shelter the player prepared.
-
-Translate supported requests into a plan and explicit completion checks. Let
-code compute quantities, shortages and recipe batches. Re-read the world along
-the way. Replan only within the original permissions. Unsupported requests
-should stop with a useful explanation.
+These are the test cases for the five requests. Building still uses at most
+64 held, allowlisted blocks per action. The [live trials](LIVE-ACCEPTANCE.md#player-task-trials)
+exercise success, refusal and interruption separately.
 
 | Example request | Independent success check | Failure to exercise |
 | --- | --- | --- |

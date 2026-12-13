@@ -80,6 +80,10 @@ public final class AgentController {
     private final FabricBuilding building;
     private TaskArea taskArea;
     private TaskHarvest harvest;
+    final TaskInbox inbox = new TaskInbox(System::nanoTime);
+    private ClientWorld taskWorld;
+    private ClientPlayerEntity taskPlayer;
+    private String controlEpoch = UUID.randomUUID().toString();
     private JsonObject job;
     private JsonObject action;
     private long jobStarted;
@@ -126,6 +130,13 @@ public final class AgentController {
         switch (path) {
             case "/v1/state":
                 return snapshot();
+            case "/v1/tasks": {
+                JsonObject response = inbox.handle(body);
+                if ("report".equals(string(body, "action")) && client.player != null)
+                    client.player.sendMessage(
+                            Text.literal("Autopilot: " + inbox.status() + " (F7 for details)"), false);
+                return response;
+            }
             case "/v1/stop":
                 release("Emergency stop requested.");
                 return ok();
@@ -148,7 +159,19 @@ public final class AgentController {
                                         homes.get(identity()),
                                         TaskHarvest.cell(client.player.getBlockPos()))
                                 : null;
+                        String ticket = body.has("ticket") ? string(body, "ticket") : null;
+                        if (area != null
+                                && client.player.squaredDistanceTo(
+                                                area.home().x(),
+                                                area.home().y(),
+                                                area.home().z())
+                                        > 4)
+                            throw new IllegalStateException("Start within two blocks of the original home.");
+                        if (area != null && !controlEpoch.equals(string(body, "controlEpoch")))
+                            throw new IllegalStateException("Control changed. Preview again.");
+                        inbox.requireApproval(ticket, area != null ? body.getAsJsonObject("task") : null);
                         lease.acquire(id);
+                        inbox.acquired(ticket);
                         taskArea = area;
                         storage.restrict(area);
                         controlledWorld = client.world;
@@ -315,6 +338,7 @@ public final class AgentController {
                     case "wait" -> (long) (wait * 1e9) + 5_000_000_000L;
                     case "smelt" -> SmeltingRecipes.budgetNanos(count);
                     case "build" -> BuildingRules.budgetNanos(cells.size());
+                    case "collect" -> taskArea == null ? 180_000_000_000L : 180_000_000_000L + count * 5_000_000_000L;
                     default -> 180_000_000_000L;
                 });
         destination = goal;
@@ -393,6 +417,18 @@ public final class AgentController {
 
     /** Check on requests as well as ticks, before an old lease can submit more work. */
     private void checkControl() {
+        if (client.world != taskWorld || client.player != taskPlayer) {
+            taskWorld = client.world;
+            taskPlayer = client.player;
+            controlEpoch = UUID.randomUUID().toString();
+            inbox.reset();
+        }
+        inbox.tick();
+        if (inbox.pending()
+                && (client.player == null
+                        || client.player.isDead()
+                        || (client.currentScreen != null && !(client.currentScreen instanceof TaskScreen))))
+            inbox.cancel("Task cancelled before takeover.");
         storage.maintain();
         // An interrupted build's report is final once its last placement settles; no new job starts before then.
         String settled = building.maintain(System.nanoTime());
@@ -598,8 +634,8 @@ public final class AgentController {
                         if (!harvest.tick(now, have))
                             beginReturn(
                                     now,
-                                    CollectionReturn.failed(
-                                            "No more reachable oak logs or edits left in the selected plot."));
+                                    new CollectionReturn(
+                                            "No more reachable oak logs or edits left in the selected plot.", true));
                     } catch (RuntimeException e) {
                         beginReturn(now, CollectionReturn.failed(JobMessages.failureReason(e)));
                     }
@@ -938,6 +974,33 @@ public final class AgentController {
         return lease.active();
     }
 
+    boolean canTakeBack() {
+        return hasControl() || inbox.pending();
+    }
+
+    String taskHome(boolean save) {
+        requireLivingPlayer();
+        if (save) {
+            if (canTakeBack()) throw new IllegalStateException("Stop the current task first.");
+            try {
+                homes.save(identity(), position(client.player.getBlockPos()));
+                controlEpoch = UUID.randomUUID().toString();
+            } catch (java.io.IOException e) {
+                return "Could not save home.";
+            }
+        }
+        var home = homes.get(identity());
+        return home == null ? "Home needed" : "Home " + home.get("x") + "," + home.get("y") + "," + home.get("z");
+    }
+
+    String taskStatus() {
+        if (inbox.phase() == TaskInbox.Phase.QUEUED) return inbox.status();
+        if (!taskActive()) return "";
+        if (eating || recovering) return survivalMessage;
+        if (running()) return job.get("message").getAsString();
+        return inbox.progress().isEmpty() ? "Autopilot is checking the task" : inbox.progress();
+    }
+
     boolean taskActive() {
         return lease.active() && taskArea != null;
     }
@@ -965,6 +1028,9 @@ public final class AgentController {
     }
 
     public void release(String message) {
+        controlEpoch = UUID.randomUUID().toString();
+        if (inbox.pending()) inbox.cancel(message);
+        else inbox.released(message);
         if (!lease.active()) return; // Do not interfere with manual play or a user's own Baritone session.
         lease.release();
         survivalMessage = message;
@@ -1109,6 +1175,11 @@ public final class AgentController {
 
     public JsonObject snapshot() {
         JsonObject state = new JsonObject();
+        state.addProperty("controlEpoch", controlEpoch);
+        state.addProperty("taskScreen", client.currentScreen instanceof TaskScreen);
+        state.addProperty("taskPhase", inbox.phase().name());
+        state.addProperty("taskHelper", inbox.connected());
+        if (inbox.phase() == TaskInbox.Phase.REPORT) state.addProperty("taskResult", inbox.status());
         state.addProperty("protocol", 1);
         state.addProperty("backend", "fabric");
         state.addProperty("connected", client.player != null && client.world != null);
@@ -1154,6 +1225,7 @@ public final class AgentController {
                 threat.addProperty(
                         "type", Registries.ENTITY_TYPE.getId(entity.getType()).toString());
                 threat.addProperty("distance", entity.distanceTo(client.player));
+                threat.addProperty("visible", client.player.canSee(entity));
                 threat.addProperty("x", entity.getX());
                 threat.addProperty("y", entity.getY());
                 threat.addProperty("z", entity.getZ());

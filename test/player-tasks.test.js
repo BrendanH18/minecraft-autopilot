@@ -7,7 +7,9 @@ import { Harness } from '../src/harness.js';
 import { DemoDriver } from '../src/demo-driver.js';
 import { startBridge } from '../src/bridge-server.js';
 import { heldCount } from '../src/building.js';
-import { planTask, parseTask } from '../src/task-plan.js';
+import { approvalCode, planTask, parseTask } from '../src/task-plan.js';
+import { readDraft, planLines } from '../src/play.js';
+import { requireTaskAction } from '../src/task-area.js';
 import { runTask } from '../src/tasks.js';
 import { testDirectory } from './helpers.js';
 
@@ -170,7 +172,7 @@ for (const [goal, settings] of [
     if (result.plan.tools) for (const name of result.plan.tools) assert.equal(heldCount(driver.inventory, name), 1);
     if (result.plan.criteria.smelt) assert.equal(heldCount(driver.inventory, 'minecraft:charcoal'), 16);
     if (result.plan.criteria.build) {
-      assert.equal(result.plan.area.build.length, 23);
+      assert.equal(result.plan.area.build.length, 38);
       assert.equal(driver.blockAt({ x: -4, y: 64, z: 0 }).name, 'minecraft:air');
       assert.equal(driver.blockAt({ x: -4, y: 66, z: 1 }).name, 'minecraft:cobblestone');
     }
@@ -191,4 +193,149 @@ test('occupied sites, missing stations, insufficient stock and missing roofs sto
     assert.match(report.reason, reason);
     assert.deepEqual(report.inventoryChanges, []);
   }
+});
+
+test('a preview binds the exact amounts, location, fuel and control session, even before the first move', async (t) => {
+  const { adapter, harness } = await fixture(t);
+  const state = await adapter.observe();
+  const preview = planTask(gather, options, state);
+  const code = approvalCode(preview);
+  assert.match(code, /^[0-9a-f]{20}$/);
+  assert.equal(approvalCode(planTask(gather, options, await adapter.observe())), code);
+  for (const plan of [
+    planTask('Gather and store 8 oak logs', options, state),
+    planTask(gather, { ...options, storage: '4,64,4' }, state),
+    planTask(gather, { ...options, protect: ['6,64,4:6,64,4'] }, state),
+  ])
+    assert.notEqual(approvalCode(plan), code);
+  const smelt = { station: '2,64,-1', storage: options.storage };
+  const fuel = planTask('make 3 charcoal', smelt, state);
+  state.inventory.push({ name: 'minecraft:oak_planks', count: 4 });
+  assert.notEqual(approvalCode(fuel), approvalCode(planTask('make 3 charcoal', smelt, state)));
+  harness.request('/v1/stop');
+  assert.notEqual(approvalCode(planTask(gather, options, await adapter.observe())), code);
+  await assert.rejects(adapter.acquire({ task: preview.area, controlEpoch: preview.controlEpoch }), /Control changed/);
+  await assert.rejects(runTask(adapter, gather, options, { approved: preview }), /plan changed/);
+  assert.equal(harness.observe().mode, 'manual');
+});
+
+test('the bridge consumes each batch once and rejects attempts to change amounts or order', () => {
+  const { area, steps } = planTask(gather, options, workshop().observe());
+  const action = (type) => steps.find((step) => step.action.type === type).action;
+  const collect = action('collect'),
+    deposit = action('deposit');
+  assert.throws(() => requireTaskAction(area, deposit), /amount/);
+  assert.throws(() => requireTaskAction(area, { ...collect, count: 1 }), /amount/);
+  requireTaskAction(area, collect);
+  assert.throws(() => requireTaskAction(area, collect), /amount/);
+  requireTaskAction(area, deposit);
+  assert.throws(() => requireTaskAction(area, deposit), /amount/);
+});
+
+test('the task form includes all permitted blocks and costs and keeps a distant workstation in reach', () => {
+  const { goal, options: form } = readDraft({
+    goal: 'Replenish my stone tools',
+    storage: '-10,64,0',
+    station: '10,64,0',
+    protectStart: '2,64,9',
+    protectEnd: '3,64,9',
+    radius: '20',
+  });
+  const state = workshop().observe();
+  const plan = planTask(goal, form, state);
+  const rows = planLines(plan).join('\n');
+  for (const message of [
+    '-10,64,0',
+    '10,64,0',
+    '2,64,9 to 3,64,9',
+    'Withdraw 7 cobblestone',
+    '1 oak log',
+    '3 cobblestone',
+    'Damaged tools',
+  ])
+    assert.ok(rows.includes(message), message);
+  assert.equal(plan.steps.filter((step) => step.action.type === 'home').length, 3);
+  assert.throws(() => readDraft({ goal, plotStart: '1,2,3' }), /both corners/);
+  assert.throws(() => planTask(goal, { ...form, station: '20,64,0' }, state), /12 blocks/);
+  state.player.position.x = 3;
+  assert.throws(() => planTask(goal, form, state), /two blocks/);
+});
+
+test('other wood and stone, saved fuel and existing charcoal are left alone', async (t) => {
+  const { driver, adapter } = await fixture(t);
+  const names = [
+    'birch_log',
+    'spruce_planks',
+    'blackstone',
+    'cobbled_deepslate',
+    'charcoal',
+    'coal',
+    'oak_log',
+    'oak_planks',
+  ];
+  for (const name of names)
+    driver.inventory.push({ name: `minecraft:${name}`, slot: driver.inventory.length, count: 4 });
+  const keep = ['oak_log:4', 'oak_planks:4', 'coal:4'];
+  for (const [goal, station] of [
+    ['make 3 charcoal', '2,64,-1'],
+    ['make stone tools', '2,64,1'],
+  ]) {
+    const report = await runTask(adapter, goal, { storage: options.storage, station, keep });
+    assert.equal(report.status, 'verified', report.reason);
+    for (const name of names)
+      assert.equal(heldCount(driver.inventory, `minecraft:${name}`), name === 'charcoal' ? 7 : 4, name);
+  }
+  assert.throws(() => planTask(gather, { ...options, keep: ['bread:1'] }, driver.observe()), /Food/);
+  const toolPlan = planTask('Replenish my stone tools', {}, driver.observe());
+  assert.match(toolPlan.steps[0].title, /without crafting/);
+});
+
+test('plot charcoal budgets only the oak shortfall for input and plank fuel', () => {
+  const state = workshop().observe();
+  state.inventory.push({ name: 'minecraft:oak_log', count: 6 }, { name: 'minecraft:charcoal', count: 16 });
+  const plan = planTask('make 8 charcoal', { plot: options.plot, station: '2,64,-1' }, state);
+  assert.equal(
+    plan.steps.filter((step) => step.action.type === 'collect').reduce((n, step) => n + step.action.count, 0),
+    4,
+  );
+  assert.equal(plan.area.fuel, 'minecraft:oak_planks');
+});
+
+test('guard can eat the last bread and ignores an occluded mob, then stops when a visible threat arrives', async (t) => {
+  const { adapter, driver } = await fixture(t);
+  driver.inventory[0].count = 1;
+  driver.player.hunger = 15;
+  driver.threats = [{ type: 'minecraft:zombie', x: 3, y: 64, z: 0, visible: false }];
+  const report = await runTask(adapter, 'Guard for 1 second');
+  assert.equal(report.status, 'verified', report.reason);
+  assert.equal(driver.player.hunger, 20);
+  assert.equal(heldCount(driver.inventory, 'minecraft:bread'), 0);
+  driver.inventory[0].count = 1;
+  const interrupted = await runTask(
+    adapter,
+    'Guard for 20 seconds',
+    {},
+    {
+      progress(message) {
+        if (message.startsWith('Guarding at home')) driver.threats[0].visible = true;
+      },
+    },
+  );
+  assert.equal(interrupted.status, 'stopped');
+  assert.match(interrupted.reason, /danger/);
+  assert.equal(interrupted.manualControl, true);
+});
+
+test('partial work reports changes to the selected chest and outstanding work', async (t) => {
+  const { adapter, driver } = await fixture(t);
+  const execute = driver.execute.bind(driver);
+  driver.execute = (action, opts) => {
+    if (action.type === 'craft') throw new Error('Lost crafting table.');
+    return execute(action, opts);
+  };
+  const report = await runTask(adapter, 'Make stone tools', { station: '2,64,1', storage: options.storage });
+  assert.equal(report.status, 'stopped');
+  assert.equal(report.lastObservedStorageChanges.find((s) => s.name === 'minecraft:cobblestone').delta, -7);
+  assert.match(report.notice, /storage/);
+  assert.match(report.remaining.join(' '), /pickaxe/);
 });

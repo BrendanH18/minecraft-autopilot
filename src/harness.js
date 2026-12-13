@@ -26,6 +26,7 @@ export class Harness {
   constructor(driver, { now = Date.now, leaseMs = 8000, jobTimeoutMs = 180_000 } = {}) {
     this.driver = driver;
     this.now = now;
+    this.controlEpoch = randomUUID();
     this.leaseMs = leaseMs;
     this.jobTimeoutMs = jobTimeoutMs;
     this.owner = null;
@@ -59,6 +60,7 @@ export class Harness {
     );
     return {
       protocol: 1,
+      controlEpoch: this.controlEpoch,
       ...this.driver.observe(),
       mode: this.owner ? 'agent' : 'manual',
       stopping,
@@ -173,6 +175,7 @@ export class Harness {
   }
 
   release(message = 'Agent session ended.') {
+    this.controlEpoch = randomUUID();
     this.cancel(message);
     this.driver.setControlled?.(false);
     this.area = null;
@@ -193,8 +196,10 @@ export class Harness {
       case '/v1/actions':
         return this.start(body.leaseId, body.action);
       case '/v1/control':
-        if (body.action === 'acquire_task')
+        if (body.action === 'acquire_task') {
+          if (body.controlEpoch !== this.controlEpoch) throw new Error('Control changed. Preview again.');
           return this.acquire(body.leaseId, taskArea(body.task, this.driver.observe()));
+        }
         if (body.action === 'acquire') return this.acquire(body.leaseId);
         if (body.action === 'heartbeat') return this.heartbeat(body.leaseId);
         if (body.action === 'release') {

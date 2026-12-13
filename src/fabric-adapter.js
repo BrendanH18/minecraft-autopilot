@@ -44,7 +44,7 @@ export class FabricAdapter {
     return this.request('/v1/state');
   }
 
-  async acquire({ task, ticket, signal } = {}) {
+  async acquire({ task, ticket, signal, controlEpoch } = {}) {
     signal?.throwIfAborted();
     if (this.closed) throw new Error('Adapter is closed.');
     if (this.releaseTask) throw new Error('Control is still being released.');
@@ -75,7 +75,7 @@ export class FabricAdapter {
           // Await confirmation so a late reply can be released explicitly after shutdown.
           await this.request(
             '/v1/control',
-            task ? { action: 'acquire_task', leaseId, task, ticket } : { action: 'acquire', leaseId },
+            task ? { action: 'acquire_task', leaseId, task, ticket, controlEpoch } : { action: 'acquire', leaseId },
           );
           signal?.throwIfAborted();
           if (generation !== this.generation || this.closed) throw new Error('Control acquisition was cancelled.');

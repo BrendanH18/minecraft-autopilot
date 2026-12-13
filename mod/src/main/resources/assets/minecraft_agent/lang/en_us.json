@@ -1,4 +1,5 @@
 {
   "key.minecraft_agent.take_back": "Return control to me",
+  "key.minecraft_agent.tasks": "Open Autopilot tasks",
   "category.minecraft_agent": "Minecraft Agent"
 }

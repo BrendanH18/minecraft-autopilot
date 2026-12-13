@@ -1,0 +1,314 @@
+// These opt-in runs exercise the public command against both game clients. Success comes from independent
+// server reads. Keep the expected shape and material counts here so a planner regression cannot grade itself.
+import { setTimeout as delay } from 'node:timers/promises';
+import { bridgeItemTotals, distance, itemTotals, sameTotals } from './nbt-parse.js';
+
+const key = ({ x, y, z }) => `${x},${y},${z}`;
+const pos = (p) => key(p).replaceAll(',', ' ');
+const log = 'minecraft:oak_log';
+const cobble = 'minecraft:cobblestone';
+const coal = 'minecraft:coal';
+const cases = [
+  ['logs', 'Gather and store 8 oak logs and return home'],
+  ['blocked', 'Gather and store 8 oak logs and return home'],
+  ['tools', 'Replenish my stone tools'],
+  ['charcoal', 'Make 16 charcoal'],
+  ['shed', 'Build a small storage shed'],
+  ['guard', 'Guard for 8 seconds'],
+  ['stack', 'Gather and store 64 oak logs and return home'],
+  ['guard-30m', 'Guard for 30 minutes'],
+];
+
+function fixture({ bot, lane }, kind, goal) {
+  const x = 96 + 64 * lane;
+  const p = (dx, dz = 0, dy = 0) => ({ x: x + dx, y: -60 + dy, z: dz });
+  const start = p(0.5, 0.5);
+  const chest = p(2, -1),
+    station = p(2, 2),
+    near = p(-1, 2),
+    outside = p(-2, -1),
+    protectedLog = p(4, 0);
+  const origin = p(3, -1);
+  const line = `${x - 16} -16 ${x + 16} 16`;
+  const clear = `fill ${pos(p(-10, -10))} ${pos(p(14, 10, 6))} air`;
+  const reset = [`clear ${bot}`, `effect clear ${bot}`];
+  const prepare = [...reset, `tp ${bot} ${pos(start)}`];
+  const commands = [`forceload add ${line}`, clear];
+  const cells = [],
+    args = [],
+    reads = [];
+  const guarding = kind.startsWith('guard');
+  if (!guarding) {
+    args.push('--storage', key(chest));
+    commands.push(
+      `setblock ${pos(chest)} minecraft:chest[facing=west]{Items:[{Slot:0b,id:"${cobble}",count:64},{Slot:1b,id:"${log}",count:16},{Slot:2b,id:"${coal}",count:2}]}`,
+      `setblock ${pos(near)} minecraft:barrel`,
+    );
+    reads.push(`data get block ${pos(near)} Items`);
+  }
+  if (['logs', 'stack', 'blocked'].includes(kind)) {
+    const far = p(12, 3, 1);
+    commands.push(
+      `fill ${pos(p(5))} ${pos(far)} ${log}`,
+      `setblock ${pos(outside)} ${log}`,
+      `setblock ${pos(protectedLog)} ${log}`,
+    );
+    if (kind === 'blocked') commands.push(`setblock ${pos(p(2, -1, 1))} minecraft:stone`);
+    prepare.push(`give ${bot} minecraft:iron_axe 1`, `give ${bot} ${log} 4`);
+    args.push('--plot', `${key(protectedLog)}:${key(far)}`, '--protect', `${key(protectedLog)}:${key(protectedLog)}`);
+    for (const point of [outside, protectedLog]) cells.push({ point, expected: log });
+  } else if (kind === 'tools' || kind === 'charcoal') {
+    commands.push(`setblock ${pos(station)} minecraft:${kind === 'tools' ? 'crafting_table' : 'furnace'}`);
+    args.push('--station', key(station));
+    if (kind === 'charcoal') reads.push(`data get block ${pos(station)} Items`);
+  } else if (kind === 'shed') {
+    args.push('--at', key(origin));
+    for (let dy = 0; dy < 3; dy++)
+      for (let dz = 0; dz < 4; dz++)
+        for (let dx = 0; dx < 4; dx++)
+          cells.push({
+            point: p(3 + dx, dz - 1, dy),
+            expected:
+              dy < 2 && ((dx === 1 && dz === 0) || ([1, 2].includes(dx) && [1, 2].includes(dz)))
+                ? 'minecraft:air'
+                : cobble,
+          });
+  } else {
+    commands.push(`fill ${pos(p(-2, -2, 3))} ${pos(p(2, 2, 3))} minecraft:stone`);
+    prepare.push(`give ${bot} minecraft:bread 8`);
+  }
+  return {
+    kind,
+    goal,
+    args,
+    points: { start, ...(!guarding && { chest, near, station }) },
+    cells,
+    fixture: commands,
+    prepare,
+    cleanup: [...reset, clear, `kill @e[type=item,x=${x},y=-60,z=0,distance=..32]`, `forceload remove ${line}`],
+    reads: [...reads, ...cells.map(({ point, expected }) => `execute if block ${pos(point)} ${expected}`)],
+  };
+}
+
+async function run(ctx, plan) {
+  const {
+    kind,
+    points: { start, chest, near, station },
+    goal,
+    args,
+  } = plan;
+  await ctx.step('save home from the original position', () => ctx.bridge.execute({ type: 'set_home' }));
+  await ctx.bridge.release();
+  const before = itemTotals(await ctx.server.inventory());
+  const command = ['--json', 'task', goal, ...args];
+  await ctx.step('preview with no control', async () => {
+    const { stdout, stderr, code } = await ctx.cli.run(command);
+    if (code !== 0) throw new Error(stderr || stdout);
+    const preview = JSON.parse(stdout);
+    ctx.check(
+      'preview leaves the player in control',
+      preview.status === 'preview' && (await ctx.bridge.observe()).mode === 'manual',
+    );
+    command.push('--approve', preview.approvalCode);
+    return preview.plan;
+  });
+  const duration = kind === 'guard-30m' ? 1800 : 8;
+  const result = await ctx.step('execute the previewed request once', async () => {
+    const child = ctx.cli.start([...command, '--run']);
+    const timer = new AbortController();
+    try {
+      const exit = await Promise.race([
+        child.exited,
+        delay(kind === 'guard-30m' ? 1980000 : 660000, null, { signal: AbortSignal.any([ctx.signal, timer.signal]) }),
+      ]);
+      if (!exit) throw new Error('Task did not release control by its deadline.');
+      if (!exit.stdout.trim()) throw new Error(exit.stderr || 'Missing CLI report.');
+      const report = JSON.parse(exit.stdout);
+      ctx.note('result', report);
+      const normal = kind !== 'blocked';
+      ctx.check(
+        'the command reports the expected outcome and confirms release',
+        report.status === (normal ? 'verified' : 'stopped') && report.manualControl && exit.code === (normal ? 0 : 1),
+        { status: report.status, code: exit.code, reason: report.reason },
+      );
+      return report;
+    } finally {
+      timer.abort();
+      await child.stop();
+    }
+  });
+  const state = await ctx.bridge.observe();
+  const after = itemTotals(await ctx.server.inventory());
+  const position = await ctx.server.position();
+  ctx.note('final', { position, before, after, job: state.job, mode: state.mode });
+  ctx.check(
+    'manual at the original home with server-confirmed inventory',
+    state.mode === 'manual' &&
+      !state.stopping &&
+      state.job?.status !== 'running' &&
+      distance(start, position) <= 2 &&
+      sameTotals(after, bridgeItemTotals(state.inventory)),
+    { position },
+  );
+  if (chest) {
+    const contents = itemTotals(await ctx.server.items(chest));
+    ctx.check('the other container is untouched', (await ctx.server.items(near)).length === 0);
+    const expected = { [log]: 16, [cobble]: 64, [coal]: 2 };
+    if (kind === 'blocked')
+      ctx.check(
+        'the blocked lid stops the task before collection',
+        sameTotals(before, after) && /open|block|lid/i.test(result.reason),
+      );
+    if (kind === 'logs' || kind === 'stack') {
+      expected[log] += kind === 'stack' ? 64 : 8;
+      ctx.check('new logs went into storage and existing inventory was kept', before[log] === after[log]);
+    }
+    if (kind === 'tools') {
+      expected[log]--;
+      expected[cobble] -= 7;
+      ctx.check(
+        'all three stone tools and two unused sticks are held',
+        ['axe', 'pickaxe', 'shovel'].every((tool) => after[`minecraft:stone_${tool}`] === 1) &&
+          after['minecraft:stick'] === 2,
+      );
+    }
+    if (kind === 'charcoal') {
+      expected[log] = 0;
+      expected[coal] = 0;
+      ctx.check(
+        '16 charcoal taken and no ingredients left in furnace',
+        after['minecraft:charcoal'] === 16 && (await ctx.server.items(station)).length === 0,
+      );
+    }
+    if (kind === 'shed') expected[cobble] -= 38;
+    ctx.check('server confirms the exact storage delta', sameTotals(expected, contents), { expected, contents });
+  } else
+    ctx.check(
+      'observed full guard duration with food and no damage',
+      result.guard?.seconds >= duration &&
+        result.guard.minHealth === 20 &&
+        result.guard.minHunger >= 12 &&
+        result.guard.samples >= duration * 0.75,
+      result.guard,
+    );
+  for (const { point, expected } of plan.cells)
+    ctx.check(`${key(point)} is ${expected}`, await ctx.server.testBlock(point, expected));
+}
+
+export const taskScenarios = cases.map(([kind, goal], i) => ({
+  id: `task-${kind}`,
+  lane: 150 + i,
+  title: `Bounded task: ${goal}${kind === 'blocked' ? ' (blocked lid)' : ''}`,
+  experimental: true,
+  longRunning: ['guard-30m', 'stack', 'charcoal'].includes(kind),
+  release: ['Experimental player task. No v0.1 release gate.'],
+  plan: (input) => fixture(input, kind, goal),
+  actions: (plan) => [
+    'set-home',
+    `task "${goal}" ${plan.args.join(' ')}`,
+    'repeat with --run --approve <preview code>',
+  ],
+  expect: ['independent server position, block and inventory reads agree with the outcome, and control returns'],
+  run,
+}));
+
+async function panel(ctx, plan) {
+  const {
+    points: { start, chest, near },
+    kind,
+  } = plan;
+  await ctx.bridge.execute({ type: 'set_home' });
+  await ctx.bridge.release();
+  const helper = ctx.cli.start(['play']);
+  async function waitFor(label, predicate, ms = 15000) {
+    const until = ctx.now() + ms;
+    let last;
+    do {
+      last = await ctx.bridge.observe();
+      if (predicate(last)) return last;
+      if (last.taskPhase === 'REPORT' && last.taskScreen) break;
+      await ctx.sleep(150);
+    } while (ctx.now() < until);
+    throw new Error(
+      `${label} failed. ${last.taskPhase} ${last.taskResult ?? ''} ${last.job?.message ?? ''}. ${helper.output().stderr.slice(-400)}`,
+    );
+  }
+  try {
+    await ctx.step('F7 opens the player task form', async () => {
+      await waitFor('connect helper', (s) => s.taskHelper);
+      await ctx.keys.press('tasks');
+      await waitFor('open panel', (s) => s.taskScreen && s.taskPhase === 'EDIT');
+    });
+    await ctx.step('enter the request and mark a plot, one excluded log and the chosen chest', async () => {
+      const [plotStart, plotEnd] = plan.args[plan.args.indexOf('--plot') + 1].split(':');
+      await ctx.keys.type('Gather and store 8 oak logs');
+      for (const field of [key(chest), null, plotStart, plotEnd, plotStart, plotStart]) {
+        await ctx.keys.press('tab');
+        if (field) await ctx.keys.type(field);
+      }
+      await ctx.keys.press('enter');
+      const ready = await waitFor('preview', (s) => s.taskPhase === 'READY');
+      ctx.check('manual during preview', ready.mode === 'manual' && ready.taskScreen);
+    });
+    if (kind === 'panel-stop') helper.suspend();
+    await ctx.keys.press('startTask');
+    if (kind === 'panel-stop') {
+      await waitFor('queued', (s) => s.taskPhase === 'QUEUED');
+      await ctx.keys.press('f8');
+      await waitFor('F8', (s) => s.taskPhase === 'REPORT');
+      helper.resume();
+      await ctx.sleep(2000);
+      const later = await ctx.bridge.observe();
+      ctx.check(
+        'delayed helper cannot take control after F8',
+        later.taskPhase === 'REPORT' && later.mode === 'manual' && later.job?.type === 'set_home',
+      );
+    } else {
+      await waitFor('start', (s) => s.mode === 'agent' && s.taskPhase === 'RUNNING');
+      const result = await waitFor(
+        'confirm report',
+        (s) => s.mode === 'manual' && s.taskResult?.startsWith('Verified'),
+        150000,
+      );
+      ctx.check('verified and manual after the last server read', !result.stopping && !result.taskScreen, {
+        status: result.taskResult,
+      });
+    }
+    const position = await ctx.server.position();
+    const held = itemTotals(await ctx.server.inventory());
+    const stored = itemTotals(await ctx.server.items(chest));
+    ctx.check(
+      'server confirms the exact gain and return home',
+      distance(start, position) <= 2 && held[log] === 4 && stored[log] === (kind === 'panel-stop' ? 16 : 24),
+      { position, held, stored },
+    );
+    ctx.check('the other container is untouched', (await ctx.server.items(near)).length === 0);
+    for (const { point, expected } of plan.cells)
+      ctx.check(`${key(point)} is ${expected}`, await ctx.server.testBlock(point, expected));
+  } finally {
+    helper.resume();
+    await helper.stop();
+    ctx.note('helper', helper.output().stderr.slice(-1000));
+  }
+}
+export const panelScenarios = ['panel', 'panel-stop'].map((kind, i) => ({
+  id: `task-${kind}`,
+  lane: 160 + i,
+  backends: ['fabric'],
+  experimental: true,
+  keyboard: true,
+  title:
+    kind === 'panel'
+      ? 'F7 previews and runs a protected task'
+      : 'F8 cancels a queued F7 request before a suspended helper wakes',
+  release: ['Experimental player controls. No v0.1 release gate.'],
+  plan: (input) => ({ ...fixture(input, 'logs', 'Gather and store 8 oak logs'), kind }),
+  actions: [
+    'set-home',
+    'play',
+    'F7, enter the goal and coordinates, Enter to preview, Ctrl+Enter to start',
+    ...(i ? ['suspend the helper before starting, press F8 while queued, resume helper'] : []),
+  ],
+  expect: ['manual at home, exact server-confirmed inventory and storage, excluded logs intact'],
+  run: panel,
+}));

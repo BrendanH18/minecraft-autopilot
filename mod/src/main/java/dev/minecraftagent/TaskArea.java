@@ -3,12 +3,22 @@ package dev.minecraftagent;
 import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
 import dev.minecraftagent.BuildingRules.Cell;
+import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Set;
 
 /** Permissions for one task, parsed before control is acquired. Mirrors src/task-area.js. */
-record TaskArea(Cell home, int radius, Box plot, List<Box> protect, Cell storage, Cell station, List<Cell> build) {
+record TaskArea(
+        Cell home,
+        int radius,
+        Box plot,
+        List<Box> protect,
+        Cell storage,
+        Cell station,
+        List<Cell> build,
+        ArrayDeque<String> batches,
+        String fuel) {
     record Box(Cell min, Cell max) {
         boolean contains(Cell p) {
             return min.x() <= p.x()
@@ -22,7 +32,7 @@ record TaskArea(Cell home, int radius, Box plot, List<Box> protect, Cell storage
 
     static TaskArea parse(JsonObject json, JsonObject savedHome, Cell player) {
         if (json == null
-                || !Set.of("home", "radius", "plot", "protect", "station", "storage", "build")
+                || !Set.of("home", "radius", "plot", "protect", "station", "storage", "build", "batches", "fuel")
                         .containsAll(json.keySet()))
             throw new IllegalArgumentException("Unknown or missing task permissions.");
         Cell home = cell(json.get("home"));
@@ -44,6 +54,21 @@ record TaskArea(Cell home, int radius, Box plot, List<Box> protect, Cell storage
                 throw new IllegalArgumentException("Expected 1 to 64 build positions.");
             for (JsonElement point : json.getAsJsonArray("build")) cells.add(cell(point));
         }
+        if (!json.has("batches")
+                || !json.get("batches").isJsonArray()
+                || json.getAsJsonArray("batches").size() > 16)
+            throw new IllegalArgumentException("Missing or invalid task amounts.");
+        ArrayDeque<String> batches = new ArrayDeque<>();
+        for (JsonElement element : json.getAsJsonArray("batches")) {
+            String value = element.getAsString();
+            if (!value.matches("(collect|deposit|withdraw|smelt|craft|build):minecraft:[a-z0-9_]+:[1-9][0-9]?"))
+                throw new IllegalArgumentException("Invalid task amount.");
+            batches.add(value);
+        }
+        String fuel = json.has("fuel") ? json.get("fuel").getAsString() : null;
+        if (fuel != null
+                && !Set.of("minecraft:coal", "minecraft:oak_log", "minecraft:oak_planks")
+                        .contains(fuel)) throw new IllegalArgumentException("Invalid task fuel.");
         TaskArea area = new TaskArea(
                 home,
                 radius,
@@ -51,7 +76,9 @@ record TaskArea(Cell home, int radius, Box plot, List<Box> protect, Cell storage
                 List.copyOf(exclusions),
                 json.has("storage") ? cell(json.get("storage")) : null,
                 json.has("station") ? cell(json.get("station")) : null,
-                List.copyOf(cells));
+                List.copyOf(cells),
+                batches,
+                fuel);
         if (!area.within(player)) throw new IllegalArgumentException("Move inside the task radius around home.");
         if (plot != null) {
             Cell min = plot.min(), max = plot.max();
@@ -78,6 +105,8 @@ record TaskArea(Cell home, int radius, Box plot, List<Box> protect, Cell storage
     }
 
     private void requireEditable(Cell p) {
+        if (Math.hypot(Math.hypot(p.x() - home.x(), p.z() - home.z()), p.y() - home.y()) > 12)
+            throw new IllegalArgumentException("Keep storage, workstations and the shed within 12 blocks of home.");
         if (!within(p) || excluded(p))
             throw new IllegalArgumentException("Target is protected or outside the task radius.");
     }
@@ -104,10 +133,18 @@ record TaskArea(Cell home, int radius, Box plot, List<Box> protect, Cell storage
                         || station != null
                                 && Set.of("stone_pickaxe", "stone_axe", "stone_shovel")
                                         .contains(item(action, "item"));
-            case "smelt" -> station != null && item(action, "item").equals("charcoal");
+            case "smelt" ->
+                station != null && fuel != null && item(action, "item").equals("charcoal");
             default -> false;
         };
         if (!allowed) throw new IllegalArgumentException(type + " is outside this task's permissions.");
+        if (Set.of("collect", "withdraw", "deposit", "build", "smelt", "craft").contains(type)) {
+            String name = item(action, type.equals("collect") || type.equals("build") ? "block" : "item");
+            int count = type.equals("build") ? cells.size() : integer(action, "count", 1, 64);
+            if (!(type + ":minecraft:" + name + ":" + count).equals(batches.peek()))
+                throw new IllegalArgumentException("Action or amount outside task permissions.");
+            batches.remove();
+        }
     }
 
     private static String item(JsonObject action, String key) {

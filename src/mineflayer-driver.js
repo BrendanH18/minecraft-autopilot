@@ -7,7 +7,7 @@ import { join } from 'node:path';
 import { dataDirectory, writePrivateJson } from './config.js';
 import { Vec3 } from 'vec3';
 import { OperationGate } from './operation-gate.js';
-import { harvestCells, insideWalk, sameBlock } from './task-area.js';
+import { harvestCells, insideWalk, sameBlock, smeltingStock } from './task-area.js';
 import { RECIPES, craftsFor, describeMissing, planCraft } from './recipes.js';
 import { SMELT_STALL_MS, SMELTS, planSmelt, smeltMessages, smeltRoom } from './smelting.js';
 import { BUILD_CONFIRM_MS, buildMessages, overlapsPlayer, planBuild } from './building.js';
@@ -228,7 +228,9 @@ export class MineflayerDriver {
     this.movements = new Movements(bot);
     this.movements.canDig = false;
     this.area = null;
-    this.movements.exclusionAreasStep.push((block) => (this.area && !insideWalk(this.area, block.position) ? 100 : 0));
+    this.movements.exclusionAreasStep.push((block) =>
+      this.area && !insideWalk(this.area, block.position) ? Infinity : 0,
+    );
     bot.on('move', () => {
       if (this.area && this.controlController && !insideWalk(this.area, this.bot.entity?.position)) {
         this.controlController.abort(new Error('Reached the task boundary.'));
@@ -410,6 +412,18 @@ export class MineflayerDriver {
     this.idleTimer.unref();
   }
 
+  // Treat a nearby mob as dangerous unless the client sees a wall in the way.
+  visibleThreat(entity) {
+    const { world, entity: player } = this.bot;
+    if (!world?.raycast) return true;
+    const eye = player.position.offset(0, 1.62, 0);
+    const delta = entity.position.offset(0, (entity.height ?? 1.8) * 0.85, 0).minus(eye);
+    const distance = delta.norm();
+    return (
+      distance < 0.01 || !world.raycast(eye, delta.normalize(), distance, (block) => block?.boundingBox === 'block')
+    );
+  }
+
   observe() {
     const bot = this.bot;
     if (!this.connected || !bot.entity)
@@ -451,6 +465,7 @@ export class MineflayerDriver {
         .map((entity) => ({
           type: `minecraft:${entity.name}`,
           distance: entity.position.distanceTo(bot.entity.position),
+          ...(this.area && { visible: this.visibleThreat(entity) }),
           x: entity.position.x,
           y: entity.position.y,
           z: entity.position.z,
@@ -1100,7 +1115,12 @@ export class MineflayerDriver {
         // Blocks whose path took too long to plan; retried with the full planning budget once quicker ones run out.
         const slow = new Set();
         const triedDrops = new Set();
-        const exhausted = new Error('No reachable matching blocks remain in loaded chunks.');
+        let edits = 0;
+        const exhausted = new Error(
+          plot
+            ? 'No reachable oak logs or edits remain in the selected plot.'
+            : 'No reachable matching blocks remain in loaded chunks.',
+        );
         let collectionError;
         // Only the mining phase expires here. The session signal still cancels both mining and recovery immediately.
         const miningDeadline = AbortSignal.timeout(collectionTimeoutMs);
@@ -1112,8 +1132,13 @@ export class MineflayerDriver {
             // that needs a tool).
             if (!hasTool()) throw new Error('Collection stopped because no pickaxe remains.');
             if (!hasRoom()) throw inventoryFull();
+            if (plot && edits >= action.count) throw exhausted;
             const positions = plot
-              ? plot.filter((p) => this.bot.blockAt(p)?.type === blockId)
+              ? plot.filter(
+                  (p) =>
+                    this.bot.blockAt(p)?.type === blockId &&
+                    !p.equals(this.bot.entity.position.floored().offset(0, -1, 0)),
+                )
               : this.bot.findBlocks({ matching: blockId, maxDistance: 48, count: 64 });
             positions.sort((a, b) => a.distanceTo(this.bot.entity.position) - b.distanceTo(this.bot.entity.position));
             const candidates = positions.filter((pos) => !failed.has(pos.toString()));
@@ -1167,8 +1192,14 @@ export class MineflayerDriver {
                 !held.enchants?.some((enchant) => enchant.name === 'unbreaking') &&
                 !held.componentMap?.has('unbreakable');
               await this.abortable(() => {
-                if (plot && (this.bot.blockAt(position)?.type !== blockId || count() >= target))
+                if (
+                  plot &&
+                  (this.bot.blockAt(position)?.type !== blockId ||
+                    count() >= target ||
+                    position.equals(this.bot.entity.position.floored().offset(0, -1, 0)))
+                )
                   throw new Error('The selected block or quota changed.');
+                if (plot) edits++;
                 return this.bot.dig(block);
               }, step);
               if (lastUse) spent = { slot: held.slot, type: held.type, durabilityUsed: held.durabilityUsed };
@@ -1209,10 +1240,17 @@ export class MineflayerDriver {
     }
   }
 
+  taskContainer() {
+    const { x, y, z } = this.area.storage;
+    return { position: new Vec3(x, y, z) };
+  }
+
   async reachContainer(position, signal, scoped = false) {
     const block = this.bot.blockAt(position);
     if (!block || !CONTAINERS.has(block.name))
       throw new Error(`The container at ${position.x} ${position.y} ${position.z} is gone.`);
+    if (this.area && this.bot.entity.position.distanceTo(position) > 16)
+      throw new Error('The selected container must be within 16 blocks. Return near it first.');
     if (this.bot.entity.position.distanceTo(position) > 16)
       throw new Error(
         scoped
@@ -1328,9 +1366,7 @@ export class MineflayerDriver {
     if (before === 0) throw new Error(`No ${name} in inventory to deposit.`);
     if (action.count > before) throw new Error(`Only ${before} ${name} in inventory; cannot deposit ${action.count}.`);
     const amount = action.count ?? before;
-    const target = this.area
-      ? this.nearbyContainers().find(({ position }) => sameBlock(position, this.area.storage))
-      : this.nearbyContainers()[0];
+    const target = this.area ? this.taskContainer() : this.nearbyContainers()[0];
     if (!target) throw new Error('No chest or barrel within 16 blocks. Move near storage first.');
     const { position } = target;
     const block = await this.reachContainer(position, signal);
@@ -1401,9 +1437,7 @@ export class MineflayerDriver {
     const name = action.item.replace('minecraft:', '');
     const type = this.bot.registry.itemsByName[name]?.id;
     if (type === undefined) throw new Error(`Unknown item ${name}.`);
-    const source = this.area
-      ? this.nearbyContainers().find(({ position }) => sameBlock(position, this.area.storage))
-      : this.withdrawSource(action.item);
+    const source = this.area ? this.taskContainer() : this.withdrawSource(action.item);
     if (!source)
       throw new Error(
         `No chest or barrel within 16 blocks is known to hold ${name}, and none nearby is unopened. Move near storage that holds it first.`,
@@ -1778,7 +1812,9 @@ export class MineflayerDriver {
     const recipe = SMELTS[item];
     if (!recipe) throw new Error(`${item.replace('minecraft:', '')} is not a supported smelting output.`);
     const stacks = this.heldStacks();
-    const plan = planSmelt(recipe, count, stacks);
+    const plan = planSmelt(recipe, count, this.area ? smeltingStock(stacks, {}, this.area.fuel, count) : stacks);
+    if (this.area && plan.ok && plan.fuel.name !== this.area.fuel)
+      throw new Error('The approved fuel is no longer available.');
     if (!plan.ok) throw new Error(plan.message);
     if (smeltRoom(plan, item, stacks) < count) throw new Error(smeltMessages.inventoryFull(0, count, item));
     // What the job has done so far, for the sentence an interrupted smelt ends with.

@@ -82,12 +82,14 @@ final class TaskHarvest {
     }
 
     private BlockPos choose() {
-        Vec3d player = client.player.getPos();
+        // A nearer lower log can be completely hidden behind the one above it.
+        // Prefer any log we can actually see, and reconsider old paths when a break opens a new face.
+        Vec3d player = client.player.getEyePos();
         BlockPos nearest = null;
         double best = Double.POSITIVE_INFINITY;
         for (BlockPos p : plot) {
             if (skipped.contains(p) || !eligible(p)) continue;
-            double distance = p.getSquaredDistance(player);
+            double distance = p.getSquaredDistance(player) + (visible(p) == null ? 10_000 : 0);
             if (distance >= best) continue;
             nearest = p;
             best = distance;
@@ -126,6 +128,7 @@ final class TaskHarvest {
     private void pickUp(long now, int have) {
         if (have > held || now - since > 5_000_000_000L) {
             stop();
+            skipped.clear();
             pickup = false;
             target = null;
             return;
@@ -138,11 +141,37 @@ final class TaskHarvest {
                 .min(Comparator.comparingDouble(item -> item.getPos().squaredDistanceTo(Vec3d.ofCenter(target))))
                 .map(ItemEntity::getBlockPos)
                 .orElse(null);
-        if (next != null && !next.equals(walking)) {
+        if (next != null
+                && !next.equals(walking)
+                && client.world.getBlockState(next).isAir()) {
             walking = next;
             pathfinder().getCustomGoalProcess().setGoalAndPath(new GoalBlock(next));
         }
     }
+
+    // After the last cut, collect any drops that bounced into a space cleared later. Never break an extra log.
+    private boolean gatherRemaining(long now) {
+        if (cleanupStarted == 0) cleanupStarted = now;
+        if (now - cleanupStarted > 15_000_000_000L) return false;
+        var min = area.plot().min();
+        var max = area.plot().max();
+        var drops = client.world.getEntitiesByClass(
+                ItemEntity.class,
+                new Box(min.x() - 2, min.y() - 6, min.z() - 2, max.x() + 3, max.y() + 3, max.z() + 3),
+                d -> d.getStack().isOf(Items.OAK_LOG) && area.within(cell(d.getBlockPos())));
+        var next = drops.stream()
+                .min(Comparator.comparingDouble(d -> d.squaredDistanceTo(client.player)))
+                .map(ItemEntity::getBlockPos)
+                .orElse(null);
+        if (next == null) return now - cleanupStarted < 800_000_000L;
+        if (!next.equals(walking)) {
+            walking = next;
+            pathfinder().getCustomGoalProcess().setGoalAndPath(new GoalBlock(next));
+        }
+        return true;
+    }
+
+    private long cleanupStarted;
 
     /** False when the plot or edit budget is exhausted. Inventory decides success. */
     boolean tick(long now, int have) {
@@ -151,9 +180,9 @@ final class TaskHarvest {
             return true;
         }
         if (target == null) {
-            if (attempts >= quota) return false;
+            if (attempts >= quota) return gatherRemaining(now);
             target = choose();
-            if (target == null) return false;
+            if (target == null) return attempts > 0 && gatherRemaining(now);
             since = now;
         }
         if (!eligible(target)) {
