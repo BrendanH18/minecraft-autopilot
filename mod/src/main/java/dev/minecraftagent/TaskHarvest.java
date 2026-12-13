@@ -128,8 +128,16 @@ final class TaskHarvest {
         for (Direction direction : Direction.Type.HORIZONTAL) {
             BlockPos side = target.offset(direction);
             if (!area.within(cell(side))) continue;
-            sides.add(new GoalBlock(side));
-            sides.add(new GoalBlock(side.down()));
+            // A stump can be level with the ground. Stand on the lip,
+            // never on the block that is about to be removed.
+            if (client.world.getBlockState(side).isSideSolidFullSquare(client.world, side, Direction.UP)
+                    && client.world.getBlockState(side.up()).isAir()
+                    && client.world.getBlockState(side.up(2)).isAir()) {
+                sides.add(new GoalBlock(side.up()));
+            } else {
+                sides.add(new GoalBlock(side));
+                sides.add(new GoalBlock(side.down()));
+            }
         }
         pathfinder().getCustomGoalProcess().setGoalAndPath(new GoalComposite(sides.toArray(Goal[]::new)));
     }
