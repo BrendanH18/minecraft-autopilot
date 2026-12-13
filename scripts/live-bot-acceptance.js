@@ -29,7 +29,7 @@ import { bridgeItemTotals, distance, itemTotals, sameTotals, toPosition } from '
 import { fabricMcpScenario } from './live-acceptance/fabric-mcp-scenario.js';
 import { fabricModelScenario, storeModelScenarios } from './live-acceptance/fabric-model-scenario.js';
 import { panelScenarios } from './live-acceptance/task-scenarios.js';
-import { handoffScenario } from './live-acceptance/handoff-scenario.js';
+import { handoffScenario, guidedHandoffScenario } from './live-acceptance/handoff-scenario.js';
 import { scenarios as sharedScenarios, scenarioPlan } from './live-acceptance/scenarios.js';
 import { takeoverIds, takeoverScenarios } from './live-acceptance/takeover-scenarios.js';
 import {
@@ -83,6 +83,7 @@ const scenarios = [
   ...panelScenarios,
   ...takeoverScenarios,
   handoffScenario,
+  guidedHandoffScenario,
 ];
 const scenarioIds = scenarios.map((scenario) => scenario.id);
 const recoveryIds = ['recovery-timeout', 'recovery-cancel', 'recovery-stop', 'eat-timeout', 'eat-retreat-timeout'];

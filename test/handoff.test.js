@@ -1,0 +1,175 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import minecraftProtocol from 'minecraft-protocol';
+import minecraftData from 'minecraft-data';
+import itemLoader from 'prismarine-item';
+import { handoff, botProfile } from '../src/handoff.js';
+
+const version = '1.21.1';
+const Item = itemLoader(version);
+const registry = minecraftData(version);
+const settings = { auth: 'offline' };
+const stack = (name, count = 1) => new Item(registry.itemsByName[name].id, count);
+
+function rig() {
+  const events = [];
+  const slots = Array(46).fill(null);
+  slots[36] = stack('bread', 4);
+  const bot = {
+    username: 'LocalTester',
+    version,
+    player: { uuid: '309cde2d-67d7-4571-9449-57171d41230c' },
+    health: 20,
+    game: { dimension: 'overworld' },
+    inventory: { slots },
+    _client: { serializer: minecraftProtocol.createSerializer({ version, state: 'play', isServer: false }) },
+  };
+  const driver = {
+    connected: true,
+    bot,
+    options: { host: '127.0.0.1', port: 25565 },
+    dimension: () => 'minecraft:overworld',
+    async close() {
+      if (this.connected) events.push('closed');
+      this.connected = false;
+      bot._client.ended = true;
+    },
+  };
+  const profile = botProfile(driver);
+  const state = {
+    backend: 'fabric',
+    connected: true,
+    mode: 'manual',
+    controlEpoch: 'epoch',
+    home: { x: 0, y: 64, z: 0 },
+    player: {
+      uuid: profile.uuid,
+      health: 20,
+      hunger: 20,
+      position: { x: 0, y: 64, z: 0 },
+      dimension: profile.dimension,
+    },
+    inventory: [{ slot: 0, name: 'minecraft:bread', count: 4 }],
+  };
+  let phase;
+  const adapter = {
+    async observe() {
+      return structuredClone(state);
+    },
+    async request(path, { action, ticket, controlEpoch }) {
+      assert.equal(path, '/v1/handoff');
+      if (action === 'preview') return { profile: structuredClone(profile), controlEpoch: state.controlEpoch };
+      if (action === 'begin') {
+        assert.equal(controlEpoch, state.controlEpoch);
+        events.push('begin');
+        phase = 'OFFLINE';
+        return { profile: structuredClone(profile), ticket: 'token' };
+      }
+      assert.equal(ticket, 'token');
+      if (action !== 'poll') events.push(action);
+      if (action === 'bot') phase = 'BOT';
+      if (action === 'return') phase = 'RETURNING';
+      return { phase, ...(phase === 'RETURNING' && { profile }) };
+    },
+  };
+  const deps = {
+    log() {},
+    async connect(opts) {
+      assert.equal(opts.account, bot.username);
+      assert.equal(opts.host, '127.0.0.1');
+      events.push('joined');
+      return driver;
+    },
+    async confirm(who) {
+      events.push(`confirmed-${who}`);
+    },
+  };
+  const preview = async (opts = settings) => handoff(adapter, undefined, opts, deps);
+  const run = async () => {
+    const { approvalCode } = await preview();
+    return handoff(adapter, undefined, { ...settings, run: true, approve: approvalCode }, deps);
+  };
+  return { driver, profile, adapter, state, deps, events, run, preview };
+}
+
+test('handoff verifies the complete vanilla inventory including armor, offhand, damage and slots', () => {
+  const { driver } = rig();
+  const { slots } = driver.bot.inventory;
+  slots[5] = stack('iron_helmet');
+  slots[8] = stack('iron_boots');
+  slots[12] = stack('torch', 7);
+  slots[44] = stack('carrot');
+  slots[45] = stack('bread', 4);
+  const first = botProfile(driver);
+  assert.deepEqual(
+    first.inventory.map((s) => s.slot),
+    [0, 8, 12, 36, 39, 40],
+  );
+  assert.equal(first.inventory[0].digest, first.inventory[5].digest);
+  slots[8].components.push({ type: 'damage', data: 3 });
+  const worn = botProfile(driver);
+  assert.notEqual(worn.inventory[3].digest, first.inventory[3].digest);
+  slots[12].count = 8;
+  assert.notDeepEqual(botProfile(driver), worn);
+  slots[1] = stack('stone');
+  assert.throws(() => botProfile(driver), /cursor and crafting grid/);
+  slots[1] = null;
+  driver.bot.inventory.selectedItem = stack('oak_log');
+  assert.throws(() => botProfile(driver), /cursor and crafting grid/);
+});
+
+test('approval binds the profile and server without exposing the account or inventory digests', async () => {
+  const { profile, adapter, events, deps, preview } = rig();
+  const account = 'tester@example.invalid';
+  const data = await preview({ auth: 'microsoft', account });
+  assert.ok(!JSON.stringify(data).includes(account));
+  assert.ok(!JSON.stringify(data).includes(profile.inventory[0].digest));
+  assert.ok(!JSON.stringify(data).includes(profile.uuid));
+  const { approvalCode } = await preview();
+  profile.inventory[0].slot = 1;
+  await assert.rejects(
+    handoff(adapter, undefined, { ...settings, run: true, approve: approvalCode }, deps),
+    /Preview the handoff/,
+  );
+  profile.host = 'example.invalid';
+  await assert.rejects(preview(), /127.0.0.1/);
+  assert.deepEqual(events, []);
+});
+
+test('the temporary bot can join only between confirmed departures and closes before a rejoin', async () => {
+  const { events, run } = rig();
+  assert.equal((await run()).status, 'verified');
+  assert.deepEqual(events, [
+    'begin',
+    'confirmed-client',
+    'bot',
+    'joined',
+    'closed',
+    'confirmed-bot',
+    'return',
+    'finish',
+  ]);
+});
+
+test('a missing departure, wrong player, failed close or early takeover never tells the client to rejoin', async () => {
+  for (const fault of ['unconfirmed', 'uuid', 'dimension', 'close', 'takeover']) {
+    const { driver, deps, events, run } = rig();
+    if (fault === 'unconfirmed')
+      deps.confirm = async () => {
+        throw new Error('Absent confirmation.');
+      };
+    if (fault === 'uuid') driver.bot.player.uuid = 'different';
+    if (fault === 'dimension') driver.dimension = () => 'minecraft:the_nether';
+    if (fault === 'close') driver.close = async () => {};
+    if (fault === 'takeover') {
+      const stop = new AbortController();
+      deps.signal = stop.signal;
+      deps.confirm = async () => stop.abort(new Error('F8'));
+    }
+    await assert.rejects(run(), /Never join twice/);
+    assert.ok(!events.includes('return'), fault);
+    if (['unconfirmed', 'takeover'].includes(fault)) assert.ok(!events.includes('joined'), fault);
+    if (['uuid', 'dimension'].includes(fault)) assert.ok(events.includes('closed'), fault);
+    assert.equal(events.at(-1), 'finish');
+  }
+});

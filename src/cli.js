@@ -913,53 +913,83 @@ program
       await adapter.close();
     }
   });
-program
-  .command('task')
-  .description('Preview a bounded chore. Use --run to take control for this plan.')
-  .argument(
-    '<goal>',
-    'Gather and store oak logs, replenish stone tools, make charcoal, build a storage shed or guard at home',
-  )
-  .option('--run', 'execute the plan once and verify the result')
-  .option('--approve <code>', 'approval code from the matching preview, required with --run')
-  .option('--radius <blocks>', 'horizontal distance limit from home on each axis, 6 to 64', numberIn(6, 64, true), 24)
-  .option('--plot <corners>', 'oak harvest area, x,y,z:x,y,z (both corners included)')
-  .option(
-    '--protect <corners>',
-    'exclude edits and storage use, walking remains possible. Repeat up to eight times',
-    repeatValue,
-    [],
-  )
-  .option('--storage <x,y,z>', 'single chest or barrel for supplies, or the destination for logs')
-  .option('--station <x,y,z>', 'existing furnace or crafting table')
-  .option('--at <x,y,z>', 'north-west bottom corner of the shed')
-  .option('--keep <item:count>', 'reserve materials already in inventory, repeat for more items', repeatValue, [])
-  .option('--minutes <limit>', 'maximum run time, up to 120 minutes', positiveNumber)
-  .action(async (goal, options) => {
-    const { planTask, approvalCode } = await import('./task-plan.js');
-    const adapter = await connect();
-    try {
-      const plan = planTask(goal, options, await adapter.observe());
-      const code = approvalCode(plan);
-      if (!options.run) {
-        const { planLines } = await import('./play.js');
-        for (const line of planLines(plan)) log(line);
-        return print({ status: 'preview', plan, approvalCode: code, startWith: `--run --approve ${code}` });
-      }
-      if (options.approve !== code)
-        throw new Error('Review a fresh preview and add --run --approve <code> with its approval code.');
-      const { runTask } = await import('./tasks.js');
-      const report = await runTask(adapter, goal, options, {
-        signal: abortController.signal,
-        progress: log,
-        approved: plan,
-      });
-      print(report);
-      if (report.status !== 'verified') process.exitCode = 1;
-    } finally {
-      await adapter.close();
+function choreOptions(command) {
+  return command
+    .option('--run', 'execute the plan once and verify the result')
+    .option('--approve <code>', 'approval code from the matching preview, required with --run')
+    .option('--radius <blocks>', 'horizontal distance limit from home on each axis, 6 to 64', numberIn(6, 64, true), 24)
+    .option('--plot <corners>', 'oak harvest area, x,y,z:x,y,z (both corners included)')
+    .option(
+      '--protect <corners>',
+      'exclude edits and storage use, walking remains possible. Repeat up to eight times',
+      repeatValue,
+      [],
+    )
+    .option('--storage <x,y,z>', 'single chest or barrel for supplies, or the destination for logs')
+    .option('--station <x,y,z>', 'existing furnace or crafting table')
+    .option('--at <x,y,z>', 'north-west bottom corner of the shed')
+    .option('--keep <item:count>', 'reserve materials already in inventory, repeat for more items', repeatValue, [])
+    .option('--minutes <limit>', 'maximum run time, up to 120 minutes', positiveNumber);
+}
+
+choreOptions(
+  program
+    .command('handoff')
+    .description(
+      'Transfer one dedicated-server session from Fabric to a bot and back. Omit the chore to verify the transfer alone.',
+    )
+    .argument('[goal]', 'optional player task to run before returning')
+    .addOption(new Option('--account <identifier>', 'Microsoft account for the same profile').env('MC_AGENT_ACCOUNT'))
+    .addOption(
+      new Option('--auth <mode>', 'offline only on 127.0.0.1 for development')
+        .choices(['microsoft', 'offline'])
+        .default('microsoft'),
+    ),
+).action(async (goal, options) => {
+  const { handoff } = await import('./handoff.js');
+  const adapter = await connect();
+  try {
+    const result = await handoff(adapter, goal, options, { signal: abortController.signal });
+    print(result);
+    if (result.status === 'stopped') process.exitCode = 1;
+  } finally {
+    await adapter.close();
+  }
+});
+
+choreOptions(
+  program
+    .command('task')
+    .description('Preview a bounded chore. Use --run to take control for this plan.')
+    .argument(
+      '<goal>',
+      'Gather and store oak logs, replenish stone tools, make charcoal, build a storage shed or guard at home',
+    ),
+).action(async (goal, options) => {
+  const { planTask, approvalCode } = await import('./task-plan.js');
+  const adapter = await connect();
+  try {
+    const plan = planTask(goal, options, await adapter.observe());
+    const code = approvalCode(plan);
+    if (!options.run) {
+      const { planLines } = await import('./play.js');
+      for (const line of planLines(plan)) log(line);
+      return print({ status: 'preview', plan, approvalCode: code, startWith: `--run --approve ${code}` });
     }
-  });
+    if (options.approve !== code)
+      throw new Error('Review a fresh preview and add --run --approve <code> with its approval code.');
+    const { runTask } = await import('./tasks.js');
+    const report = await runTask(adapter, goal, options, {
+      signal: abortController.signal,
+      progress: log,
+      approved: plan,
+    });
+    print(report);
+    if (report.status !== 'verified') process.exitCode = 1;
+  } finally {
+    await adapter.close();
+  }
+});
 program
   .command('agent')
   .description('Run a bounded natural-language task using a local Ollama model.')
