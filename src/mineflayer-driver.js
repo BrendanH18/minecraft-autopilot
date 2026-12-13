@@ -1227,7 +1227,8 @@ export class MineflayerDriver {
         const area = this.area;
         const plot = area ? Array.from(harvestCells(area), (p) => new Vec3(p.x, p.y, p.z)) : null;
         const returnFloor = start.floored().offset(0, -1, 0);
-        // Retry a slow approach once after the quicker candidates run out.
+        // Retry a stalled or slow approach once after the other candidates.
+        // A route blocked by leaves may be clear from the next tree.
         const slow = new Set();
         const triedDrops = new Set();
         const landings = [];
@@ -1332,8 +1333,8 @@ export class MineflayerDriver {
               onProgress(`Inventory: ${count()}/${target}`);
             } catch (error) {
               miningSignal.throwIfAborted();
-              if (!patient && (/Took to+ long to decide path/.test(error.message) || (plot && step.aborted)))
-                slow.add(key);
+              const retryPlot = plot && (step.aborted || error instanceof StuckError);
+              if (!patient && (/Took to+ long to decide path/.test(error.message) || retryPlot)) slow.add(key);
               else failed.set(key, landing?.y ?? null);
             }
           }
