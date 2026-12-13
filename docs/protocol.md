@@ -53,8 +53,13 @@ The guided handoff is separate from a gameplay lease. `preview` reads the
 dedicated server, profile and control epoch. `begin` requires the same epoch
 and returns a fresh ticket and profile. Each occupied player inventory slot
 has an index (0–40) and a SHA-256 digest of its encoded 1.21.1 Slot, including
-components. Clients must keep these data private. Subsequent operations
-require the ticket, which blocks other control acquisitions while active.
+components. The profile also includes the connected server's numeric
+address and port. The helper uses that destination for the temporary bot,
+keeping the original host for the handshake. Before opening a socket it
+checks that the handoff is still active and that the signed-in Microsoft
+profile matches the original player. Clients must keep these data private.
+Further operations require the ticket, which blocks other control
+acquisitions while active.
 
 The helper polls every 750 ms. Fabric waits in `LEAVING` until the original
 connection is closed and the world and player are gone. Only then does

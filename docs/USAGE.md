@@ -74,7 +74,9 @@ If the game is still open and you have server console access, use the
 single task. It takes the server address from Fabric and uses
 `MC_AGENT_ACCOUNT` or `--account` for Microsoft sign-in. You confirm each
 departure with a new code. Each confirmation and client transition has a
-three-minute limit. `--auth offline` is restricted to a local test server
+three-minute limit. Bot sign-in and spawn have a two-minute limit. A
+cancelled or late sign-in cannot start a new bot connection.
+`--auth offline` is restricted to a local test server
 at `127.0.0.1`. The instructions below cover a separate standalone session.
 
 Disconnect your regular client before connecting the same account. Leave this terminal running:

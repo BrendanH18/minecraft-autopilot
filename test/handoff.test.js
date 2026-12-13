@@ -4,7 +4,7 @@ import minecraftProtocol from 'minecraft-protocol';
 import minecraftData from 'minecraft-data';
 import itemLoader from 'prismarine-item';
 import { PassThrough } from 'node:stream';
-import { handoff, botProfile, confirmDeparture } from '../src/handoff.js';
+import { handoff, botProfile, confirmDeparture, handoffSocket } from '../src/handoff.js';
 
 test('only the specific departure challenge counts, and a closed prompt never hangs', async () => {
   for (const mode of ['right', 'wrong', 'closed', 'stop']) {
@@ -60,6 +60,7 @@ function rig() {
     },
   };
   const profile = botProfile(driver);
+  profile.endpoint = { host: '127.0.0.1', port: 25565 };
   const state = {
     backend: 'fabric',
     connected: true,
@@ -173,6 +174,49 @@ test('the temporary bot can join only between confirmed departures and closes be
     'return',
     'finish',
   ]);
+});
+
+test('a late Microsoft sign-in or wrong profile cannot open a socket', async () => {
+  const { events, profile, run, deps } = rig();
+  let delayed;
+  deps.connect = async (_options, context) => {
+    delayed = context.connect;
+    throw new Error('Server connection timed out.');
+  };
+  await assert.rejects(run(), /connection timed out/);
+  assert.equal(events.at(-1), 'finish');
+  const selectedProfile = { name: profile.name, id: profile.uuid.replaceAll('-', '') };
+  const client = {
+    session: { selectedProfile },
+    emit: (_event, error) => {
+      throw error;
+    },
+    setSocket: (socket) => events.push(socket),
+  };
+  // Even a successful sign-in provider callback after the failed run cannot touch the client.
+  delayed({
+    get session() {
+      throw new Error('Unexpected late authentication.');
+    },
+  });
+  const stop = new AbortController();
+  const open = ({ host, port }) => `${host}:${port}`;
+  const connect = () => handoffSocket(profile, 'microsoft', stop.signal, open);
+  const dial = connect();
+  dial(client);
+  dial(client);
+  assert.equal(events.filter((e) => e === '127.0.0.1:25565').length, 1);
+  selectedProfile.id = 'different';
+  assert.throws(() => connect()(client), /different Minecraft profile/);
+  stop.abort();
+  connect()(client);
+  assert.equal(events.filter((e) => e === '127.0.0.1:25565').length, 1);
+});
+
+test('offline handoff refuses an address that resolves outside loopback', async () => {
+  const { profile, preview } = rig();
+  profile.endpoint.host = '192.0.2.1';
+  await assert.rejects(preview(), /127.0.0.1/);
 });
 
 test('a missing departure, wrong player, failed close or early takeover never tells the client to rejoin', async () => {

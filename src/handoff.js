@@ -1,4 +1,5 @@
 import { createHash, randomBytes } from 'node:crypto';
+import { createConnection, isIP } from 'node:net';
 import { createInterface } from 'node:readline/promises';
 import { setTimeout as delay } from 'node:timers/promises';
 import { isDeepStrictEqual } from 'node:util';
@@ -100,6 +101,32 @@ export async function confirmDeparture(stage, signal, log, input = process.stdin
   }
 }
 
+// Microsoft sign-in can finish *after* the bot's spawn timeout or F8. minecraft-protocol
+// calls connect after authentication. Gate the actual socket too, before sending a login.
+export function handoffSocket(profile, auth, signal, open = createConnection) {
+  let used = false;
+  return (client) => {
+    if (used || signal.aborted) return;
+    used = true;
+    if (auth === 'microsoft') {
+      const selected = client.session?.selectedProfile;
+      if (
+        !selected?.id ||
+        selected.name !== profile.name ||
+        selected.id.replaceAll('-', '').toLowerCase() !== profile.uuid.replaceAll('-', '').toLowerCase()
+      ) {
+        client.emit(
+          'error',
+          new Error('Microsoft signed in to a different Minecraft profile. No connection was opened.'),
+        );
+        return;
+      }
+    }
+    const { host, port } = profile.endpoint;
+    client.setSocket(open({ host, port, signal }));
+  };
+}
+
 async function connectBot(options, context) {
   const { MineflayerDriver } = await import('./mineflayer-driver.js');
   return MineflayerDriver.connect(options, context);
@@ -164,7 +191,13 @@ export async function handoff(
     throw new Error('Character changed during preview. Try again.');
   const { host, port } = profile;
   const auth = options.auth ?? 'microsoft';
-  if (!['microsoft', 'offline'].includes(auth) || (auth === 'offline' && host !== '127.0.0.1'))
+  const peer = profile.endpoint;
+  if (!peer || !isIP(peer.host) || !Number.isInteger(peer.port) || peer.port < 1 || peer.port > 65535)
+    throw new Error('Cannot verify the current server connection. Use a matching Fabric mod.');
+  if (
+    !['microsoft', 'offline'].includes(auth) ||
+    (auth === 'offline' && (host !== '127.0.0.1' || peer.host !== '127.0.0.1'))
+  )
     throw new Error('Offline handoff is only available on a local 127.0.0.1 test server.');
   const account = auth === 'offline' ? profile.name : options.account;
   if (!account) throw new Error('Choose the same Microsoft account with MC_AGENT_ACCOUNT or --account.');
@@ -209,7 +242,10 @@ export async function handoff(
     signal.throwIfAborted();
     if ((await request('bot')).phase !== 'BOT') throw new Error('Client departure was interrupted.');
     log('Connecting the bot. Stay in the menu until the return prompt.');
-    driver = await connect({ host, port, version, auth, account }, { signal, log });
+    driver = await connect(
+      { host, port, version, auth, account },
+      { signal, log, connect: handoffSocket(profile, auth, signal) },
+    );
     await matchProfile(() => botProfile(driver), profile, signal, 'bot');
     log('Bot identity and inventory verified.');
     let final = profile;
@@ -245,6 +281,8 @@ export async function handoff(
     throw new Error(`${message} ${recover} Check inventory, storage and any partial work before retrying.`);
   } finally {
     clearInterval(heartbeat);
+    // A failed connect can leave the sign-in provider running with a pending callback.
+    lost.abort(new Error('This handoff has ended.'));
     await pending;
     await driver?.close().catch(() => {});
     await adapter.request(api, { action: 'finish', ticket: started.ticket }).catch(() => {});

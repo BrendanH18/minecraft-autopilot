@@ -222,7 +222,8 @@ and bridge file private. Do not run a standalone bot alongside this command.
    and stay in the menu. Check the departure in the server log and confirm
    that `list` no longer includes the player. Only then type the requested
    `left` phrase with its one-time code. Complete Microsoft sign-in if asked.
-4. The helper compares the server, profile name, UUID, dimension and every
+4. The helper checks the signed-in Microsoft profile before connecting the
+   bot to the same server address. It compares the name, UUID, dimension and every
    occupied inventory slot, including item components, armor and offhand.
    It refuses work on a mismatch. Keep the terminal and game open. The
    temporary bot has no externally accessible bridge.

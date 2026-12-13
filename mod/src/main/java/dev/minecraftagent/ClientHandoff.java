@@ -3,6 +3,7 @@ package dev.minecraftagent;
 import com.google.gson.JsonArray;
 import com.google.gson.JsonObject;
 import io.netty.buffer.Unpooled;
+import java.net.InetSocketAddress;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.util.HexFormat;
@@ -87,9 +88,16 @@ final class ClientHandoff {
             if (!player.playerScreenHandler.getSlot(i).getStack().isEmpty())
                 throw new IllegalStateException("Clear the crafting grid before handoff.");
         var address = ServerAddress.parse(server.address);
+        if (!(handler.getConnection().getAddress() instanceof InetSocketAddress peer) || peer.isUnresolved())
+            throw new IllegalStateException("Cannot verify the current server connection.");
         JsonObject profile = new JsonObject();
         profile.addProperty("host", address.getAddress());
         profile.addProperty("port", address.getPort());
+        // Reuse the actual destination of this session, even if the server was reached via SRV.
+        JsonObject endpoint = new JsonObject();
+        endpoint.addProperty("host", peer.getAddress().getHostAddress());
+        endpoint.addProperty("port", peer.getPort());
+        profile.add("endpoint", endpoint);
         profile.addProperty("uuid", player.getUuidAsString());
         profile.addProperty("name", player.getName().getString());
         profile.addProperty(

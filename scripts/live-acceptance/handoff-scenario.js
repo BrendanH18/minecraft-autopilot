@@ -2,6 +2,7 @@ import { isDeepStrictEqual } from 'node:util';
 import { itemTotals, sameTotals } from './nbt-parse.js';
 import { laneOrigin, STAND } from './scenarios.js';
 
+const emptyRoster = /^There are 0 of a max of \d+ players online: ?$/;
 const STOCK = { 'minecraft:oak_log': 3, 'minecraft:bread': 2 };
 
 function planHandoff({ bot, lane }) {
@@ -129,8 +130,7 @@ async function runGuided(ctx, plan) {
   async function confirm(stage) {
     const [, code] = await waitFor(new RegExp(`${stage} departure.+type left ([0-9a-f]{6})`));
     const roster = await ctx.server.command('list');
-    if (!/^There are 0 of a max of \d+ players online: ?$/.test(roster))
-      throw new Error('Refused to confirm a departure while a player is present.');
+    if (!emptyRoster.test(roster)) throw new Error('Refused to confirm a departure while a player is present.');
     ctx.note(`${stage}Left`, roster);
     cli.answer(`left ${code}`);
   }
@@ -175,10 +175,10 @@ async function runGuided(ctx, plan) {
           exit?.code === 1 &&
             /Handoff stopped/.test(exit.stderr) &&
             !/Rejoin the same server now/.test(exit.stderr) &&
-            /^There are 0 of a max of \\d+ players online: ?$/.test(roster),
+            emptyRoster.test(roster),
           { roster, code: exit?.code, diagnostic: exit?.stderr.slice(-400) },
         );
-        if (!exit || !roster.startsWith('There are 0 '))
+        if (!exit || !emptyRoster.test(roster))
           throw new Error('Cannot safely reconnect while bot departure is uncertain.');
       });
     } else {
