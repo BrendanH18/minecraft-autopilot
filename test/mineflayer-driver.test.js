@@ -1958,7 +1958,53 @@ test('a stalled plot return can step around a canopy once without digging', asyn
   }
 });
 
-test('a detour needs a marked plot and clear footing, and reports the original stall if blocked', async (t) => {
+function pileCorner(t, fault) {
+  const { driver, bot, controller, movements } = collectionFixture(t);
+  // Replay the head-height log that blocked the return to storage in criteria-total-stale.
+  bot.entity.position = new Vec3(2330.167, -60, 2.3);
+  bot.entity.onGround = true;
+  oakPlot(bot, [new Vec3(2330, -59, 1)], { floor: -61 });
+  const trips = [];
+  bot.pathfinder.goto = async (goal) => {
+    trips.push([goal.x, goal.y, goal.z, movements().canDig]);
+    if (trips.length === 1 || (fault === 'stuck' && trips.length === 3)) throw new StuckError(bot.entity.position);
+    if (trips.length === 2) {
+      if (fault === 'step') throw new Error('No route');
+      if (fault === 'cancel') controller.abort(new Error('Player took control.'));
+    }
+    bot.entity.position = new Vec3(goal.x + 0.5, goal.y, goal.z + 0.5);
+  };
+  return { trips, walk: () => driver.returnFromCollection(new Vec3(2336.5, -60, 0.5), controller.signal) };
+}
+
+test('a normal collection can round the corner of the remaining logs before trying to dig out', async (t) => {
+  const { trips, walk } = pileCorner(t);
+  assert.equal(await walk(), null);
+  assert.deepEqual(trips, [
+    [2336, -60, 0, false],
+    [2331, -60, 2, false],
+    [2336, -60, 0, false],
+  ]);
+});
+
+test('a failed ordinary collection detour can dig out, but player takeover prevents that fallback', async (t) => {
+  for (const fault of ['step', 'stuck']) {
+    const { trips, walk } = pileCorner(t, fault);
+    assert.equal(await walk(), null);
+    assert.deepEqual(
+      trips.map((trip) => trip[3]),
+      fault === 'step' ? [false, false, true] : [false, false, false, true],
+    );
+  }
+  const { trips, walk } = pileCorner(t, 'cancel');
+  await assert.rejects(walk(), /Player took control/);
+  assert.deepEqual(trips, [
+    [2336, -60, 0, false],
+    [2331, -60, 2, false],
+  ]);
+});
+
+test('a restricted detour needs a marked plot and clear footing, and reports the original stall if blocked', async (t) => {
   for (const options of [{ pit: true }, { noPlot: true }, { blockedStep: true }]) {
     const { trips, walk } = canopyCorner(t, options);
     assert.match(await walk(), /Stuck at 6 64 -3/);

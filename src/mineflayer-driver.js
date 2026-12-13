@@ -1045,15 +1045,20 @@ export class MineflayerDriver {
     for (let waited = 0; !collected() && waited < 500; waited += 250) await delay(250, undefined, { signal });
   }
 
-  // A diagonal route can keep clipping the same corner of a low canopy, even
-  // after the normal hops. Try one clear cardinal step on matching ground.
-  async walkBackFromPlot(start, area, signal) {
-    const walk = () => this.goTo(start, signal, this.movements, { watched: true });
+  // A diagonal route can keep clipping a canopy or the end of a pile of
+  // logs. Try one clear cardinal step on matching ground before giving up.
+  async walkBackFromHarvest(start, area, signal) {
+    // A stall and its escape can spend 15 s. Give the next walk a fresh
+    // budget while keeping time for ordinary collection to dig out.
+    const walk = (ms) => {
+      const attempt = area ? signal : AbortSignal.any([signal, AbortSignal.timeout(ms)]);
+      return this.goTo(start, attempt, this.movements, { watched: true });
+    };
     try {
-      await walk();
+      await walk(20_000);
     } catch (error) {
       signal.throwIfAborted();
-      if (!area.plot || !(error instanceof StuckError)) throw error;
+      if (!(error instanceof StuckError) || (area && !area.plot)) throw error;
       // Let the last hop settle before checking the floor.
       if (!this.bot.entity.onGround) await delay(500, undefined, { signal });
       const { position, onGround } = this.bot.entity;
@@ -1069,7 +1074,7 @@ export class MineflayerDriver {
         .map((offset) => feet.offset(...offset))
         .filter(
           (p) =>
-            insideWalk(area, p) &&
+            (!area || insideWalk(area, p)) &&
             distance(p) < distance(feet) &&
             AIR.has(this.bot.blockAt(p)?.name) &&
             AIR.has(this.bot.blockAt(p.offset(0, 1, 0))?.name) &&
@@ -1086,7 +1091,7 @@ export class MineflayerDriver {
         throw error; // Keep the location of the stall if the detour fails.
       }
       signal.throwIfAborted();
-      if (this.bot.entity.position.distanceTo(start) > 2) await walk();
+      if (this.bot.entity.position.distanceTo(start) > 2) await walk(15_000);
     }
   }
 
@@ -1096,29 +1101,21 @@ export class MineflayerDriver {
     const failed = 'Could not return to the starting point.';
     if (start.distanceTo(this.bot.entity.position) <= 2) return null;
     const bounded = AbortSignal.any([signal, AbortSignal.timeout(60_000)]);
-    if (area) {
-      try {
-        await this.walkBackFromPlot(start, area, bounded);
-        return start.distanceTo(this.bot.entity.position) <= 2 ? null : failed;
-      } catch (error) {
-        signal.throwIfAborted();
-        return `${failed} ${error.message}`;
-      }
+    try {
+      await this.walkBackFromHarvest(start, area, bounded);
+      return start.distanceTo(this.bot.entity.position) <= 2 ? null : failed;
+    } catch (error) {
+      signal.throwIfAborted();
+      if (area) return `${failed} ${error.message}`;
+      if (bounded.aborted) return failed;
     }
-    let failure = failed;
-    // Reserve time for digging out if walking stalls instead of failing promptly.
-    for (const movements of [this.movements, this.collectMovements]) {
-      const attempt = movements === this.movements ? AbortSignal.any([bounded, AbortSignal.timeout(20_000)]) : bounded;
-      try {
-        await this.goTo(start, attempt, movements, { watched: true });
-        return null;
-      } catch (error) {
-        signal.throwIfAborted();
-        failure = error instanceof StuckError ? returnStuckMessage(error.position) : failed;
-        if (bounded.aborted) break;
-      }
+    try {
+      await this.goTo(start, bounded, this.collectMovements, { watched: true });
+      return start.distanceTo(this.bot.entity.position) <= 2 ? null : failed;
+    } catch (error) {
+      signal.throwIfAborted();
+      return error instanceof StuckError ? returnStuckMessage(error.position) : failed;
     }
-    return failure;
   }
 
   async perform(action, { signal, onProgress, collectionTimeoutMs = 180_000 }) {
