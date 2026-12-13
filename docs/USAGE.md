@@ -541,6 +541,20 @@ The fence is shown to the model; a refused `goto` is recorded as a failed action
 connecting. The model's output schema lists only the allowed actions, and any other decision is
 refused without running. Storage inspections required by `--verify-deposit` and the block read required by `--verify-build` still run.
 
+When gathering and storing the same item, the planner shows the remaining counts.
+`collect` walks to the blocks and `deposit` walks to nearby storage within 16 blocks.
+For matching quantities the planner can suggest a direct action. If the model repeats
+a `goto` that changed nothing, the planner can omit `goto` for one decision while that
+suggestion is available and the observed state is unchanged. The model still chooses
+the action. This never adds to the actions you allowed.
+
+For a single matching collection and deposit, optionally with a return home, the
+planner waits for the full net gain before offering the delivery. It refuses a
+transfer of that item that would take the inventory below the starting count,
+including a deposit with no count that would take everything. Different quotas and
+additional criteria can require other sequences. Explicit `--store-when-full`
+recovery can still deposit all held stacks during collection, including starting stock.
+
 Transcripts are append-only JSON Lines with `start`, `decision`, `result`, `error`, `rejection`,
 and `finish` events, each with an ISO timestamp. New files are created owner-only (mode 600);
 existing files keep their permissions, and symlinks or non-files are refused before takeover. They
