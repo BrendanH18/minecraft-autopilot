@@ -1,0 +1,206 @@
+package dev.minecraftagent;
+
+import baritone.api.BaritoneAPI;
+import baritone.api.IBaritone;
+import baritone.api.pathing.goals.GoalBlock;
+import baritone.api.pathing.goals.GoalGetToBlock;
+import dev.minecraftagent.BuildingRules.Cell;
+import java.util.ArrayList;
+import java.util.Comparator;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Set;
+import net.minecraft.block.Blocks;
+import net.minecraft.client.MinecraftClient;
+import net.minecraft.entity.ItemEntity;
+import net.minecraft.item.Items;
+import net.minecraft.registry.tag.ItemTags;
+import net.minecraft.util.Hand;
+import net.minecraft.util.hit.BlockHitResult;
+import net.minecraft.util.hit.HitResult;
+import net.minecraft.util.math.BlockPos;
+import net.minecraft.util.math.Box;
+import net.minecraft.util.math.Vec3d;
+import net.minecraft.world.RaycastContext;
+
+/** Walk without changing terrain, then break just one visible, still-authorized oak log at a time. */
+final class TaskHarvest {
+    private final MinecraftClient client;
+    private final TaskArea area;
+    private final List<BlockPos> plot = new ArrayList<>();
+    private final Set<BlockPos> skipped = new HashSet<>();
+    private final int quota;
+    private int attempts;
+    private int held;
+    private BlockPos target;
+    private BlockPos walking;
+    private boolean breaking;
+    private boolean pickup;
+    private long since;
+
+    TaskHarvest(MinecraftClient client, TaskArea area, int quota) {
+        this.client = client;
+        this.area = area;
+        this.quota = quota;
+        Cell min = area.plot().min(), max = area.plot().max();
+        for (BlockPos pos : BlockPos.iterate(min.x(), min.y(), min.z(), max.x(), max.y(), max.z()))
+            if (area.harvestable(cell(pos))) plot.add(pos.toImmutable());
+    }
+
+    static Cell cell(BlockPos p) {
+        return new Cell(p.getX(), p.getY(), p.getZ());
+    }
+
+    private static IBaritone pathfinder() {
+        return BaritoneAPI.getProvider().getPrimaryBaritone();
+    }
+
+    private void stop() {
+        pathfinder().getPathingBehavior().cancelEverything();
+        pathfinder().getInputOverrideHandler().clearAllKeys();
+        client.interactionManager.cancelBlockBreaking();
+        walking = null;
+        breaking = false;
+    }
+
+    private boolean eligible(BlockPos p) {
+        return client.world.isChunkLoaded(p)
+                && client.world.getBlockState(p).isOf(Blocks.OAK_LOG)
+                && !client.player.getBlockPos().down().equals(p);
+    }
+
+    private BlockHitResult visible(BlockPos p) {
+        Vec3d end = Vec3d.ofCenter(p);
+        if (client.player.getEyePos().distanceTo(end) > 4.25) return null;
+        BlockHitResult hit = client.world.raycast(new RaycastContext(
+                client.player.getEyePos(),
+                end,
+                RaycastContext.ShapeType.OUTLINE,
+                RaycastContext.FluidHandling.NONE,
+                client.player));
+        return hit.getType() == HitResult.Type.BLOCK && hit.getBlockPos().equals(p) ? hit : null;
+    }
+
+    private BlockPos choose() {
+        Vec3d player = client.player.getPos();
+        BlockPos nearest = null;
+        double best = Double.POSITIVE_INFINITY;
+        for (BlockPos p : plot) {
+            if (skipped.contains(p) || !eligible(p)) continue;
+            double distance = p.getSquaredDistance(player);
+            if (distance >= best) continue;
+            nearest = p;
+            best = distance;
+        }
+        return nearest;
+    }
+
+    private void face(Vec3d hit) {
+        Vec3d delta = hit.subtract(client.player.getEyePos());
+        client.player.setYaw((float) (Math.toDegrees(Math.atan2(delta.z, delta.x)) - 90));
+        client.player.setPitch((float) -Math.toDegrees(Math.atan2(delta.y, Math.hypot(delta.x, delta.z))));
+    }
+
+    private void selectAxe() {
+        var inventory = client.player.getInventory();
+        if (inventory.getMainHandStack().isIn(ItemTags.AXES)) return;
+        int empty = -1;
+        for (int i = 0; i < 9; i++) {
+            var stack = inventory.getStack(i);
+            if (stack.isIn(ItemTags.AXES)) {
+                inventory.selectedSlot = i;
+                return;
+            }
+            if (stack.isEmpty()) empty = i;
+        }
+        if (empty >= 0) inventory.selectedSlot = empty;
+        else throw new IllegalStateException("Keep an axe or an empty slot on the hotbar for gathering.");
+    }
+
+    void resume() {
+        walking = null;
+        breaking = false;
+    }
+
+    // Never mine a replacement to compensate for a lost drop. The quota caps block changes too.
+    private void pickUp(long now, int have) {
+        if (have > held || now - since > 5_000_000_000L) {
+            stop();
+            pickup = false;
+            target = null;
+            return;
+        }
+        var drops = client.world.getEntitiesByClass(
+                ItemEntity.class,
+                new Box(target).expand(3, 8, 3),
+                item -> item.getStack().isOf(Items.OAK_LOG) && area.within(cell(item.getBlockPos())));
+        BlockPos next = drops.stream()
+                .min(Comparator.comparingDouble(item -> item.getPos().squaredDistanceTo(Vec3d.ofCenter(target))))
+                .map(ItemEntity::getBlockPos)
+                .orElse(null);
+        if (next != null && !next.equals(walking)) {
+            walking = next;
+            pathfinder().getCustomGoalProcess().setGoalAndPath(new GoalBlock(next));
+        }
+    }
+
+    /** False when the plot or edit budget is exhausted. Inventory decides success. */
+    boolean tick(long now, int have) {
+        if (pickup) {
+            pickUp(now, have);
+            return true;
+        }
+        if (target == null) {
+            if (attempts >= quota) return false;
+            target = choose();
+            if (target == null) return false;
+            since = now;
+        }
+        if (!eligible(target)) {
+            if (breaking) {
+                pickup = true;
+                since = now;
+                attempts++;
+            } else target = null;
+            stop();
+            return true;
+        }
+        if (now - since > 12_000_000_000L) {
+            skipped.add(target);
+            stop();
+            target = null;
+            return true;
+        }
+        BlockHitResult hit = visible(target);
+        if (hit == null) {
+            if (breaking) stop();
+            if (walking == null) {
+                walking = target;
+                pathfinder().getCustomGoalProcess().setGoalAndPath(new GoalGetToBlock(target));
+            } else if (now - since > 2_000_000_000L
+                    && !pathfinder().getCustomGoalProcess().isActive()
+                    && !pathfinder().getPathingBehavior().isPathing()) {
+                skipped.add(target);
+                target = null;
+                stop();
+            }
+            return true;
+        }
+        if (!breaking) {
+            stop();
+            selectAxe();
+            held = have;
+            breaking = true;
+        }
+        face(hit.getPos());
+        client.interactionManager.updateBlockBreakingProgress(target, hit.getSide());
+        client.player.swingHand(Hand.MAIN_HAND);
+        if (!client.world.getBlockState(target).isOf(Blocks.OAK_LOG)) {
+            attempts++;
+            pickup = true;
+            since = now;
+            stop();
+        }
+        return true;
+    }
+}

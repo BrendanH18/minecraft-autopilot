@@ -28,6 +28,10 @@ public final class AgentClient implements ClientModInitializer {
     private static int takenBackButton = -1;
     private BridgeServer bridge;
 
+    public static boolean taskActive() {
+        return controller != null && controller.taskActive();
+    }
+
     /**
      * Opening any screen clears every binding's pending presses (KeyBinding.unpressAll), and the agent opens and
      * closes container screens between stacks, so a takeover press must not wait for the end of the tick.

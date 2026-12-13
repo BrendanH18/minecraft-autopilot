@@ -1,0 +1,148 @@
+package dev.minecraftagent;
+
+import com.google.gson.JsonElement;
+import com.google.gson.JsonObject;
+import dev.minecraftagent.BuildingRules.Cell;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Set;
+
+/** Permissions for one task, parsed before control is acquired. Mirrors src/task-area.js. */
+record TaskArea(Cell home, int radius, Box plot, List<Box> protect, Cell storage, Cell station, List<Cell> build) {
+    record Box(Cell min, Cell max) {
+        boolean contains(Cell p) {
+            return min.x() <= p.x()
+                    && p.x() <= max.x()
+                    && min.y() <= p.y()
+                    && p.y() <= max.y()
+                    && min.z() <= p.z()
+                    && p.z() <= max.z();
+        }
+    }
+
+    static TaskArea parse(JsonObject json, JsonObject savedHome, Cell player) {
+        if (json == null
+                || !Set.of("home", "radius", "plot", "protect", "station", "storage", "build")
+                        .containsAll(json.keySet()))
+            throw new IllegalArgumentException("Unknown or missing task permissions.");
+        Cell home = cell(json.get("home"));
+        if (savedHome == null || !home.equals(cell(savedHome)))
+            throw new IllegalArgumentException("Save home and preview again.");
+        int radius = integer(json, "radius", 6, 64);
+        Box plot = json.has("plot") ? box(json.get("plot")) : null;
+        List<Box> exclusions = new ArrayList<>();
+        if (!json.has("protect")
+                || !json.get("protect").isJsonArray()
+                || json.getAsJsonArray("protect").size() > 8)
+            throw new IllegalArgumentException("Expected up to eight protected boxes.");
+        for (JsonElement region : json.getAsJsonArray("protect")) exclusions.add(box(region));
+        List<Cell> cells = new ArrayList<>();
+        if (json.has("build")) {
+            if (!json.get("build").isJsonArray()
+                    || json.getAsJsonArray("build").isEmpty()
+                    || json.getAsJsonArray("build").size() > 64)
+                throw new IllegalArgumentException("Expected 1 to 64 build positions.");
+            for (JsonElement point : json.getAsJsonArray("build")) cells.add(cell(point));
+        }
+        TaskArea area = new TaskArea(
+                home,
+                radius,
+                plot,
+                List.copyOf(exclusions),
+                json.has("storage") ? cell(json.get("storage")) : null,
+                json.has("station") ? cell(json.get("station")) : null,
+                List.copyOf(cells));
+        if (!area.within(player)) throw new IllegalArgumentException("Move inside the task radius around home.");
+        if (plot != null) {
+            Cell min = plot.min(), max = plot.max();
+            long volume = (max.x() - min.x() + 1L) * (max.z() - min.z() + 1L) * (max.y() - min.y() + 1L);
+            if (!area.within(min) || !area.within(max) || volume > 4096)
+                throw new IllegalArgumentException("Gathering plot too large or outside the task radius.");
+        }
+        if (area.storage != null) area.requireEditable(area.storage);
+        if (area.station != null) area.requireEditable(area.station);
+        for (Cell p : area.build) area.requireEditable(p);
+        return area;
+    }
+
+    boolean within(Cell p) {
+        return Math.abs(p.x() - home.x()) < radius && Math.abs(p.z() - home.z()) < radius;
+    }
+
+    boolean harvestable(Cell p) {
+        return plot != null && plot.contains(p) && !excluded(p);
+    }
+
+    private boolean excluded(Cell p) {
+        return protect.stream().anyMatch(b -> b.contains(p));
+    }
+
+    private void requireEditable(Cell p) {
+        if (!within(p) || excluded(p))
+            throw new IllegalArgumentException("Target is protected or outside the task radius.");
+    }
+
+    void requireAction(String type, JsonObject action, List<Cell> cells) {
+        boolean allowed = switch (type) {
+            case "home", "eat", "wait", "inspect_blocks" -> true;
+            case "collect" -> plot != null && item(action, "block").equals("oak_log");
+            case "build" -> item(action, "block").equals("cobblestone") && build.containsAll(cells);
+            case "inspect_storage" ->
+                storage != null
+                        && action.has("containers")
+                        && action.getAsJsonArray("containers").size() == 1
+                        && storage.equals(
+                                cell(action.getAsJsonArray("containers").get(0)));
+            case "withdraw" ->
+                storage != null
+                        && action.has("count")
+                        && Set.of("oak_log", "coal", "cobblestone").contains(item(action, "item"));
+            case "deposit" ->
+                storage != null && action.has("count") && item(action, "item").equals("oak_log");
+            case "craft" ->
+                Set.of("stick", "oak_planks").contains(item(action, "item"))
+                        || station != null
+                                && Set.of("stone_pickaxe", "stone_axe", "stone_shovel")
+                                        .contains(item(action, "item"));
+            case "smelt" -> station != null && item(action, "item").equals("charcoal");
+            default -> false;
+        };
+        if (!allowed) throw new IllegalArgumentException(type + " is outside this task's permissions.");
+    }
+
+    private static String item(JsonObject action, String key) {
+        return action.get(key).getAsString().replaceFirst("^minecraft:", "");
+    }
+
+    private static int integer(JsonObject json, String key, int min, int max) {
+        JsonElement field = json.get(key);
+        if (field != null
+                && field.isJsonPrimitive()
+                && field.getAsJsonPrimitive().isNumber()) {
+            double n = field.getAsDouble();
+            if (n >= min && n <= max && n == Math.floor(n)) return (int) n;
+        }
+        throw new IllegalArgumentException("Invalid task coordinate or limit: " + key);
+    }
+
+    private static Cell cell(JsonElement element) {
+        if (element == null
+                || !element.isJsonObject()
+                || element.getAsJsonObject().size() != 3)
+            throw new IllegalArgumentException("Expected a block position.");
+        JsonObject p = element.getAsJsonObject();
+        return new Cell(
+                integer(p, "x", -29_999_984, 29_999_984),
+                integer(p, "y", -64, 320),
+                integer(p, "z", -29_999_984, 29_999_984));
+    }
+
+    private static Box box(JsonElement element) {
+        if (!element.isJsonObject() || element.getAsJsonObject().size() != 2)
+            throw new IllegalArgumentException("Expected two block positions.");
+        JsonObject b = element.getAsJsonObject();
+        Box box = new Box(cell(b.get("min")), cell(b.get("max")));
+        if (!box.contains(box.min)) throw new IllegalArgumentException("Invalid block range.");
+        return box;
+    }
+}
