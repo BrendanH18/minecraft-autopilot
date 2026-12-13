@@ -58,6 +58,16 @@ if ! command -v sfw >/dev/null; then
     npm install -g sfw
 fi
 say "Socket Firewall Free covers public npm downloads. Gradle, apt, direct downloads and model registries are outside its coverage."
+# The image has a third-party apt source that sometimes fails to refresh. An apt index
+# error can use the previous lists. A failed firewall startup or package install must stop.
+install_system_packages() {
+    sfw sudo apt-get update -qq --allow-releaseinfo-change >/dev/null || {
+        local status=$?
+        [ "$status" -eq 100 ] || return "$status"
+        say "apt index refresh reported errors; using the available lists"
+    }
+    sfw sudo DEBIAN_FRONTEND=noninteractive NEEDRESTART_SUSPEND=1 apt-get install -y -qq "$@" >/dev/null
+}
 jdk21() {
     local home
     for home in "${JAVA_HOME:-}" /usr/lib/jvm/*; do
@@ -68,9 +78,7 @@ jdk21() {
 }
 if ! java_home=$(jdk21); then
     say "installing OpenJDK 21"
-    # The image has a third-party package source whose release info changes.
-    sfw sudo apt-get update -qq --allow-releaseinfo-change >/dev/null
-    sfw sudo DEBIAN_FRONTEND=noninteractive NEEDRESTART_SUSPEND=1 apt-get install -y -qq openjdk-21-jdk-headless >/dev/null
+    install_system_packages openjdk-21-jdk-headless
     java_home=$(jdk21) || { say "OpenJDK 21 didn't install"; exit 2; }
 fi
 export JAVA_HOME=$java_home PATH=$java_home/bin:$PATH
@@ -125,9 +133,7 @@ if [[ $cmd =~ (acceptance:fabric([^-]|$)|--backend[=\ ]fabric) && ! $cmd =~ --dr
     # xdotool presses keys in the client window for the takeover scenarios (--takeover).
     if ! command -v xvfb-run >/dev/null || ! command -v xdotool >/dev/null; then
         say "installing Xvfb, Mesa and xdotool for the headless Fabric client"
-        sfw sudo apt-get update -qq --allow-releaseinfo-change >/dev/null
-        sfw sudo DEBIAN_FRONTEND=noninteractive NEEDRESTART_SUSPEND=1 apt-get install -y -qq --no-install-recommends \
-            xvfb xauth libgl1-mesa-dri libgl1 libglx-mesa0 libegl1 xdotool >/dev/null
+        install_system_packages --no-install-recommends xvfb xauth libgl1-mesa-dri libgl1 libglx-mesa0 libegl1 xdotool
     fi
     # Loom checks every object and fetches only what is missing, so an interrupted download heals here.
     say "checking the Minecraft client asset cache"
@@ -170,8 +176,7 @@ if [ -n "$model" ]; then
     if [ ! -x "$ollama" ]; then
         say "installing Ollama $ollama_version (CPU libraries only) for the real-model pre-check"
         command -v zstd >/dev/null || {
-            sfw sudo apt-get update -qq --allow-releaseinfo-change >/dev/null
-            sfw sudo DEBIAN_FRONTEND=noninteractive NEEDRESTART_SUSPEND=1 apt-get install -y -qq zstd >/dev/null
+            install_system_packages zstd
         }
         # One version at a time; the models stay. A half-finished install is never used.
         mkdir -p "$ollama_home"

@@ -41,7 +41,10 @@ food and progress, and take back control. Show the outcome, the remaining work
 and any uncertainty about actions already sent to the server. A late reply
 must never start a new session.
 
-## 3. Verify real chores end to end
+## 3. Target tasks for development and verification
+
+These are proposed trials. Building uses at most 64 held, allowlisted blocks
+per action. Guard relies on food, retreat and a shelter the player prepared.
 
 Translate supported requests into a plan and explicit completion checks. Let
 code compute quantities, shortages and recipe batches. Re-read the world along

@@ -80,7 +80,10 @@ the script interrupts the check in the sandbox too.
 Caches that outlive a check live in `/home/user/mca-cache`, and each checkout
 links to them: Gradle's user home (with the vanilla server jar), `.deps`, the
 npm cache, and `node_modules` hard-linked from a copy keyed by
-`package-lock.json`. When the lockfile changes, the script runs `npm ci`. When
+`package-lock.json`. A fresh sandbox bootstraps Socket Firewall with
+`npm install -g sfw` and runs `sfw npm ci` on a cache miss. Socket Firewall
+Free covers public npm fetches. The wrapper provides no coverage for apt,
+Gradle, direct downloads or Ollama models. Pinned file checks still apply. When
 the files that pin the mod's dependencies change (the same files as CI's
 cache key), it runs the [fresh-clone setup](#setup-from-a-fresh-clone) with
 downloads. It installs OpenJDK 21 if the sandbox lacks it. A bare sandbox goes
