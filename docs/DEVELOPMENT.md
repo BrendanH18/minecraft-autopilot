@@ -246,6 +246,14 @@ An extra walk to the exact landing under the same deadline
 finished 0.63 blocks from the start, both on an ordinary collection and on
 a marked plot. Neither walk needed digging.
 
+In a six-tree plot the bot got stuck on the way to a tall oak, gathered
+five logs from another tree and returned home three logs short. Recreating
+the trunk positions and heights with vanilla trees reproduced the
+shortfall three times. A marked harvest now retries a stalled approach
+once after trying the other logs, within the original mining deadline.
+On three replays it reached the tall oak from the second tree, delivered
+eight logs and left the protected wood intact.
+
 On the first three Fabric model trials only the F8 trial passed. The planner
 could lose track of the net gain or finish before returning home. With the
 remaining delivery and distance in its observations (`cf4d0e5`), the
@@ -262,6 +270,12 @@ action is available. In the first retest, the server saw the chest go from
 model's completion claim and hit its step limit. Both the server and the
 agent reported a net change of −3. That passes the stale-storage check.
 Recovery after external removal is still unproven.
+
+The CPU model can also stop before the removal. In one run it collected
+four logs and then omitted a required item in an action. The agent
+rejected the action and the test failed. Repeating the same command
+reached the deposit and detected the empty chest. Keep both reports when
+assessing model reliability. The five approved chores run without a model.
 
 One repeat of the blocked Fabric trial started with four logs. The model
 collected four more and attempted a deposit too early. Nothing moved into

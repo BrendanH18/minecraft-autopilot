@@ -2207,6 +2207,39 @@ test('a watched plot approach retries a slow path and rechecks the upper log aft
   assert.deepEqual(cuts, [64, 65]);
 });
 
+test('a plot harvest retries a stuck approach once from the next tree', async (t) => {
+  for (const stillStuck of [false, true]) {
+    const { driver, bot, controller, movements } = collectionFixture(t, { material: 'oak_log' });
+    const logs = [new Vec3(4, 64, 0), new Vec3(10, 64, 0)];
+    restrictTask(driver, { plot: { min: logs[0], max: logs[1] } });
+    oakPlot(bot, logs);
+    const visits = [];
+    bot.pathfinder.goto = async (goal) => {
+      assert.equal(movements().canDig, false);
+      const { x, y, z } = goal.goals?.[0] ?? goal;
+      if (goal.goals) {
+        visits.push(x);
+        if (x === 5 && (stillStuck || visits.length === 1)) throw new StuckError(bot.entity.position);
+      }
+      bot.entity.position = new Vec3(x, y, z);
+    };
+    const dig = bot.dig;
+    bot.dig = async ({ position }) => {
+      assert.ok(position.equals(logs.pop()));
+      await dig();
+    };
+    const run = driver.execute(
+      { type: 'collect', block: 'minecraft:oak_log', count: 2 },
+      { signal: controller.signal, onProgress() {} },
+    );
+    if (stillStuck) await assert.rejects(run, /Gathered 1 of 2/);
+    else await run;
+    assert.deepEqual(visits, [5, 11, 5]);
+    assert.equal(logs.length, stillStuck ? 1 : 0);
+    assert.deepEqual(bot.entity.position, new Vec3(0, 64, 0));
+  }
+});
+
 test('a plot harvest steps off the last log after climbing onto it to collect the top one', async (t) => {
   const { driver, bot, controller, movements, digs } = collectionFixture(t, { material: 'oak_log' });
   const bottom = new Vec3(6, 64, 0);
