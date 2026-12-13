@@ -1062,6 +1062,8 @@ export class MineflayerDriver {
       const feet = position.floored();
       const floor = this.bot.blockAt(feet.offset(0, -1, 0));
       if (!this.clickable(floor)) throw error;
+      // A single slab and a double slab share a type but have different collision shapes.
+      const level = (support) => support?.type === floor.type && this.clickable(support);
       const distance = (p) => p.offset(0.5, 0, 0.5).distanceTo(start);
       const step = Object.values(OFFSETS)
         .map((offset) => feet.offset(...offset))
@@ -1071,7 +1073,7 @@ export class MineflayerDriver {
             distance(p) < distance(feet) &&
             AIR.has(this.bot.blockAt(p)?.name) &&
             AIR.has(this.bot.blockAt(p.offset(0, 1, 0))?.name) &&
-            this.bot.blockAt(p.offset(0, -1, 0))?.type === floor.type,
+            level(this.bot.blockAt(p.offset(0, -1, 0))),
         )
         .sort((a, b) => distance(a) - distance(b))[0];
       if (!step) throw error;
