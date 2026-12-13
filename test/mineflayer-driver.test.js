@@ -1909,16 +1909,29 @@ function oakPlot(bot, logs, { floor = 63, floorAt = () => floor, leaves = () => 
   };
 }
 
-function canopyCorner(t, { pit, stuckAgain, cancel, noPlot, blockedStep } = {}) {
+function canopyCorner(t, { pit, stuckAgain, cancel, noPlot, blockedStep, slabs } = {}) {
   const { driver, bot, controller, movements } = collectionFixture(t);
   const trunk = new Vec3(8, 64, 0);
   restrictTask(driver, noPlot ? {} : { plot: { min: trunk, max: trunk.offset(0, 3, 0) } });
   bot.entity.position = new Vec3(6.268, 64, -2.3);
   bot.entity.onGround = true;
   oakPlot(bot, [], {
-    leaves: (p) => p.x >= 6 && p.y === 65 && p.z >= -2,
+    leaves: (p) => !slabs && p.x >= 6 && p.y === 65 && p.z >= -2,
     floorAt: (p) => (pit && p.x === 5 ? 60 : 63),
   });
+  if (slabs) {
+    const blockAt = bot.blockAt;
+    bot.blockAt = (p) => {
+      const block = blockAt(p);
+      if (p.y !== 63) return block;
+      return {
+        ...block,
+        name: 'stone_slab',
+        type: bot.registry.blocksByName.stone_slab.id,
+        shapes: [[0, 0, 0, 1, p.x === 5 ? 0.5 : 1, 1]],
+      };
+    };
+  }
   const trips = [];
   bot.pathfinder.goto = async (goal) => {
     assert.equal(movements().canDig, false);
@@ -1960,6 +1973,12 @@ test('a plot return respects takeover during a detour', async (t) => {
     [0, 64, 0],
     [5, 64, -3],
   ]);
+});
+
+test('a plot detour prefers level ground even when the closer half slab shares its block type', async (t) => {
+  const { trips, walk } = canopyCorner(t, { slabs: true });
+  assert.equal(await walk(), null);
+  assert.deepEqual(trips[1], [6, 64, -2]);
 });
 
 test('task harvest only tries unprotected marked logs and never digs under the player or to walk', async (t) => {
