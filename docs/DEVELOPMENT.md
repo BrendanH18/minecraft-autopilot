@@ -192,6 +192,15 @@ took 1,665. Minimum health and hunger were 20 on both. This peaceful,
 roofed fixture measures time, control and observation. Survival in combat
 remains untested.
 
+On a later 30-minute run (`6073835`) the server bot stayed home at full
+health and hunger for 1,800 seconds but took only 1,304 observations.
+The trial requires at least 1,350. The watch waited a full second after
+each read. Adding 500 ms to each bridge read reproduced the problem in
+20 seconds, with 14 samples about 1,504 ms apart. Counting the read and
+shelter checks toward each one-second interval gave 21 samples about
+1,000 ms apart in the same test. A slow check still finishes before
+the next read begins. The live trial keeps its original threshold.
+
 At `65e42e8` the bot passed nine trials, including a full chest refusal and
 a hungry start. These also check the exact number of blocks left in the plot
 and preservation of other types of wood and stone. A separate lit-furnace
