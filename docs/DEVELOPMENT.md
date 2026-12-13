@@ -214,8 +214,26 @@ could lose track of the net gain or finish before returning home. With the
 remaining delivery and distance in its observations (`cf4d0e5`), the
 development client passed all three trials, including the blocked chest.
 The bot passed both model trials for stale storage and crafting. These runs
-used `qwen3.5:4b --no-thinking` on a CPU. The owner's model and launcher
-checks remain open.
+used `qwen3.5:4b --no-thinking` on a CPU.
+
+On a later bot run the same model spent all 20 decisions asking to walk to
+one log. The harness refused 18 ineffective repeats, but no deposit took
+place. The planner now explains that collection includes the walk. After an
+ineffective repeat it can leave `goto` out of one decision when a direct
+action is available. In the first retest, the server saw the chest go from
+3 logs to 11, then emptied it during inference. The agent rejected the
+model's completion claim and hit its step limit. Both the server and the
+agent reported a net change of −3. That passes the stale-storage check.
+Recovery after external removal is still unproven.
+
+One repeat of the blocked Fabric trial started with four logs. The model
+collected four more and attempted a deposit too early. Nothing moved into
+the blocked chest, and control returned. The trial failed because the
+request was for eight additional logs. A simple matching delivery now
+checks the net gain and starting stock before transferring. In the retest
+the player held 12 logs, the blocked chest still held three and control
+returned to the player. All three Fabric model trials passed in that run.
+The owner's model and launcher checks remain open.
 
 **Guided handoff trials (12 December 2026).** The first offline runs found
 that a packet diagnostic could break JSON output and the test misread the
