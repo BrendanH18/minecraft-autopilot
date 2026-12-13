@@ -14,6 +14,7 @@ copy of your world and stay close enough to take back control.
 - [Try the workshop without Minecraft](#try-the-workshop-without-minecraft)
 - [Choose materials and boundaries](#choose-materials-and-boundaries)
 - [Check the result](#check-the-result)
+- [Continue on a dedicated server](#4-continue-on-a-dedicated-server)
 
 ## 1. Keep one release candidate stable
 
@@ -200,11 +201,66 @@ action list restricted. A waypoint alone does not make a shelter safe.
 
 ## 4. Continue on a dedicated server
 
-Make handoff explicit and reversible. Wait until the old connection has
-closed, check identity and inventory at the next join, and make every failure
-leave a clear recovery instruction. Keep Microsoft sign-in local. Stop the
-bot before reconnecting the client. A closed single-player world cannot keep
-running through the bot.
+Use the experimental `handoff` command when you can see the server log and
+run `list` on the server console. A temporary bot can run **one** approved
+chore, then disconnect. Minecraft must stay open so that F8 can stop the
+handoff from the menu. A closed single-player world cannot keep running.
+For a longer independent session, see [the standalone bot](USAGE.md#use-the-server-bot).
+
+Start on a private Java 1.21.1 test server that allows bots. Use the same
+Microsoft account throughout. Set `MC_AGENT_ACCOUNT` locally to the account
+identifier used by Mineflayer. Keep the authentication cache, sign-in codes
+and bridge file private. Do not run a standalone bot alongside this command.
+
+1. Attach the CLI to your Fabric profile. While connected and in manual
+   control, clear the crafting grid and cursor, close inventory screens and
+   carry at least one item. Stand in a safe place with room for the bot.
+   To check the transfer alone, omit the goal from both commands. For a
+   chore, save home first and use the same [task flags](#choose-materials-and-boundaries).
+   Every transfer needs health of at least 12, hunger of at least 7 and
+   no visible threat within five blocks. The bot checks again before a chore.
+2. Preview the transfer. Check the server address, occupied slots, materials
+   and proposed work. Repeat with the returned approval code.
+
+   ```sh
+   npm start -- handoff "Guard for 30 seconds"
+   npm start -- handoff "Guard for 30 seconds" --run --approve CODE
+   ```
+
+3. Wait for the terminal to ask you to disconnect. In Minecraft, disconnect
+   within three minutes and stay in the menu. At the next prompt you have
+   three minutes to check the departure in the server log and confirm
+   that `list` no longer includes the player. Only then type the requested
+   `left` phrase with its one-time code. Complete Microsoft sign-in if asked.
+4. After sign-in the helper checks the Microsoft profile and asks the game
+   if the handoff is still active. Only then can the bot connect to the same
+   server address. It compares the name, UUID, dimension and every
+   occupied inventory slot, including item components, armor and offhand.
+   It refuses work on a mismatch. Keep the terminal and game open. The
+   temporary bot has no externally accessible bridge.
+5. After the bot disconnects, you have 30 minutes to verify its departure
+   on the server and type the new confirmation phrase. **Wait for the rejoin
+   prompt.** Rejoin the same server from the original client within another
+   30 minutes. Leave inventory alone until
+   the terminal checks it against the departing bot and confirms manual
+   control. A server name that routes you to a different address or port
+   on return fails the check. A completed chore can change your inventory. If the last check
+   fails, compare the reported player slots with the server inventory.
+   Slots 0–8 are the hotbar, 9–35 the main inventory, 36–39 armor from
+   boots to helmet, and 40 the offhand.
+
+Use **F8** in Minecraft, Ctrl+C in the terminal, or `npm start -- stop`
+against the same Fabric bridge to cancel. The helper notices a cancellation
+on its next poll. If the transfer stops, the terminal exits, or either
+connection is uncertain, **check the server log and player list before
+joining again**. An early rejoin can kick the bot before the helper detects
+the connection. Never start two clients for the same account. Inspect
+inventory, storage and partial work before retrying with a fresh preview.
+The server confirmations are yours to verify. A local socket closing alone
+cannot prove the server saved the player.
+
+This procedure still needs the [account owner's authenticated session](LIVE-ACCEPTANCE.md#authenticated-handoff-session).
+The offline trials use a disposable loopback server.
 
 ## How to judge progress
 

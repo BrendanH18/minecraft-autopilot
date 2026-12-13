@@ -187,10 +187,12 @@ export async function typeText(text, { env = process.env, execFileImpl = execFil
  * resume it, or kill it outright. `exited` resolves with the exit status and output.
  */
 export function startCli(args, { bridge, spawnImpl = spawn } = {}) {
+  const interactive = args.includes('handoff');
   const child = spawnImpl(process.execPath, [CLI, '--bridge', bridge, ...args], {
     cwd: projectRoot,
-    stdio: ['ignore', 'pipe', 'pipe'],
+    stdio: [interactive ? 'pipe' : 'ignore', 'pipe', 'pipe'],
   });
+  child.stdin?.on('error', () => {});
   let stdout = '',
     stderr = '';
   child.stdout?.on('data', (chunk) => {
@@ -208,6 +210,7 @@ export function startCli(args, { bridge, spawnImpl = spawn } = {}) {
     pid: child.pid,
     exited,
     output: () => ({ stdout, stderr }),
+    answer: (text) => child.stdin.write(`${text}\n`),
     suspend: () => send('SIGSTOP'),
     resume: () => send('SIGCONT'),
     kill: () => send('SIGKILL'),

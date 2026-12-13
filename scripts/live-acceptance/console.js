@@ -33,6 +33,7 @@ export const REPLIES = {
   tp: /^Teleported /,
   teleport: /^Teleported /,
   give: /^Gave \d+ /,
+  item: /^Replaced a slot on /,
   clear: /^(?:Removed \d+ item|No items were found on player)/,
   effect:
     /^(?:Applied effect|Removed every effect|Removed effect|Unable to apply this effect|Target has no effects|Couldn't remove)/,

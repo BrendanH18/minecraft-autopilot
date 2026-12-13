@@ -915,6 +915,22 @@ that the player leaves before each next join. Review `results.json` and
 `server.out` together. The `authenticated-handoff` gate still requires the
 [account owner's run on an online-mode server](#authenticated-handoff-session).
 
+Use the experimental [guided handoff](PLAYER-TASKS.md#4-continue-on-a-dedicated-server)
+trials to exercise the same running client, the CLI prompts and the menu keys.
+
+```sh
+npm run acceptance:fabric -- --accept-eula --scenario handoff-task \
+  --scenario handoff-stop --scenario handoff-craft
+```
+
+The runner disconnects the player on the disposable server, checks the
+roster, answers the CLI and reconnects through Direct Connection. The watch
+checks an unchanged inventory, including the offhand and a tool with
+a custom name, an enchantment and damage.
+The interruption case presses F8 from the disconnect screen while the bot
+is active. The crafting case checks the three new tools and remaining
+ingredients on return. Only `127.0.0.1` and an offline profile are used.
+
 ## Fabric fixtures
 
 The fixture helper starts a fresh vanilla 1.21.1 server for a packaged Fabric
