@@ -78,6 +78,11 @@ don't run the full `scripts/boat-check.sh` before handing work back.
   retrying.
 - Sandboxes get no credentials (`--no-env`). If something genuinely needs one,
   stop and tell the owner rather than adding it.
+- Prefix package installs and fetches with `sfw`, including inside Boat and
+  scripts. In a fresh sandbox, bootstrap the firewall itself with
+  `npm install -g sfw` using the sandbox project cache as the npm prefix.
+  Stop if the firewall fails. Report uncovered registries and package
+  managers even when the wrapped command succeeds.
 - The headless Fabric development-client runner runs on Boat (owner decision,
   2026-11-25). When a change touches Fabric behaviour in `mod/`, run the
   affected scenarios before handing back:

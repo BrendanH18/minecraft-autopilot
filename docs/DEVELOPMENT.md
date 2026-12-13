@@ -81,7 +81,10 @@ Caches that outlive a check live in `/home/user/mca-cache`, and each checkout
 links to them: Gradle's user home (with the vanilla server jar), `.deps`, the
 npm cache, and `node_modules` hard-linked from a copy keyed by
 `package-lock.json`. A fresh sandbox bootstraps Socket Firewall with
-`npm install -g sfw` and runs `sfw npm ci` on a cache miss. Socket Firewall
+`npm install -g sfw` under the sandbox's project cache prefix
+(`/home/user/mca-cache/sfw`) and runs `sfw npm ci` on a cache miss. Each
+check prints the running firewall version. The launcher manages its own
+binary, so pinning the npm launcher alone would not fix that version. Socket Firewall
 Free covers public npm fetches. The wrapper provides no coverage for apt,
 Gradle, direct downloads or Ollama models. Pinned file checks still apply. When
 the files that pin the mod's dependencies change (the same files as CI's

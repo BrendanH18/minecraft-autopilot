@@ -53,10 +53,14 @@ fi
 # Node 22.12+ and a full Java 21 JDK (java, javac, jar).
 node -e 'const [a, b] = process.versions.node.split(".").map(Number); process.exit(a > 22 || (a === 22 && b >= 12) ? 0 : 1)' \
     || { say "needs Node.js 22.12+, found $(node --version 2>/dev/null || echo none)"; exit 2; }
+# Keep npm's global-mode bootstrap inside this project's sandbox cache. The sfw
+# launcher manages the firewall binary separately, so record the running version.
+export PATH="$cache/sfw/bin:$PATH"
 if ! command -v sfw >/dev/null; then
     say "bootstrapping Socket Firewall in the sandbox"
-    npm install -g sfw
+    npm_config_prefix="$cache/sfw" npm_config_cache="$cache/npm-cache" npm install -g sfw
 fi
+sfw --version
 say "Socket Firewall Free covers public npm downloads. Gradle, apt, direct downloads and model registries are outside its coverage."
 # The image has a third-party apt source that sometimes fails to refresh. An apt index
 # error can use the previous lists. A failed firewall startup or package install must stop.
