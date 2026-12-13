@@ -957,13 +957,12 @@ export class MineflayerDriver {
   }
 
   /** Dropped item entities matching `name` within `maxDistance` of `from`, nearest first. */
-  nearbyDrops(name, maxDistance, from = this.bot.entity.position) {
+  nearbyDrops(name, maxDistance, from, area) {
     return Object.values(this.bot.entities || {})
       .filter((entity) => {
         if (entity?.name !== 'item' || !entity.position) return false;
         if (entity.position.distanceTo(from) > maxDistance) return false;
-        if (this.area && (!insideWalk(this.area, entity.position) || !editable(this.area, blockOf(entity.position))))
-          return false;
+        if (area && (!insideWalk(area, entity.position) || !editable(area, blockOf(entity.position)))) return false;
         return entity.getDroppedItem?.()?.name === name;
       })
       .sort((a, b) => a.position.distanceTo(from) - b.position.distanceTo(from));
@@ -997,20 +996,36 @@ export class MineflayerDriver {
   // A low oak canopy can leave room for a dropped log but none for the player.
   // A marked harvest cannot clear leaves or cut replacements. Get beside the
   // landing cell before spending a cut, even when the trunk is in digging reach.
-  async approachPlotLog(position, landing, signal) {
+  async approachPlotLog(position, landing, signal, area) {
     const target = position.offset(0.5, 0.5, 0.5);
-    const stands = [
-      landing,
+    const empty = (p) => this.bot.blockAt(p)?.boundingBox === 'empty';
+    const clearAfterCut = (p) => p.equals(position) || empty(p);
+    const sides = [
       landing.offset(1, 0, 0),
       landing.offset(-1, 0, 0),
       landing.offset(0, 0, 1),
       landing.offset(0, 0, -1),
-    ].filter(
+    ];
+    const candidates = [landing, ...sides];
+    // For a change of level we need a route into the landing after the cut.
+    // The lower side of a one-block step needs a third clear cell for the jump.
+    if (
+      clearAfterCut(landing) &&
+      clearAfterCut(landing.offset(0, 1, 0)) &&
+      this.bot.blockAt(landing.offset(0, -1, 0))?.boundingBox === 'block'
+    ) {
+      const canStepDown = clearAfterCut(landing.offset(0, 2, 0));
+      for (const side of sides) {
+        if (empty(side.offset(0, 1, 0))) candidates.push(side.offset(0, -1, 0));
+        if (canStepDown) candidates.push(side.offset(0, 1, 0));
+      }
+    }
+    const stands = candidates.filter(
       (p) =>
-        insideWalk(this.area, p) &&
+        insideWalk(area, p) &&
         p.offset(0.5, 1.62, 0.5).distanceTo(target) <= 4 &&
-        this.bot.blockAt(p)?.boundingBox === 'empty' &&
-        this.bot.blockAt(p.offset(0, 1, 0))?.boundingBox === 'empty' &&
+        empty(p) &&
+        empty(p.offset(0, 1, 0)) &&
         this.bot.blockAt(p.offset(0, -1, 0))?.boundingBox === 'block',
     );
     if (!stands.length) return false;
@@ -1022,12 +1037,12 @@ export class MineflayerDriver {
   }
 
   // If the drop bounced out of pickup range, make one bounded walk to the nearest matching item.
-  async pickUpDrop(position, collected, signal, name) {
+  async pickUpDrop(position, collected, signal, name, area = this.area) {
     const landing = this.dropLanding(position);
     await this.walkToDrop(landing, signal);
     for (let waited = 0; !collected() && waited < 750; waited += 250) await delay(250, undefined, { signal });
     if (collected() || !name) return;
-    const drop = this.nearbyDrops(name, 4, landing)[0];
+    const drop = this.nearbyDrops(name, 4, landing, area)[0];
     if (!drop) return;
     await this.walkToDrop(drop.position, signal, 3000);
     for (let waited = 0; !collected() && waited < 500; waited += 250) await delay(250, undefined, { signal });
@@ -1165,7 +1180,7 @@ export class MineflayerDriver {
         // Keep the plot on the operation even if the lease is released during a native call.
         const area = this.area;
         const plot = area ? Array.from(harvestCells(area), (p) => new Vec3(p.x, p.y, p.z)) : null;
-        // Blocks whose path took too long to plan; retried with the full planning budget once quicker ones run out.
+        // Retry a slow approach once after the quicker candidates run out.
         const slow = new Set();
         const triedDrops = new Set();
         const landings = [];
@@ -1200,7 +1215,7 @@ export class MineflayerDriver {
               // A drop can settle after we leave a tree. Revisit nearby drops from
               // our cut sites without spending another cut or chasing unrelated items.
               if (plot && triedDrops.size >= landings.length) throw exhausted;
-              const drop = this.nearbyDrops(name, plot ? Infinity : 16).find(
+              const drop = this.nearbyDrops(name, plot ? Infinity : 16, this.bot.entity.position, area).find(
                 (entity) =>
                   !triedDrops.has(entity.id) && (!plot || landings.some((p) => p.distanceTo(entity.position) <= 3)),
               );
@@ -1220,7 +1235,7 @@ export class MineflayerDriver {
             const step = AbortSignal.any([miningSignal, AbortSignal.timeout(20_000)]);
             try {
               if (plot) {
-                if (!(await this.approachPlotLog(position, landing, step))) {
+                if (!(await this.approachPlotLog(position, landing, step, area))) {
                   failed.set(key, landing.y);
                   continue;
                 }
@@ -1264,7 +1279,7 @@ export class MineflayerDriver {
               }, step);
               if (lastUse) spent = { slot: held.slot, type: held.type, durabilityUsed: held.durabilityUsed };
               // A drop the inventory cannot take is not worth walking to; the next pass reports the full inventory.
-              if (hasRoom()) await this.pickUpDrop(position, () => count() > before, step, name);
+              if (hasRoom()) await this.pickUpDrop(position, () => count() > before, step, name, area);
               onProgress(`Inventory: ${count()}/${target}`);
             } catch (error) {
               miningSignal.throwIfAborted();
@@ -1294,7 +1309,7 @@ export class MineflayerDriver {
             const gathered = Math.max(0, count() - target + action.count);
             const reason =
               landings.length === action.count
-                ? 'The approved cut limit was reached. Check the ground for loose logs.'
+                ? 'The approved cut limit counts attempts, including failed digs. Check the ground for loose logs.'
                 : 'No more reachable oak logs in the plot. Check for a clear route under the leaves.';
             throw new Error(
               `Gathered ${gathered} of ${action.count} new oak log${action.count === 1 ? '' : 's'}. ${reason} ${returnFailure ?? 'Returned to the starting point.'}`,
