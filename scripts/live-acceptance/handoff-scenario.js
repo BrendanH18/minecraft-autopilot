@@ -92,7 +92,9 @@ function guidedPlan(input, kind) {
   plan.goal = kind === 'craft' ? 'Make stone tools' : kind === 'stop' ? 'Guard for 60 seconds' : 'Guard for 8 seconds';
   plan.arguments = kind === 'craft' ? ['--station', `${x + 2},${STAND},${z + 2}`] : [];
   plan.fixture.push(`forceload add ${x} ${z}`, `setblock ${x} ${STAND + 3} ${z} minecraft:stone`);
-  plan.prepare.push(`give ${input.bot} minecraft:iron_axe[minecraft:damage=7] 1`);
+  plan.prepare.push(
+    `give ${input.bot} minecraft:iron_axe[minecraft:damage=7,minecraft:custom_name='"Workshop Axe"',minecraft:enchantments={levels:{"minecraft:efficiency":2}}] 1`,
+  );
   if (kind === 'craft') {
     const table = `${x + 2} ${STAND} ${z + 2}`;
     plan.fixture.push(`setblock ${table} minecraft:crafting_table`);
@@ -159,10 +161,16 @@ async function runGuided(ctx, plan) {
     });
     await waitFor(/Bot identity and inventory verified/);
     ctx.check(
-      'the fixture includes armor, offhand and item damage',
+      'the fixture includes armor, offhand and a named, enchanted, damaged axe',
       before.inventory.some((s) => s.Slot === 100) &&
         before.inventory.some((s) => s.Slot === -106) &&
-        before.inventory.some((s) => s.components?.['minecraft:damage'] === 7),
+        before.inventory.some(
+          ({ id, components }) =>
+            id === 'minecraft:iron_axe' &&
+            components?.['minecraft:damage'] === 7 &&
+            components['minecraft:custom_name']?.includes('Workshop Axe') &&
+            components['minecraft:enchantments']?.levels?.['minecraft:efficiency'] === 2,
+        ),
       { inventory: before.inventory },
     );
     if (plan.kind !== 'craft') {

@@ -914,7 +914,8 @@ npm run acceptance:fabric -- --accept-eula --scenario handoff-task \
 
 The runner disconnects the player on the disposable server, checks the
 roster, answers the CLI and reconnects through Direct Connection. The watch
-checks an unchanged inventory, including damaged equipment and the offhand.
+checks an unchanged inventory, including the offhand and a tool with
+a custom name, an enchantment and damage.
 The interruption case presses F8 from the disconnect screen while the bot
 is active. The crafting case checks the three new tools and remaining
 ingredients on return. Only `127.0.0.1` and an offline profile are used.

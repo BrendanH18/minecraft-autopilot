@@ -210,8 +210,8 @@ and bridge file private. Do not run a standalone bot alongside this command.
    carry at least one item. Stand in a safe place with room for the bot.
    To check the transfer alone, omit the goal from both commands. For a
    chore, save home first and use the same [task flags](#choose-materials-and-boundaries).
-   Before you leave and when the bot starts, a chore needs health of at
-   least 12, hunger of at least 7 and no visible threat within five blocks.
+   Every transfer needs health of at least 12, hunger of at least 7 and
+   no visible threat within five blocks. The bot checks again before a chore.
 2. Preview the transfer. Check the server address, occupied slots, materials
    and proposed work. Repeat with the returned approval code.
 
@@ -225,8 +225,9 @@ and bridge file private. Do not run a standalone bot alongside this command.
    three minutes to check the departure in the server log and confirm
    that `list` no longer includes the player. Only then type the requested
    `left` phrase with its one-time code. Complete Microsoft sign-in if asked.
-4. The helper checks the signed-in Microsoft profile before connecting the
-   bot to the same server address. It compares the name, UUID, dimension and every
+4. After sign-in the helper checks the Microsoft profile and asks the game
+   if the handoff is still active. Only then can the bot connect to the same
+   server address. It compares the name, UUID, dimension and every
    occupied inventory slot, including item components, armor and offhand.
    It refuses work on a mismatch. Keep the terminal and game open. The
    temporary bot has no externally accessible bridge.
@@ -245,7 +246,8 @@ Use **F8** in Minecraft, Ctrl+C in the terminal, or `npm start -- stop`
 against the same Fabric bridge to cancel. The helper notices a cancellation
 on its next poll. If the transfer stops, the terminal exits, or either
 connection is uncertain, **check the server log and player list before
-joining again**. Never start two clients for the same account. Inspect
+joining again**. An early rejoin can kick the bot before the helper detects
+the connection. Never start two clients for the same account. Inspect
 inventory, storage and partial work before retrying with a fresh preview.
 The server confirmations are yours to verify. A local socket closing alone
 cannot prove the server saved the player.

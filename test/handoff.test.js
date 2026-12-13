@@ -143,6 +143,27 @@ test('handoff verifies the complete vanilla inventory including armor, offhand, 
   assert.throws(() => botProfile(driver), /cursor and crafting grid/);
 });
 
+test('handoff ignores component enumeration order but checks every value and removal without changing the inventory', () => {
+  const { driver } = rig();
+  const tool = stack('iron_axe');
+  driver.bot.inventory.slots[37] = tool;
+  const name = { type: 'custom_name', data: { type: 'string', value: 'Workshop Axe' } };
+  const damage = { type: 'damage', data: 7 };
+  tool.components = [name, damage];
+  tool.removedComponents = [{ type: 'repair_cost' }, { type: 'attribute_modifiers' }];
+  const before = botProfile(driver);
+  assert.equal(tool.components[0], name);
+  assert.equal(tool.removedComponents[0].type, 'repair_cost');
+  tool.components.reverse();
+  tool.removedComponents.reverse();
+  assert.deepEqual(botProfile(driver), before);
+  name.data.value = 'Other Axe';
+  assert.notDeepEqual(botProfile(driver), before);
+  name.data.value = 'Workshop Axe';
+  tool.removedComponents.pop();
+  assert.notDeepEqual(botProfile(driver), before);
+});
+
 test('approval binds the profile and server without exposing the account or inventory digests', async () => {
   const { profile, adapter, events, deps, preview } = rig();
   const account = 'tester@example.invalid';
@@ -194,23 +215,60 @@ test('a late Microsoft sign-in or wrong profile cannot open a socket', async () 
     setSocket: (socket) => events.push(socket),
   };
   // Even a successful sign-in provider callback after the failed run cannot touch the client.
-  delayed({
+  await delayed({
     get session() {
       throw new Error('Unexpected late authentication.');
     },
   });
   const stop = new AbortController();
   const open = ({ host, port }) => `${host}:${port}`;
-  const connect = () => handoffSocket(profile, 'microsoft', stop.signal, open);
+  const connect = () => handoffSocket(profile, 'microsoft', stop.signal, async () => ({ phase: 'BOT' }), open);
   const dial = connect();
-  dial(client);
-  dial(client);
+  await dial(client);
+  await dial(client);
   assert.equal(events.filter((e) => e === '127.0.0.1:25565').length, 1);
   selectedProfile.id = 'different';
-  assert.throws(() => connect()(client), /different Minecraft profile/);
+  await assert.rejects(connect()(client), /different Minecraft profile/);
   stop.abort();
-  connect()(client);
+  await connect()(client);
   assert.equal(events.filter((e) => e === '127.0.0.1:25565').length, 1);
+});
+
+test('a takeover before the next heartbeat or during the final ticket check prevents a login', async () => {
+  for (const fault of ['cancelled', 'returning', 'abort']) {
+    const { profile } = rig();
+    const stop = new AbortController();
+    const events = [];
+    const client = {
+      session: { selectedProfile: { name: profile.name, id: profile.uuid } },
+      emit(event, error) {
+        events.push([event, error.message]);
+      },
+      setSocket() {
+        events.push('socket');
+      },
+    };
+    const poll = async () => {
+      events.push('checked');
+      assert.equal(stop.signal.aborted, false);
+      if (fault === 'cancelled') throw new Error('F8 cancelled the ticket.');
+      if (fault === 'returning') return { phase: 'RETURNING' };
+      stop.abort();
+      return { phase: 'BOT' };
+    };
+    const dial = handoffSocket(profile, 'microsoft', stop.signal, poll, () => events.push('opened'));
+    await dial(client);
+    await dial(client);
+    assert.deepEqual(
+      events,
+      fault === 'abort'
+        ? ['checked']
+        : [
+            'checked',
+            ['error', fault === 'cancelled' ? 'F8 cancelled the ticket.' : 'The bot is no longer authorized to join.'],
+          ],
+    );
+  }
 });
 
 test('offline handoff refuses an address that resolves outside loopback', async () => {
@@ -247,6 +305,7 @@ test('an unsafe start refuses the transfer before asking the player to disconnec
   const { adapter, preview, deps, state, events } = rig();
   const { approvalCode } = await preview(settings, goal);
   state.player.health = 11;
+  await assert.rejects(preview(), /Move to safety/);
   await assert.rejects(preview(settings, goal), /Move to safety/);
   state.player.health = 20;
   state.player.hunger = 6;

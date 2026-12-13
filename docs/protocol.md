@@ -53,11 +53,15 @@ The guided handoff is separate from a gameplay lease. `preview` reads the
 dedicated server, profile and control epoch. `begin` requires the same epoch
 and returns a fresh ticket and profile. Each occupied player inventory slot
 has an index (0–40) and a SHA-256 digest of its encoded 1.21.1 Slot, including
-components. The profile also includes the connected server's numeric
+components. Both sides order added and removed components by numeric type
+ID before encoding. Component values and lists inside them retain their
+wire representation. The profile also includes the connected server's numeric
 address and port. The helper uses that destination for the temporary bot,
 keeping the original host for the handshake. Before opening a socket it
-checks that the handoff is still active and that the signed-in Microsoft
-profile matches the original player. Clients must keep these data private.
+checks that the signed-in Microsoft profile matches the original player
+and makes a fresh `poll` for the `BOT` phase after sign-in. A failed poll
+or a local stop during that check prevents the connection.
+Clients must keep these data private.
 Further operations require the ticket, which blocks other control
 acquisitions while active.
 

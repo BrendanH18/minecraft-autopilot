@@ -23,6 +23,15 @@ function playerSlot(index) {
   return 40;
 }
 
+// The order of a stack's component changes can differ after a save and
+// reload. Sort by protocol type ID, as Fabric does. All 1.21.1 component
+// IDs fit in one VarInt byte. Preserve the order of lists inside values.
+function orderedChanges(proto, components) {
+  if (components.length < 2) return components;
+  const key = (entry) => proto.createPacketBuffer('SlotComponentType', entry.type);
+  return [...components].sort((a, b) => Buffer.compare(key(a), key(b)));
+}
+
 export function botProfile(driver) {
   const { bot, options } = driver;
   const inventory = bot.inventory;
@@ -40,7 +49,10 @@ export function botProfile(driver) {
   for (const [index, stack] of inventory.slots.entries()) {
     if (!stack) continue;
     const wire = stack.constructor.toNotch(stack);
-    const raw = bot._client.serializer.proto.createPacketBuffer('Slot', wire);
+    const { proto } = bot._client.serializer;
+    wire.components = orderedChanges(proto, wire.components);
+    wire.removeComponents = orderedChanges(proto, wire.removeComponents);
+    const raw = proto.createPacketBuffer('Slot', wire);
     slots.push({ slot: playerSlot(index), digest: createHash('sha256').update(raw).digest('hex') });
   }
   return {
@@ -115,27 +127,32 @@ export async function confirmDeparture(stage, signal, log, input = process.stdin
 
 // Microsoft sign-in can finish *after* the bot's spawn timeout or F8. minecraft-protocol
 // calls connect after authentication. Gate the actual socket too, before sending a login.
-export function handoffSocket(profile, auth, signal, open = createConnection) {
+export function handoffSocket(profile, auth, signal, poll, open = createConnection) {
   let used = false;
-  return (client) => {
+  return async (client) => {
     if (used || signal.aborted) return;
     used = true;
-    if (auth === 'microsoft') {
-      const selected = client.session?.selectedProfile;
-      if (
-        !selected?.id ||
-        selected.name !== profile.name ||
-        selected.id.replaceAll('-', '').toLowerCase() !== profile.uuid.replaceAll('-', '').toLowerCase()
-      ) {
-        client.emit(
-          'error',
-          new Error('Microsoft signed in to a different Minecraft profile. No connection was opened.'),
-        );
-        return;
+    try {
+      if (auth === 'microsoft') {
+        const selected = client.session?.selectedProfile;
+        if (
+          !selected?.id ||
+          selected.name !== profile.name ||
+          selected.id.replaceAll('-', '').toLowerCase() !== profile.uuid.replaceAll('-', '').toLowerCase()
+        )
+          throw new Error('Microsoft signed in to a different Minecraft profile. No connection was opened.');
       }
+      // A takeover during device sign-in can precede the next heartbeat. Ask the
+      // game for a fresh decision here, without reusing an in-flight heartbeat.
+      if ((await poll()).phase !== 'BOT') throw new Error('The bot is no longer authorized to join.');
+      if (signal.aborted) return;
+      const { host, port } = profile.endpoint;
+      client.setSocket(open({ host, port, signal }));
+    } catch (error) {
+      // minecraft-protocol does not await the callback. Route failures to the
+      // existing connection error listener instead of rejecting its promise.
+      if (!signal.aborted) client.emit('error', error);
     }
-    const { host, port } = profile.endpoint;
-    client.setSocket(open({ host, port, signal }));
   };
 }
 
@@ -192,7 +209,7 @@ export async function handoff(
   assertPlayable(state);
   if (state.backend !== 'fabric' || state.mode !== 'manual' || state.stopping)
     throw new Error('Start with manual control in the attached Fabric game on a dedicated server.');
-  if (goal) requireSafeStart(state);
+  requireSafeStart(state);
   const { profile, controlEpoch } = await adapter.request(api, { action: 'preview' }, outer);
   if (
     !profile ||
@@ -267,7 +284,7 @@ export async function handoff(
     log('Connecting the bot. Stay in the menu until the return prompt.');
     driver = await connect(
       { host, port, version, auth, account },
-      { signal, log, connect: handoffSocket(profile, auth, signal) },
+      { signal, log, connect: handoffSocket(profile, auth, signal, poll) },
     );
     await matchProfile(() => botProfile(driver), profile, signal, 'bot');
     log('Bot identity and inventory verified.');

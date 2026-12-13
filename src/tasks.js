@@ -178,7 +178,7 @@ async function guardHome(plan, { read, execute, signal, progress, report }) {
 
 export function requireSafeStart({ player, threats }) {
   if (player.health < 12 || player.hunger < 7 || threats?.some((t) => t.distance <= 5 && t.visible !== false))
-    throw new Error('Move to safety, eat and recover before starting a task.');
+    throw new Error('Move to safety, eat and recover before continuing.');
 }
 
 // One task gets exactly one lease. After a stop, even an in-flight observation cannot lead to another acquisition.
