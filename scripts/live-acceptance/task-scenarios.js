@@ -30,6 +30,7 @@ const cases = [
   ['warm', 'Make 1 charcoal', 162],
   ['trees', 'Gather and store 8 oak logs and return home', 163],
   ['rise', 'Gather and store 8 oak logs and return home', 164],
+  ['crown', 'Gather and store 8 oak logs and return home', 168],
 ];
 
 function fixture({ bot, lane }, kind, goal) {
@@ -74,7 +75,7 @@ function fixture({ bot, lane }, kind, goal) {
     );
     reads.push(`data get block ${pos(near)} Items`);
   }
-  if (['logs', 'stack', 'blocked', 'full', 'hungry', 'trees', 'rise'].includes(kind)) {
+  if (['logs', 'stack', 'blocked', 'full', 'hungry', 'trees', 'rise', 'crown'].includes(kind)) {
     let from = protectedLog,
       far;
     if (kind === 'trees') {
@@ -99,6 +100,21 @@ function fixture({ bot, lane }, kind, goal) {
         }
       }
       cells.push({ point: p(5, 0, 1), expected: leaves });
+    } else if (kind === 'crown') {
+      // Recreate the last log after the lower trunk has been cut. It is
+      // visible from below but no adjacent square at its height is walkable.
+      from = p(4, -3);
+      far = p(14, 3, 4);
+      const leaves = 'minecraft:oak_leaves';
+      commands.push(`fill ${pos(p(5, -4, 2))} ${pos(p(15, 4, 4))} ${leaves}[persistent=true]`);
+      for (const dx of [7, 9, 11, 13]) {
+        for (const dz of [-2, 2]) {
+          const top = p(dx, dz, 3);
+          commands.push(`setblock ${pos(p(dx, dz, 2))} air`, `setblock ${pos(top)} ${log}`);
+          plot.push(top);
+          cells.push({ point: p(dx - 1, dz, 2), expected: leaves });
+        }
+      }
     } else if (kind === 'rise') {
       // No standing block at the height of a log until it has been cut.
       from = p(4, -2);
@@ -273,7 +289,7 @@ async function run(ctx, plan) {
         'the blocked lid stops the task before collection',
         sameTotals(before, after) && /open|block|lid/i.test(result.reason),
       );
-    if (['logs', 'stack', 'hungry', 'trees', 'rise'].includes(kind)) {
+    if (['logs', 'stack', 'hungry', 'trees', 'rise', 'crown'].includes(kind)) {
       expected[log] += kind === 'stack' ? 64 : 8;
       ctx.check('new logs went into storage and existing inventory was kept', before[log] === after[log]);
     }
@@ -333,7 +349,7 @@ async function run(ctx, plan) {
 export const taskScenarios = cases.map(([kind, goal, lane], i) => ({
   id: `task-${kind}`,
   lane: lane ?? 150 + i,
-  title: `Bounded task: ${goal}${({ blocked: ' (blocked lid)', full: ' (full chest)', hungry: ' (starting hungry)', trees: ' (low canopy)', rise: ' (one-block rises)' })[kind] ?? ''}`,
+  title: `Bounded task: ${goal}${({ blocked: ' (blocked lid)', full: ' (full chest)', hungry: ' (starting hungry)', trees: ' (low canopy)', rise: ' (one-block rises)', crown: ' (last logs under leaves)' })[kind] ?? ''}`,
   experimental: true,
   longRunning: ['guard-30m', 'stack', 'charcoal'].includes(kind),
   release: ['Experimental player task. No v0.1 release gate.'],

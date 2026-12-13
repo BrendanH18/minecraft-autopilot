@@ -209,6 +209,23 @@ and preservation of other types of wood and stone. A separate lit-furnace
 run on each driver confirmed that the player can take one charcoal and keep
 the unused coal.
 
+The packaged client at `c6123d7` left one log in a low canopy in one of
+eight repeats of `task-trees`. In a smaller reproduction, the missed log
+was three blocks above a clear floor. The old approach tried to reach a
+neighbouring cell at the level of the leaves. In `task-crown` it collected
+two of eight logs. Walking into the cleared column below each log raised
+that to eight of eight on the development client. The server confirmed the
+chest received all eight and no loose oak logs remained.
+
+In one `criteria-total-stale` run the bot got stuck returning to the chest
+and correctly refused to count seven cached logs. The test failed because
+it needed a fresh read of the empty chest. Placing head-height logs beside
+the recorded position reproduced a stuck return in two of three layouts.
+With one extra step on clear ground the bot returned in all three without
+digging. An injected stall lasting 19.4 seconds also left time to walk back
+inside the original 60-second deadline. The separate pit, cancellation and
+emergency stop trials exercise the fallback when a walk alone cannot work.
+
 On the first three Fabric model trials only the F8 trial passed. The planner
 could lose track of the net gain or finish before returning home. With the
 remaining delivery and distance in its observations (`cf4d0e5`), the
