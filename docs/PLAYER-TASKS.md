@@ -125,7 +125,9 @@ fall through to a model when they cannot parse the whole request.
   excludes cells from task harvest, construction and direct storage or station
   use. It allows walking through the area. Mark one box in F7 or up to eight
   with repeated CLI flags. Keep floors, roofs, supports and builds out of the plot.
-  Choose trees with two blocks of headroom beside the trunk. Low leaves can
+  Start beside the wood you want cut. The server bot preserves the block
+  under its starting position so it can return. Choose trees with two
+  blocks of headroom beside the trunk. Low leaves can
   put drops out of reach. The task cannot clear leaves or cut extra logs
   to replace lost drops.
 - Keep all storage, workstations and shed cells within 12 blocks of home.
