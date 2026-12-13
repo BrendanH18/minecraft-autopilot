@@ -9,6 +9,7 @@ const pos = (p) => key(p).replaceAll(',', ' ');
 const log = 'minecraft:oak_log';
 const cobble = 'minecraft:cobblestone';
 const coal = 'minecraft:coal';
+const deliveries = new Set(['logs', 'stack', 'hungry', 'trees', 'rise', 'crown', 'stumps', 'bank']);
 const decoys = [
   'minecraft:spruce_planks',
   'minecraft:birch_log',
@@ -76,7 +77,7 @@ function fixture({ bot, lane }, kind, goal) {
     );
     reads.push(`data get block ${pos(near)} Items`);
   }
-  if (['logs', 'stack', 'blocked', 'full', 'hungry', 'trees', 'rise', 'crown', 'stumps'].includes(kind)) {
+  if (deliveries.has(kind) || kind === 'blocked' || kind === 'full') {
     let from = protectedLog,
       far;
     if (kind === 'trees') {
@@ -129,6 +130,24 @@ function fixture({ bot, lane }, kind, goal) {
           cells.push({ point: p(dx - 1, dz, -1), expected: 'minecraft:grass_block' });
         }
       }
+    } else if (kind === 'bank') {
+      // Only the downhill face is exposed. The cap is outside the plot.
+      // A step back up and room under each log keep the drops reachable.
+      from = p(8, -7, -1);
+      far = p(8, 7, -1);
+      commands.push(`fill ${pos(p(9, -9, -2))} ${pos(p(14, 9, -1))} air`);
+      for (let dz = -8; dz <= 8; dz += 4) commands.push(`setblock ${pos(p(9, dz, -2))} minecraft:dirt`);
+      for (let dz = -7; dz <= 7; dz += 2) {
+        const lower = p(8, dz, -1);
+        const cap = p(8, dz);
+        commands.push(`setblock ${pos(p(8, dz, -2))} air`, `fill ${pos(lower)} ${pos(cap)} ${log}`);
+        plot.push(lower);
+        cells.push({ point: cap, expected: log });
+      }
+      reset.push(
+        `fill ${pos(p(8, -9, -2))} ${pos(p(14, 9, -2))} minecraft:dirt`,
+        `fill ${pos(p(8, -9, -1))} ${pos(p(14, 9, -1))} minecraft:grass_block`,
+      );
     } else if (kind === 'rise') {
       // No standing block at the height of a log until it has been cut.
       from = p(4, -2);
@@ -303,7 +322,7 @@ async function run(ctx, plan) {
         'the blocked lid stops the task before collection',
         sameTotals(before, after) && /open|block|lid/i.test(result.reason),
       );
-    if (['logs', 'stack', 'hungry', 'trees', 'rise', 'crown', 'stumps'].includes(kind)) {
+    if (deliveries.has(kind)) {
       expected[log] += kind === 'stack' ? 64 : 8;
       ctx.check('new logs went into storage and existing inventory was kept', before[log] === after[log]);
     }
@@ -360,10 +379,10 @@ async function run(ctx, plan) {
     ctx.check(`${key(point)} is ${expected}`, await ctx.server.testBlock(point, expected));
 }
 
-export const taskScenarios = cases.map(([kind, goal, lane], i) => ({
+const taskScenario = ([kind, goal, lane], i) => ({
   id: `task-${kind}`,
   lane: lane ?? 150 + i,
-  title: `Bounded task: ${goal}${({ blocked: ' (blocked lid)', full: ' (full chest)', hungry: ' (starting hungry)', trees: ' (low canopy)', rise: ' (one-block rises)', crown: ' (last logs under leaves)', stumps: ' (ground-level stumps)' })[kind] ?? ''}`,
+  title: `Bounded task: ${goal}${({ blocked: ' (blocked lid)', full: ' (full chest)', hungry: ' (starting hungry)', trees: ' (low canopy)', rise: ' (one-block rises)', crown: ' (last logs under leaves)', stumps: ' (ground-level stumps)', bank: ' (downhill approach)' })[kind] ?? ''}`,
   experimental: true,
   longRunning: ['guard-30m', 'stack', 'charcoal'].includes(kind),
   release: ['Experimental player task. No v0.1 release gate.'],
@@ -376,7 +395,13 @@ export const taskScenarios = cases.map(([kind, goal, lane], i) => ({
   ],
   expect: ['independent server position, block and inventory reads agree with the outcome, and control returns'],
   run,
-}));
+});
+
+export const taskScenarios = cases.map(taskScenario);
+export const bankScenario = {
+  ...taskScenario(['bank', 'Gather and store 8 oak logs and return home', 174]),
+  backends: ['fabric'],
+};
 
 async function panel(ctx, plan) {
   const {

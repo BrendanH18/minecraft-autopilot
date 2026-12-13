@@ -13,6 +13,7 @@ import java.util.List;
 import java.util.Set;
 import net.minecraft.block.Blocks;
 import net.minecraft.client.MinecraftClient;
+import net.minecraft.entity.EntityPose;
 import net.minecraft.entity.ItemEntity;
 import net.minecraft.item.Items;
 import net.minecraft.registry.tag.ItemTags;
@@ -72,15 +73,11 @@ final class TaskHarvest {
                 && !client.player.getBlockPos().down().equals(p);
     }
 
-    private BlockHitResult visible(BlockPos p) {
+    private BlockHitResult visible(BlockPos p, Vec3d eye) {
         Vec3d end = Vec3d.ofCenter(p);
-        if (client.player.getEyePos().distanceTo(end) > 4.25) return null;
+        if (eye.distanceTo(end) > 4.25) return null;
         BlockHitResult hit = client.world.raycast(new RaycastContext(
-                client.player.getEyePos(),
-                end,
-                RaycastContext.ShapeType.OUTLINE,
-                RaycastContext.FluidHandling.NONE,
-                client.player));
+                eye, end, RaycastContext.ShapeType.OUTLINE, RaycastContext.FluidHandling.NONE, client.player));
         return hit.getType() == HitResult.Type.BLOCK && hit.getBlockPos().equals(p) ? hit : null;
     }
 
@@ -92,7 +89,7 @@ final class TaskHarvest {
         double best = Double.POSITIVE_INFINITY;
         for (BlockPos p : plot) {
             if (skipped.contains(p) || !eligible(p)) continue;
-            double distance = p.getSquaredDistance(player) + (visible(p) == null ? 10_000 : 0);
+            double distance = p.getSquaredDistance(player) + (visible(p, player) == null ? 10_000 : 0);
             if (distance >= best) continue;
             nearest = p;
             best = distance;
@@ -125,14 +122,14 @@ final class TaskHarvest {
         }
         walking = target;
         List<Goal> sides = new ArrayList<>();
+        float eyeHeight = client.player.getEyeHeight(EntityPose.STANDING);
         for (Direction direction : Direction.Type.HORIZONTAL) {
             BlockPos side = target.offset(direction);
             if (!area.within(cell(side))) continue;
-            // A stump can be level with the ground. Stand on the lip,
-            // never on the block that is about to be removed.
-            if (client.world.getBlockState(side).isSideSolidFullSquare(client.world, side, Direction.UP)
-                    && client.world.getBlockState(side.up()).isAir()
-                    && client.world.getBlockState(side.up(2)).isAir()) {
+            // For a stump, stand on the lip only if it exposes the log.
+            // A cap can hide it from above while a lower side stays open.
+            if (canStand(side.up())
+                    && visible(target, Vec3d.ofBottomCenter(side.up()).add(0, eyeHeight, 0)) != null) {
                 sides.add(new GoalBlock(side.up()));
             } else {
                 sides.add(new GoalBlock(side));
@@ -169,19 +166,32 @@ final class TaskHarvest {
         breaking = false;
     }
 
-    // A drop can rest on the very edge of a block with its centre over
-    // empty space. Aim for the supporting block under the item's footprint
-    // instead of asking Baritone to stand in midair beside it.
+    private boolean canStand(BlockPos feet) {
+        BlockPos floor = feet.down();
+        return area.within(cell(feet))
+                && client.world.getBlockState(feet).isAir()
+                && client.world.getBlockState(feet.up()).isAir()
+                && client.world.getBlockState(floor).isSideSolidFullSquare(client.world, floor, Direction.UP);
+    }
+
     private BlockPos pickupCell(ItemEntity item) {
         BlockPos at = item.getBlockPos();
+        // A drop can fit under a cap that the player cannot walk under.
+        // Move alongside it, including on the downhill side of a ledge.
+        if (!client.world.getBlockState(at.up()).isAir()) {
+            for (Direction direction : Direction.Type.HORIZONTAL) {
+                BlockPos side = at.offset(direction);
+                if (canStand(side)) return side;
+                if (canStand(side.down())) return side.down();
+            }
+        }
+        // A drop can rest on the edge of a block with its centre over
+        // empty space. Aim for the support under the item's footprint.
         if (!client.world.getBlockState(at.down()).isAir()) return at;
         Box box = item.getBoundingBox();
         for (BlockPos feet : BlockPos.iterate(
                 BlockPos.ofFloored(box.minX, at.getY(), box.minZ), BlockPos.ofFloored(box.maxX, at.getY(), box.maxZ))) {
-            if (!area.within(cell(feet)) || !client.world.getBlockState(feet).isAir()) continue;
-            BlockPos floor = feet.down();
-            if (client.world.getBlockState(floor).isSideSolidFullSquare(client.world, floor, Direction.UP))
-                return feet.toImmutable();
+            if (canStand(feet)) return feet.toImmutable();
         }
         return at;
     }
@@ -264,7 +274,7 @@ final class TaskHarvest {
             target = null;
             return true;
         }
-        BlockHitResult hit = visible(target);
+        BlockHitResult hit = visible(target, client.player.getEyePos());
         if (hit == null) {
             if (breaking) stop();
             if (walking == null) {

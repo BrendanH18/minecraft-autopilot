@@ -128,8 +128,9 @@ fall through to a model when they cannot parse the whole request.
   Start beside the wood you want cut. The server bot preserves the block
   under its starting position so it can return. Choose trees with two
   blocks of headroom beside the trunk. Fabric can walk under a top log
-  once the lower trunk is clear. Low leaves can still put drops out of
-  reach. The task cannot clear leaves or cut extra logs
+  once the lower trunk is clear, or approach a log from downhill. Leave
+  a step back up. Low leaves and one-block gaps under overhangs can still
+  put drops out of reach. The task cannot clear leaves or cut extra logs
   to replace lost drops.
 - Keep all storage, workstations and shed cells within 12 blocks of home.
   Use a single untrapped chest or barrel and an existing crafting table or

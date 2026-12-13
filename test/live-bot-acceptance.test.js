@@ -3797,6 +3797,7 @@ test('player chores, panel and model trials stay opt-in and bound to their backe
   for (const id of [
     'task-panel',
     'task-panel-stop',
+    'task-bank',
     'fabric-store-model',
     'fabric-store-model-f8',
     'fabric-store-model-blocked',
