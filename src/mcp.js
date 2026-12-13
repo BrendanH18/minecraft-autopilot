@@ -4,6 +4,7 @@ import { z } from 'zod';
 import { actionSchema, positionSchema } from './protocol.js';
 import { collectWithRecovery, recoveryOptions } from './collect-recovery.js';
 import { MAX_SMELT_COUNT, SMELTABLE_ITEMS } from './smelting.js';
+import { BUILD_RANGE, BUILDABLE_BLOCKS, MAX_BUILD_CELLS } from './building.js';
 import {
   inventoryView,
   nearbyView,
@@ -15,6 +16,7 @@ import {
 } from './cli-views.js';
 
 const SMELT_HELP = `smelt (experimental) makes count (1 to ${MAX_SMELT_COUNT}) of one allowlisted output (${SMELTABLE_ITEMS.join(', ')}) and takes it into the inventory, about 10 seconds per item; it uses one input type and one fuel type (coal, charcoal, planks, or logs) from the inventory in a furnace within 16 blocks, placing a held one if none is there, and needs that furnace empty. A smelt that fails or is cancelled after loading leaves its items in the furnace; its message says what stayed, and the furnace must be emptied by hand before smelting there again.`;
+const BUILD_HELP = `build (experimental) places held blocks of one allowlisted type (${BUILDABLE_BLOCKS.join(', ')}) into 1 to ${MAX_BUILD_CELLS} empty cells within ${BUILD_RANGE} blocks and never breaks a block. Give cells (absolute block positions) or a shape grown from its lowest corner x, y, z toward +x, +y and +z: floor (width, depth), wall (width, height, axis x or z), pillar (height), or box (width, depth, height; four walls, no floor or roof). Every cell must be empty and rest on or beside a solid block or another cell of the build, and the inventory must hold one block per cell; otherwise nothing moves. Its result lists placed, the cells the server showed the block in; a build that fails or is cancelled part-way says how many it placed and which cells are left, and keeps what it placed. inspect_blocks reads what 1 to ${MAX_BUILD_CELLS} listed cells hold without moving (blocks, name null where not loaded); use it to check a build.`;
 
 export async function serveMcp(adapter) {
   const server = new McpServer({ name: 'minecraft-agent', version: '0.1.0' });
@@ -26,7 +28,11 @@ export async function serveMcp(adapter) {
     try {
       return result(await callback(args, extra));
     } catch (error) {
-      return { ...result({ error: error.message }), isError: true };
+      // A build that stopped part-way still names the cells it filled.
+      return {
+        ...result({ error: error.message, ...(Array.isArray(error.placed) && { placed: error.placed }) }),
+        isError: true,
+      };
     }
   };
   server.registerTool(
@@ -134,7 +140,7 @@ export async function serveMcp(adapter) {
   server.registerTool(
     'minecraft_action',
     {
-      description: `Execute one bounded gameplay action and wait for its result. Requires prior minecraft_take_control. collect adds items to current inventory. deposit stores an item in the nearest chest or barrel within 16 blocks; its result names that container (x, y, z) and its contents just before the deposit (before). withdraw takes an item from the chest or barrel within 16 blocks last seen holding it, else one not yet opened; its result names the container and its contents before the transfer. craft makes at least count of one allowlisted item (planks, stick, crafting_table, torch, chest, furnace, wooden and stone pickaxe, axe, shovel); chests, furnaces, and tools need a crafting table within 16 blocks, and a held one is placed automatically. ${SMELT_HELP} inspect_storage reopens previously observed storage and returns to its starting position; pass containers (1 to 16 block positions opened this session) to reopen only those, for example the ones a task deposited into. Home is scoped to the world, account, and dimension. Optional recovery (collect only, off by default): storeWhenFull stores every held stack of the collected item in the nearest chest or barrel within 16 blocks when the inventory fills and continues, at most 3 trips; replaceTool withdraws a pickaxe from storage within 16 blocks, else crafts a stone or wooden one from held items, when the last pickaxe breaks, then continues, once. ensurePickaxe uses the same sources before collecting cobblestone if no pickaxe is held. The result reports collected, stored, each container used (x, y, z, before), and any initialPickaxe or replacement. A failed return ends recovery and preserves progress in the error.`,
+      description: `Execute one bounded gameplay action and wait for its result. Requires prior minecraft_take_control. collect adds items to current inventory. deposit stores an item in the nearest chest or barrel within 16 blocks; its result names that container (x, y, z) and its contents just before the deposit (before). withdraw takes an item from the chest or barrel within 16 blocks last seen holding it, else one not yet opened; its result names the container and its contents before the transfer. craft makes at least count of one allowlisted item (planks, stick, crafting_table, torch, chest, furnace, wooden and stone pickaxe, axe, shovel); chests, furnaces, and tools need a crafting table within 16 blocks, and a held one is placed automatically. ${SMELT_HELP} ${BUILD_HELP} inspect_storage reopens previously observed storage and returns to its starting position; pass containers (1 to 16 block positions opened this session) to reopen only those, for example the ones a task deposited into. Home is scoped to the world, account, and dimension. Optional recovery (collect only, off by default): storeWhenFull stores every held stack of the collected item in the nearest chest or barrel within 16 blocks when the inventory fills and continues, at most 3 trips; replaceTool withdraws a pickaxe from storage within 16 blocks, else crafts a stone or wooden one from held items, when the last pickaxe breaks, then continues, once. ensurePickaxe uses the same sources before collecting cobblestone if no pickaxe is held. The result reports collected, stored, each container used (x, y, z, before), and any initialPickaxe or replacement. A failed return ends recovery and preserves progress in the error.`,
       inputSchema: {
         action: actionSchema,
         recovery: z

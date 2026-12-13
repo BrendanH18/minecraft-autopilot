@@ -24,12 +24,13 @@ The agent can be a local [Ollama](https://ollama.com/) model or any [MCP](https:
 | **Store** | Deposit into or withdraw from a chest or barrel within 16 blocks |
 | **Craft** | Planks, sticks, crafting tables, torches, chests, furnaces, and wooden or stone pickaxes, axes, and shovels. Places a held crafting table if none is nearby |
 | **Smelt** | Charcoal, stone, smooth stone, glass, iron ingots, cooked meat, and baked potatoes, 1–16 at a time, with fuel from the inventory. Places a held furnace if none is nearby |
+| **Build** | Place up to 64 held blocks (stone, cobblestone, dirt, glass, planks, or logs) as a floor, wall, pillar, or box, or into listed cells. Never breaks a block and fills only empty cells |
 | **Survive** | Eat when hungry and retreat to a saved shelter when health is low |
 | **Plan** | An Ollama planner picks one checked action at a time within step and time limits |
-| **Verify** | Check inventory gains, stored, crafted, or smelted items, and the return home, independently of what the model claims |
+| **Verify** | Check inventory gains, stored, crafted, or smelted items, built blocks, and the return home, independently of what the model claims |
 | **Hand back** | F8 or any game menu returns control in Fabric; `stop` works from any terminal; a dead client's lease expires in eight seconds |
 
-Combat and building are not supported. Withdraw, craft, and smelt are newer than the other actions and are marked experimental. [Smelt](docs/USAGE.md#smelt-items) is the newest and is outside the v0.1.0 release gates.
+Combat is not supported. Withdraw, craft, smelt, and build are newer than the other actions and are marked experimental. [Smelt](docs/USAGE.md#smelt-items) and [build](docs/USAGE.md#build-blocks) are the newest and are outside the v0.1.0 release gates.
 
 ## Try it in two minutes
 

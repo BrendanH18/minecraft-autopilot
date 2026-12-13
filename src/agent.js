@@ -6,6 +6,7 @@ import { createObjective } from './objective.js';
 import { MAX_INSPECT_CONTAINERS, normalizeAction } from './protocol.js';
 import { CRAFTABLE_ITEMS, MAX_CRAFT_COUNT } from './recipes.js';
 import { MAX_SMELT_COUNT, SMELTABLE_ITEMS } from './smelting.js';
+import { BUILD_RANGE, BUILD_SHAPES, BUILDABLE_BLOCKS, MAX_BUILD_CELLS } from './building.js';
 import { collectWithRecovery, MAX_STORE_TRIPS, recoveryOptions, recoverySummary } from './collect-recovery.js';
 
 // The output schema bounds done's reason the same way, so a model writing its reasoning there must stop at this length.
@@ -30,6 +31,21 @@ const decisionSchema = z.discriminatedUnion('type', [
   z
     .object({ type: z.literal('smelt'), item: z.string(), count: z.number().int().min(1).max(MAX_SMELT_COUNT) })
     .strict(),
+  // Only the shape form: a model names a corner and dimensions rather than listing cells.
+  z
+    .object({
+      type: z.literal('build'),
+      block: z.string(),
+      shape: z.enum(BUILD_SHAPES),
+      x: z.number().int(),
+      y: z.number().int(),
+      z: z.number().int(),
+      width: z.number().int().min(1).max(MAX_BUILD_CELLS).optional(),
+      depth: z.number().int().min(1).max(MAX_BUILD_CELLS).optional(),
+      height: z.number().int().min(1).max(MAX_BUILD_CELLS).optional(),
+      axis: z.enum(['x', 'z']).optional(),
+    })
+    .strict(),
   z.object({ type: z.literal('wait'), seconds: z.number().min(1).max(60) }).strict(),
 ]);
 
@@ -46,6 +62,7 @@ const actionFields = {
   withdraw: ['item', 'count'],
   craft: ['item', 'count'],
   smelt: ['item', 'count'],
+  build: ['block', 'shape', 'x', 'y', 'z', 'width', 'depth', 'height', 'axis'],
   wait: ['seconds'],
 };
 export const plannerActions = Object.keys(actionFields).filter((type) => type !== 'done');
@@ -60,6 +77,11 @@ export const decisionJsonSchema = {
     block: { type: 'string' },
     item: { type: 'string' },
     count: { type: 'integer', minimum: 1, maximum: 64 },
+    shape: { enum: BUILD_SHAPES },
+    width: { type: 'integer', minimum: 1, maximum: MAX_BUILD_CELLS },
+    depth: { type: 'integer', minimum: 1, maximum: MAX_BUILD_CELLS },
+    height: { type: 'integer', minimum: 1, maximum: MAX_BUILD_CELLS },
+    axis: { enum: ['x', 'z'] },
     seconds: { type: 'number', minimum: 1, maximum: 60 },
   },
   required: ['type'],
@@ -87,6 +109,7 @@ function parseDecision(content) {
       withdraw: ['block', 'item'],
       craft: ['block', 'item'],
       smelt: ['block', 'item'],
+      build: ['item', 'block'],
     }[output?.type] || [];
   if (alias && output[field] === undefined) output[field] = output[alias];
   // Fields belonging to other actions are ignored; missing or invalid fields for this action are rejected.
@@ -99,13 +122,14 @@ function parseDecision(content) {
 }
 
 const systemPrompt = `You control a Minecraft Java player through a local harness. Choose one action per turn and output ONLY the required JSON.
-Available actions: goto(x,y,z), home, set_home, collect(block,count), eat, inspect_storage, deposit(item,count), withdraw(item,count), craft(item,count), smelt(item,count), wait(seconds), done(reason).
+Available actions: goto(x,y,z), home, set_home, collect(block,count), eat, inspect_storage, deposit(item,count), withdraw(item,count), craft(item,count), smelt(item,count), build(block,shape,x,y,z,width,depth,height,axis), wait(seconds), done(reason).
 collect adds count items to the existing inventory. Supported blocks: oak_log, birch_log, spruce_log, jungle_log, acacia_log, dark_oak_log, cherry_log, mangrove_log, dirt, cobblestone, sand.
 deposit walks to the nearest chest or barrel within 16 blocks and stores the item there; omit count to store all of it. inspect_storage refreshes previously known storage contents without depositing; use it only when state.containers is an array. containers lists nearby storage and the contents last seen inside (items is null until opened).
 withdraw takes the item from the nearest chest or barrel within 16 blocks last seen holding it, else an unopened one; omit count to take all of it there.
 craft makes at least count of: ${CRAFTABLE_ITEMS.join(', ')}. chest, furnace, and tools need a crafting table within 16 blocks; a held one is placed automatically. Later crafts consume crafted planks and sticks.
 smelt makes count (1 to ${MAX_SMELT_COUNT}) of: ${SMELTABLE_ITEMS.join(', ')}, about 10 seconds each. It uses one input type and one fuel type (coal, charcoal, planks, or logs) from the inventory, in a furnace within 16 blocks; a held one is placed automatically. An interrupted or failed smelt leaves its items in the furnace, which must be emptied by hand before smelting there again.
-Use observations and the initial inventory to verify the requested quantity. Collect, withdraw, craft, and smelt criteria count the final held increase, so consumed items no longer count; with a deposit criterion for the same item, stored items count too. Storage is reopened automatically before final deposit or total verification; stay within 16 blocks of the storage you deposited into before answering done. Never repeat a full collection quota after partial progress.
+build places held blocks of one type (${BUILDABLE_BLOCKS.join(', ')}) into empty cells and never breaks a block. x,y,z is the lowest corner; the shape grows toward +x, +y and +z: floor(width,depth), wall(width,height, axis x or z), pillar(height), or box(width,depth,height: four walls, no floor or roof). At most ${MAX_BUILD_CELLS} cells, all within ${BUILD_RANGE} blocks, each resting on or beside a solid block or another cell of the build; one held block per cell.
+Use observations and the initial inventory to verify the requested quantity. Collect, withdraw, craft, and smelt criteria count the final held increase, so consumed items no longer count; with a deposit criterion for the same item, stored items count too. A build criterion counts only cells this task's builds placed, read again when you answer done. Storage is reopened automatically before final deposit or total verification; stay within 16 blocks of the storage you deposited into before answering done. Never repeat a full collection quota after partial progress.
 Save a home only if the user requested it or the goal needs it. set_home is refused when a home was saved before the task; only the player can move it.
 Nearby blocks and threats are partial observations of loaded chunks. Do not invent locations or capabilities.
 Prioritize eating and returning to saved shelter when health is low. A saved home is a waypoint, not a guarantee of safety.
@@ -521,6 +545,11 @@ export async function runAgent(
         unattributedDeposit = true;
       }
     };
+    // A build names the cells the server showed its block in, also when it failed or was interrupted; a build criterion
+    // later re-reads only those cells.
+    const trackBuild = (decision, outcome) => {
+      if (decision.type === 'build') objective?.trackBuild(normalizeAction(decision), outcome?.placed);
+    };
     // Collect, withdraw, craft, and smelt criteria count held gain from any source, so only the named action may supply that item.
     // Withdrawing a deposit criterion's item is refused too: moving stock between containers is not a new deposit.
     const sources = new Map();
@@ -759,10 +788,45 @@ export async function runAgent(
             totalInspected = true;
             totalError = inspectionError;
           }
+          // Built cells are read again before claiming success; a job's own report and the model's claim never count.
+          let blocks;
+          let buildError;
+          if (criteria.build) {
+            const targets = objective.buildTargets();
+            try {
+              const read = [];
+              for (let index = 0; index < targets.length; index += MAX_BUILD_CELLS) {
+                if (objective.budgetExpired())
+                  throw new Error('The time budget ran out before the built cells were read.');
+                const job = await adapter.execute(
+                  { type: 'inspect_blocks', cells: targets.slice(index, index + MAX_BUILD_CELLS) },
+                  { signal: bounded, onProgress: (job) => log(job.message) },
+                );
+                if (!Array.isArray(job?.blocks)) throw new Error('The backend did not report the inspected blocks.');
+                read.push(...job.blocks);
+              }
+              blocks = read;
+            } catch (error) {
+              bounded.throwIfAborted();
+              if ((await observe()).mode !== 'agent' || adapter.leaseError) throw error;
+              buildError = error.message;
+            }
+            currentState = await observe();
+            bounded.throwIfAborted();
+            if (currentState.mode !== 'agent' || adapter.leaseError)
+              throw new Error('Control returned to the player during build verification.');
+            const hurtBuilding = healthStop(currentState, step + 1);
+            if (hurtBuilding) return hurtBuilding;
+          }
           verification = objective?.check(currentState, {
             storageRefreshed: !!criteria.deposit && !inspectionError,
             totalRefreshed: totalInspected && !totalError,
+            ...(blocks && { blocks }),
           });
+          if (buildError) {
+            verification.met = false;
+            Object.assign(verification.checks.build, { met: false, error: buildError });
+          }
           if (inspectionError && criteria.deposit) {
             verification.met = false;
             Object.assign(verification.checks.deposit, { met: false, error: inspectionError });
@@ -778,14 +842,15 @@ export async function runAgent(
               verification,
             };
           const storageError = (criteria.deposit && inspectionError) || totalError;
+          const verificationError = storageError
+            ? `Storage verification failed: ${storageError}`
+            : buildError && `Build verification failed: ${buildError}`;
           // Small models sometimes answer done with a plan. Show them the unmet criteria, but let them stop honestly on a third done.
           if (verification && !verification.met && rejectedDone++ < 2) {
             await reject(
               step + 1,
               decision,
-              storageError && !verification.met
-                ? `Storage verification failed: ${storageError}`
-                : 'Explicit criteria are not met. Continue, or answer done again to stop unmet.',
+              verificationError || 'Explicit criteria are not met. Continue, or answer done again to stop unmet.',
               { verification },
             );
             log('Criteria not met; the model must continue or confirm it is stopping.');
@@ -858,16 +923,18 @@ export async function runAgent(
               throw error;
             }
           } else result = await adapter.execute(decision, { signal: bounded, onProgress: (job) => log(job.message) });
+          trackBuild(decision, result);
           if (decision.type === 'deposit')
             await trackDeposit(result?.container, result?.status !== 'failed' && result?.status !== 'cancelled');
           if (result?.status === 'failed' || result?.status === 'cancelled')
             throw new Error(result.message || `Action ${result.status}.`);
-          // The pre-deposit contents serve verification only; keep them out of the model's context.
+          // The pre-deposit contents and the placed cells serve verification only; the model sees where and how many.
+          const shown = result?.container
+            ? { ...result, container: (({ before, ...where }) => where)(result.container) }
+            : result;
           history.push({
             action: decision,
-            result: result?.container
-              ? { ...result, container: (({ before, ...where }) => where)(result.container) }
-              : result,
+            result: Array.isArray(shown?.placed) ? { ...shown, placed: shown.placed.length } : shown,
           });
           failures = 0;
           await note('result', {
@@ -880,8 +947,9 @@ export async function runAgent(
         } catch (error) {
           bounded.throwIfAborted();
           if ((await observe()).mode !== 'agent' || adapter.leaseError) throw error;
-          // A failed deposit may have moved some items before it stopped.
+          // A failed deposit may have moved some items before it stopped, and a failed build placed some blocks.
           if (decision.type === 'deposit') await trackDeposit(error.container, false);
+          trackBuild(decision, error);
           history.push({ action: decision, error: error.message });
           await note('error', { step: step + 1, action: decision, error: error.message });
           log(`Action failed: ${error.message}`);

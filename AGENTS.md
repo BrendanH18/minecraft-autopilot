@@ -151,3 +151,6 @@ These cover the Mac-only exceptions above; everything else runs on Boat.
 - `smelt` in a plain furnace, from the allowlist in `src/smelting.js`, is
   approved as an experimental action (owner, 2026-12-11). It is outside the
   v0.1.0 release gates: don't add or change a gate for it.
+- `build` of up to 64 held blocks from the allowlist in `src/building.js` is
+  approved as an experimental action (owner, 2026-12-12). It is outside the
+  v0.1.0 release gates: don't add or change a gate for it.

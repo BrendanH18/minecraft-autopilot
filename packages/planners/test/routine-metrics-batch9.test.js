@@ -125,6 +125,21 @@ test('routine metrics invalid, unknown deposit, revisit and reversal', () => {
     missing: ['craft'],
   });
   assert.throws(() => routineMetricsReport([{ type: 'smelt', item: 'oak_planks', count: 1 }], 'collection-pressure'));
+  // A build uses one block per cell, and build and inspect_blocks are known action types.
+  const building = [
+    { type: 'collect', block: 'cobblestone', count: 10 },
+    { type: 'build', block: 'cobblestone', shape: 'floor', x: 0, y: 64, z: 0, width: 2, depth: 3 },
+    { type: 'collect', block: 'cobblestone', count: 8 },
+    { type: 'inspect_blocks', cells: [{ x: 0, y: 64, z: 0 }] },
+  ];
+  assert.deepEqual(routineMetricsReport(building, 'collection-pressure').result, { 'minecraft:cobblestone': 12 });
+  assert.deepEqual(routineMetricsReport(building, 'type-coverage', ['build', 'inspect_blocks']).result, {
+    share: 1,
+    missing: [],
+  });
+  assert.throws(() =>
+    routineMetricsReport([{ type: 'build', block: 'sand', cells: [{ x: 0, y: 64, z: 0 }] }], 'wait-share'),
+  );
   const positions = [0, 2, 0].map((y) => ({ type: 'goto', x: 0, y, z: 0 }));
   assert.equal(routineMetricsReport(positions, 'vertical-reversals').result, 1);
   assert.deepEqual(routineMetricsReport(positions, 'goto-revisit').result, [{ step: 3, previousStep: 1 }]);

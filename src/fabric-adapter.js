@@ -115,6 +115,7 @@ export class FabricAdapter {
       submitted = true;
       const started = await this.request('/v1/actions', { leaseId, action: parsed }, signal);
       let previous = '';
+      let settleBy = Number.POSITIVE_INFINITY;
       while (true) {
         signal.throwIfAborted();
         if (this.leaseError) throw this.leaseError;
@@ -125,13 +126,24 @@ export class FabricAdapter {
           onProgress(job);
           previous = JSON.stringify(job);
         }
+        // An interrupted build reports its last block only once the server has answered it; until then the bridge is
+        // still stopping, and the job's message and placed cells are not final.
+        if (terminalStatuses.has(job.status) && job.type === 'build' && state.stopping) {
+          settleBy = Math.min(settleBy, Date.now() + 10_000);
+          if (Date.now() < settleBy) {
+            await delay(100, undefined, { signal });
+            continue;
+          }
+        }
         if (terminalStatuses.has(job.status)) {
-          // A failed deposit or withdrawal may already have moved items; keep the container it reported.
+          // A failed deposit or withdrawal may already have moved items, and a failed build placed some blocks; keep
+          // the container or cells it reported.
           if (job.status !== 'completed')
             throw Object.assign(
               new Error(job.message || `Action ${job.status}`),
               { status: job.status },
               job.container && { container: job.container },
+              job.placed && { placed: job.placed },
             );
           return job;
         }

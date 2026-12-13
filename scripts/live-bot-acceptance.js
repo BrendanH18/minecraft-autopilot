@@ -132,7 +132,7 @@ const USAGE = `Usage: node scripts/live-bot-acceptance.js (--scenario <id> ... |
 --fast runs offline scenarios without the long-running ones (pit recovery, eat-timeout, eat-retreat-timeout)
   or the takeover scenarios.
 --recovery runs the three pit recovery scenarios, the eating timeout and the retreat timeout.
---experimental adds a suite's scenarios for experimental actions (smelt). Without it a suite leaves them out, as the
+--experimental adds a suite's scenarios for experimental actions (smelt, build). Without it a suite leaves them out, as the
   release candidate workflow and its reviews do; --scenario runs any of them by name.
 --backend fabric starts a fresh Fabric development client per scenario instead of the bot (npm run acceptance:fabric);
   it needs a display (xvfb-run on a headless host) and the cached Minecraft assets, and is a pre-check, not release evidence.

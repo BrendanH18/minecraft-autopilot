@@ -5,7 +5,8 @@ package dev.minecraftagent;
  * closes in the tick its contents arrive, so no key press can reach it. With {@code
  * -Dminecraftagent.storageStepDelayTicks=<n>} in the game's JVM arguments, each opened screen is held for {@code n}
  * client ticks before its stack moves, so a person or a scripted Escape can close it. Control checks still run every
- * tick of the hold.
+ * tick of the hold. A build holds each placement the same number of ticks, so a scripted interruption lands between
+ * blocks.
  */
 final class StoragePacing {
     static final String PROPERTY = "minecraftagent.storageStepDelayTicks";

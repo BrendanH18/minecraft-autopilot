@@ -45,7 +45,7 @@ async function until(condition, what, timeoutMs = 5000) {
 // Each rig drives one real Harness; `observables` are what HALTS compare before and after the transition settles.
 const RIGS = {
   demo: {
-    activities: new Set(['idle', 'goto', 'collect', 'eat', 'deposit', 'withdraw', 'craft', 'smelt', 'wait']),
+    activities: new Set(['idle', 'goto', 'collect', 'eat', 'deposit', 'withdraw', 'craft', 'smelt', 'build', 'wait']),
     transitions: new Set(['stop', 'cancel', 'expiry', 'death', 'takeover-while-stopping', 'inventory-full']),
     create(t) {
       let clock = 0;
@@ -95,6 +95,12 @@ const RIGS = {
             start({ type: 'smelt', item: 'charcoal', count: 8 });
             await until(() => count('minecraft:charcoal') >= 1, 'the first demo charcoal');
           }
+          if (activity === 'build') {
+            // A 16-block wall takes 640 ms in the demo; interrupt once the first block is in place.
+            driver.inventory.push({ slot: 3, name: 'minecraft:cobblestone', count: 16 });
+            start({ type: 'build', block: 'cobblestone', shape: 'wall', x: 2, y: 64, z: 0, width: 8, height: 2 });
+            await until(() => driver.built.size >= 1, 'the first demo block');
+          }
           if (activity === 'wait') {
             start({ type: 'wait', seconds: 10 });
             await microtasks();
@@ -119,6 +125,7 @@ const RIGS = {
           withdraw: JSON.stringify(driver.chest.items),
           crafting: `${count('minecraft:oak_planks')}/${count('minecraft:oak_log')}`,
           smelting: `${count('minecraft:charcoal')}/${count('minecraft:oak_log')}/${JSON.stringify(driver.furnaces)}`,
+          building: `${count('minecraft:cobblestone')}/${JSON.stringify([...driver.built])}`,
         }),
         pendingNative: () => false,
         async settle() {

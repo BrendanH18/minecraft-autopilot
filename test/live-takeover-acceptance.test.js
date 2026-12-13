@@ -1,9 +1,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { LIFECYCLE_SCENARIOS } from '../src/lifecycle-scenarios.js';
+import { buildMessages } from '../src/building.js';
 import { REPLIES } from '../scripts/live-acceptance/console.js';
 import { scenarios as shared } from '../scripts/live-acceptance/scenarios.js';
 import {
+  BUILD,
   escapeCancelledStorage,
   FIRST_LANE,
   HOLD,
@@ -61,11 +63,12 @@ test('--takeover selects the Fabric checklist scenarios and only with the Fabric
     parseOptions(['--takeover', '--experimental', ...FABRIC]).scenarios.map(({ id }) => id),
     takeoverIds,
   );
-  // Without --experimental the suite is what the packaged review requires: no smelt item.
+  // Without --experimental the suite is what the packaged review requires: no smelt or build item.
   assert.deepEqual(
     parseOptions(['--takeover', ...FABRIC]).scenarios.map(({ id }) => id),
-    takeoverIds.filter((id) => !id.includes('smelt')),
+    takeoverIds.filter((id) => !id.includes('smelt') && !id.includes('build')),
   );
+  assert.throws(() => parseOptions(['--experimental', '--scenario', 'f8-build', ...FABRIC]), /--experimental adds to/);
   assert.throws(() => parseOptions(['--experimental', '--scenario', 'f8-smelt', ...FABRIC]), /--experimental adds to/);
   // --fast stays the shared table on both backends; --all adds the takeover scenarios only on Fabric.
   const fast = parseOptions(['--fast', ...FABRIC]).scenarios;
@@ -172,6 +175,39 @@ test('the takeover dry run lists each scenario with known console replies, its o
   assert.match(byId['cancel-smelt'].actions.at(-1), /the same lease then runs wait 1/);
   assert.equal(byId['expiry-smelt'].actions[0], 'second process: mc-agent smelt charcoal 3');
   assert.match(byId['expiry-smelt'].actions[1], /SIGSTOP/);
+  // Build: an empty 8 by 2 wall two blocks east, exactly 16 cobblestone held, and every wall cell among the reads.
+  const builds = ['f8-build', 'menu-build', 'stop-build', 'cancel-build', 'expiry-build'];
+  for (const id of builds) {
+    const scenario = byId[id];
+    assert.ok(scenario.prepare.includes('give LiveFabric minecraft:cobblestone 16'), id);
+    assert.equal(
+      scenario.verify.filter((command) => /^execute if block .* minecraft:cobblestone$/.test(command)).length,
+      16,
+    );
+    assert.match(scenario.release[0], /RELEASE\.md has no box for this: build is experimental/);
+    assert.match(
+      scenario.actions[0],
+      /^client JVM: -Dminecraftagent\.storageStepDelayTicks=20 \(the same pacing holds each build placement/,
+    );
+    assert.ok(scenario.expect.some((text) => /no further blocks placed/.test(text)));
+    assert.ok(scenario.expect.some((text) => /exactly the K listed cells hold cobblestone/.test(text)));
+  }
+  const { corner } = takeoverScenarios
+    .find((entry) => entry.id === 'f8-build')
+    .plan({ bot: 'LiveFabric', lane: takeoverScenarios.find((entry) => entry.id === 'f8-build').lane }).points;
+  assert.equal(
+    byId['f8-build'].actions[1],
+    `bridge: build cobblestone wall 8 2 at ${corner.x} ${corner.y} ${corner.z} (16 empty cells two blocks east) with exactly 16 cobblestone held`,
+  );
+  assert.match(byId['f8-build'].actions[2], /first block in place.*press F8$/);
+  assert.match(byId['menu-build'].actions.join('\n'), /after 3 s, press Escape to close the screen/);
+  assert.match(byId['stop-build'].actions[2], /mc-agent stop/);
+  assert.match(byId['cancel-build'].actions.at(-1), /the same lease then runs wait 1/);
+  assert.match(
+    byId['expiry-build'].actions[1],
+    /^second process: mc-agent build cobblestone wall 8 2 --at -?\d+ -60 0$/,
+  );
+  assert.match(byId['expiry-build'].actions[2], /SIGSTOP/);
   const text = formatPlan(plan);
   for (const id of takeoverIds) assert.ok(text.includes(`[${id}]`), id);
   assert.match(text, /never evidence for a RELEASE\.md box/);
@@ -783,6 +819,237 @@ test('expiry-smelt compares the suspended job with the server and requires that 
   assert.ok(resumed.includes(SMELT_LEFT), resumed.join('\n'));
 });
 
+/**
+ * A fake client and server for one build takeover scenario: a running build job places the next wall cell every second
+ * of the fake clock (the 20-tick hold), bottom row first, and an interruption reports what it placed.
+ */
+function fakeBuild(plan, { keepsPlacing = false, reports = (placed) => placed, lists = (cells) => cells } = {}) {
+  const { cells } = plan.points;
+  const key = ({ x, y, z }) => `${x} ${y} ${z}`;
+  let clock = 0;
+  let lease = 0;
+  let pending = null;
+  let sinceLast = 0;
+  const world = { mode: 'manual', job: null, held: BUILD.held, placed: [], presses: [], stops: 0, paused: false };
+  const checks = [];
+  let placing = keepsPlacing;
+  const block = 'minecraft:cobblestone';
+  const tick = (ms) => {
+    for (let left = ms; left > 0; left -= 100) {
+      clock += 100;
+      if (!(world.job?.status === 'running' || (placing && world.job)) || world.placed.length >= cells.length) continue;
+      if ((sinceLast += 100) < 1000) continue;
+      sinceLast = 0;
+      world.placed.push(cells[world.placed.length]);
+      world.held--;
+      if (world.job.status === 'running')
+        world.job = { ...world.job, message: buildMessages.progress(world.placed.length, cells.length, block) };
+    }
+  };
+  const interrupt = (reason, { mode = 'manual', error = 'Control was returned to the player.' } = {}) => {
+    if (world.job?.status !== 'running') return;
+    world.mode = mode;
+    const placed = reports(world.placed.length);
+    world.job = {
+      ...world.job,
+      status: 'cancelled',
+      message: `${reason} ${buildMessages.interrupted({ placed, count: cells.length, block, remaining: cells.slice(placed) })}`,
+      placed: lists(world.placed.map(({ x, y, z }) => ({ x, y, z }))),
+    };
+    pending?.reject(new Error(error));
+  };
+  const start = () => {
+    world.mode = 'agent';
+    world.job = { id: 'job-1', type: 'build', status: 'running', message: buildMessages.started(cells.length, block) };
+  };
+  const adapter = () => {
+    const self = {
+      leaseId: null,
+      async execute(action) {
+        if (action.type === 'wait') {
+          if (!self.leaseId) world.lease = self.leaseId = `lease-${++lease}`;
+          return { status: 'completed', message: 'Wait finished.' };
+        }
+        assert.deepEqual(action, {
+          type: 'build',
+          block: 'cobblestone',
+          shape: 'wall',
+          ...plan.points.corner,
+          width: 8,
+          height: 2,
+        });
+        world.lease = self.leaseId = `lease-${++lease}`;
+        start();
+        return new Promise((resolve, reject) => {
+          pending = { resolve, reject };
+        });
+      },
+      async cancel() {
+        interrupt('Cancelled by agent.', { mode: 'agent', error: 'Cancelled by agent.' });
+      },
+      async request(_path, body) {
+        if (body.leaseId !== world.lease || world.mode !== 'agent')
+          throw new Error('Control was released or expired. Explicitly start a new session.');
+        return { ok: true };
+      },
+      async close() {},
+    };
+    return self;
+  };
+  const holds = (cell) => world.placed.some((placed) => key(placed) === key(cell));
+  const ctx = {
+    bot: 'LiveFabric',
+    now: () => clock,
+    sleep: async (ms) => tick(ms),
+    step: async (_name, fn) => fn(),
+    note() {},
+    check: (name, pass, detail) => checks.push({ name, pass: !!pass, detail }),
+    connect: async () => adapter(),
+    cliStop: async () => {
+      world.stops++;
+      interrupt('Emergency stop requested.');
+      return { code: 0 };
+    },
+    keys: {
+      press: async (key) => {
+        world.presses.push(key);
+        if (key === 'f8') interrupt('Control returned to the player with F8.');
+        if (key === 'escape' && world.paused) world.paused = false;
+        else if (key === 'escape' && world.job?.status === 'running') {
+          world.paused = true;
+          interrupt('A game menu was opened (pause menu). Control returned to the player.');
+        }
+        return { key };
+      },
+    },
+    bridge: {
+      observe: async () => ({
+        mode: world.mode,
+        stopping: false,
+        paused: world.paused,
+        job: world.job,
+        inventory: world.held ? [{ name: block, count: world.held }] : [],
+      }),
+    },
+    server: {
+      position: async () => ({ x: plan.points.start.x, y: -60, z: plan.points.start.z }),
+      inventory: async () => (world.held ? [{ id: block, count: world.held }] : []),
+      testBlock: async (cell, id) => {
+        assert.ok(cells.some((wall) => key(wall) === key(cell)));
+        return id === block ? holds(cell) : id === 'minecraft:air' && !holds(cell);
+      },
+      command: async () => 'ok',
+    },
+  };
+  const keepPlacing = () => {
+    placing = true;
+  };
+  return { ctx, world, checks, start, interrupt, keepPlacing };
+}
+
+const BUILD_REPORTED = 'the job message reports the interrupted progress and names the cells left';
+const BUILD_LISTED = 'the job lists exactly the placed cells, all of them wall cells';
+const BUILD_AGREES =
+  'independently: exactly the reported cells hold cobblestone, every other wall cell is air (the named cells left among them), and the rest is still held';
+const BUILD_HALT = /^independently: no further blocks placed/;
+
+test('build takeovers pass when the placed blocks match the report, and fail on a wrong count, wrong cells or a later block', async () => {
+  const run = async (id, options) => {
+    const scenario = takeoverScenarios.find((entry) => entry.id === id);
+    const plan = scenario.plan({ bot: 'LiveFabric', lane: scenario.lane });
+    const fake = fakeBuild(plan, options);
+    await scenario.run(fake.ctx, plan);
+    return { ...fake, failed: failures(fake.checks), names: fake.checks.map(({ name }) => name) };
+  };
+  const f8 = await run('f8-build');
+  assert.deepEqual(f8.failed, []);
+  assert.deepEqual(f8.world.presses, ['f8']);
+  assert.match(
+    f8.world.job.message,
+    /^Control returned to the player with F8\. Placed 1 of 16 cobblestone\. 15 cells left: /,
+  );
+  assert.equal(f8.world.held, 15);
+  for (const expected of [
+    /mode becomes manual/,
+    /job ends cancelled with a message matching/,
+    BUILD_HALT,
+    /started with every wall cell air and exactly 16 cobblestone held/,
+    /old session cannot heartbeat or act/,
+    /new session starts only when explicitly requested/,
+    BUILD_REPORTED,
+    BUILD_LISTED,
+    BUILD_AGREES,
+  ])
+    assert.ok(
+      f8.names.some((name) => (expected instanceof RegExp ? expected.test(name) : name === expected)),
+      String(expected),
+    );
+  const menu = await run('menu-build');
+  assert.deepEqual(menu.failed, []);
+  assert.deepEqual(menu.world.presses, ['escape', 'escape']);
+  assert.match(menu.world.job.message, /^A game menu was opened \(pause menu\)\. .* Placed 1 of 16 cobblestone\. /);
+  const stop = await run('stop-build');
+  assert.deepEqual(stop.failed, []);
+  assert.equal(stop.world.stops, 1);
+  const cancel = await run('cancel-build');
+  assert.deepEqual(cancel.failed, []);
+  assert.equal(cancel.world.mode, 'agent');
+  assert.ok(cancel.names.some((name) => /same session can start its next action/.test(name)));
+
+  // The message must carry the count the server shows, and the job the cells that hold the block.
+  assert.deepEqual((await run('f8-build', { reports: (placed) => placed + 1 })).failed, [BUILD_LISTED, BUILD_AGREES]);
+  assert.deepEqual((await run('f8-build', { reports: () => 0 })).failed, [BUILD_REPORTED, BUILD_LISTED, BUILD_AGREES]);
+  const top = (cells) => cells.map((cell) => ({ ...cell, y: cell.y + 1 }));
+  assert.deepEqual((await run('stop-build', { lists: top })).failed, [BUILD_AGREES]);
+  // A build that goes on placing after the transition.
+  const placing = (await run('f8-build', { keepsPlacing: true })).failed;
+  assert.ok(placing.some((name) => BUILD_HALT.test(name)) && placing.includes(BUILD_AGREES), placing.join('\n'));
+});
+
+test('expiry-build compares the suspended job with the server and requires that the resumed CLI places nothing', async () => {
+  const scenario = takeoverScenarios.find(({ id }) => id === 'expiry-build');
+  const plan = scenario.plan({ bot: 'LiveFabric', lane: scenario.lane });
+  const { corner } = plan.points;
+  const run = async ({ resumes = false, ...options } = {}) => {
+    const fake = fakeBuild(plan, options);
+    const { ctx } = fake;
+    const { promise: exited, resolve } = Promise.withResolvers();
+    ctx.cli = {
+      run: async () => ({ code: 0, stdout: JSON.stringify(await ctx.bridge.observe()) }),
+      start(args) {
+        assert.deepEqual(args, [
+          'build',
+          'cobblestone',
+          'wall',
+          '8',
+          '2',
+          '--at',
+          ...[corner.x, corner.y, corner.z].map(String),
+        ]);
+        fake.start();
+        return {
+          exited,
+          suspend() {
+            fake.interrupt('Control lease expired; agent stopped responding.');
+          },
+          resume() {
+            if (resumes) fake.keepPlacing();
+            resolve({ code: 1 });
+            return true;
+          },
+          async stop() {},
+        };
+      },
+    };
+    await scenario.run(ctx, plan);
+    return failures(fake.checks);
+  };
+  assert.deepEqual(await run(), []);
+  assert.deepEqual(await run({ reports: (placed) => placed + 1 }), [BUILD_LISTED, BUILD_AGREES]);
+  const resumed = await run({ resumes: true });
+  assert.ok(resumed.includes(BUILD_AGREES), resumed.join('\n'));
+});
+
 test('storage screen-close, emergency-stop and lease-expiry checks hold the screen open via a client property', () => {
   const paced = takeoverScenarios.filter((scenario) => scenario.storageStepDelayTicks);
   assert.deepEqual(
@@ -794,6 +1061,11 @@ test('storage screen-close, emergency-stop and lease-expiry checks hold the scre
       'stop-withdraw',
       'expiry-deposit',
       'expiry-withdraw',
+      'f8-build',
+      'menu-build',
+      'stop-build',
+      'cancel-build',
+      'expiry-build',
     ],
   );
   for (const scenario of paced) {

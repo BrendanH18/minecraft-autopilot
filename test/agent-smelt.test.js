@@ -90,7 +90,7 @@ test('the system prompt lists smelt, its allowlist, and its furnace rules', asyn
     criteria: { smelt: { item: 'charcoal', count: 4 } },
   });
   const prompt = result.systemPrompt;
-  assert.match(prompt, /craft\(item,count\), smelt\(item,count\), wait\(seconds\)/);
+  assert.match(prompt, /craft\(item,count\), smelt\(item,count\), build\(/);
   const line = prompt.split('\n').find((text) => text.startsWith('smelt makes'));
   assert.equal(
     line,

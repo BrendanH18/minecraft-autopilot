@@ -15,6 +15,7 @@ import {
   parseWithdrawCriterion,
   parseCraftCriterion,
   parseSmeltCriterion,
+  parseBuildCriterion,
   parseInventoryCriterion,
   parseDestinationCriterion,
   parseMaxInventoryCriterion,
@@ -27,6 +28,7 @@ import { positionSchema, normalizeAction } from './protocol.js';
 import { collectWithRecovery, recoveryOptions } from './collect-recovery.js';
 import { CRAFTABLE_ITEMS, MAX_CRAFT_COUNT, previewCraft, RECIPES } from './recipes.js';
 import { MAX_SMELT_COUNT, SMELTABLE_ITEMS, SMELTS } from './smelting.js';
+import { BUILD_RANGE, BUILD_SHAPES, BUILDABLE_BLOCKS, MAX_BUILD_CELLS, isBuildable } from './building.js';
 import {
   inventoryView,
   nearbyView,
@@ -72,7 +74,7 @@ import {
   findWaypoint,
   assertSameDimension,
 } from './waypoints.js';
-import { chmodSync, existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 
 const program = new Command();
@@ -340,6 +342,98 @@ program
     return parsed;
   })
   .action((item, count) => perform({ type: 'smelt', item, count }));
+// Each shape's dimensions, in the order the build command takes them.
+const SHAPE_DIMENSIONS = Object.freeze({
+  floor: ['width', 'depth'],
+  wall: ['width', 'height'],
+  pillar: ['height'],
+  box: ['width', 'depth', 'height'],
+});
+const DIMENSIONS_HELP = 'floor W D, wall W H, pillar H, box W D H';
+/** The three integers given to --at. */
+function parseCorner(values) {
+  if (!Array.isArray(values) || values.length !== 3 || values.some((value) => !/^-?[0-9]+$/.test(value)))
+    throw new Error('--at takes three integers: X Y Z.');
+  const [x, y, z] = values.map(Number);
+  return { x, y, z };
+}
+/** A --cells file: a JSON array of 1 to 64 integer { x, y, z } offsets, added to `origin`. */
+function readCells(path, origin) {
+  let offsets;
+  try {
+    if (statSync(path).size > 65_536) throw new Error('it is larger than 64 KiB');
+    offsets = JSON.parse(readFileSync(path, 'utf8'));
+  } catch (error) {
+    throw new Error(`Cannot read the cells file ${path}: ${error.code || error.message}.`);
+  }
+  const cell = (offset) => ['x', 'y', 'z'].every((axis) => Number.isInteger(offset?.[axis]));
+  if (!Array.isArray(offsets) || !offsets.length || offsets.length > MAX_BUILD_CELLS || !offsets.every(cell))
+    throw new Error(
+      `The cells file must hold a JSON array of 1 to ${MAX_BUILD_CELLS} integer {"x", "y", "z"} offsets.`,
+    );
+  return offsets.map((offset) => ({ x: origin.x + offset.x, y: origin.y + offset.y, z: origin.z + offset.z }));
+}
+/** Validates an action before connecting, with the protocol's own sentences rather than a schema dump. */
+function checkedAction(action) {
+  try {
+    normalizeAction(action);
+  } catch (error) {
+    if (!Array.isArray(error.issues)) throw error;
+    throw new Error(error.issues.map((issue) => issue.message).join(' '));
+  }
+  return action;
+}
+function buildAction(block, shape, dimensions, { at, axis, cells }) {
+  const corner = parseCorner(at);
+  if (cells !== undefined) {
+    if (shape !== undefined || axis !== undefined) throw new Error('Give either a shape or --cells, not both.');
+    return checkedAction({ type: 'build', block, cells: readCells(cells, corner) });
+  }
+  if (shape === undefined) throw new Error(`Give a shape and its dimensions (${DIMENSIONS_HELP}), or --cells <file>.`);
+  const names = SHAPE_DIMENSIONS[shape];
+  if (!names) throw new Error(`Use one of the shapes ${BUILD_SHAPES.join(', ')}.`);
+  if (dimensions.length !== names.length)
+    throw new Error(`A ${shape} takes ${names.length === 1 ? 'a height' : names.join(', ')}: ${DIMENSIONS_HELP}.`);
+  if (axis !== undefined && shape !== 'wall') throw new Error('--axis applies only to a wall.');
+  const sizes = names.map((name, index) => {
+    const value = Number(dimensions[index]);
+    if (!/^[0-9]+$/.test(dimensions[index]) || value < 1) throw new Error(`The ${name} must be a positive integer.`);
+    return [name, value];
+  });
+  return checkedAction({ type: 'build', block, shape, ...corner, ...Object.fromEntries(sizes), ...(axis && { axis }) });
+}
+program
+  .command('build')
+  .description(
+    `Place held blocks of one type into empty cells (experimental). It never breaks a block, fills at most ${MAX_BUILD_CELLS} cells, all within ${BUILD_RANGE} blocks, and places each against a solid block or a cell it already filled. A shape grows from the lowest corner given by --at toward +x, +y and +z: ${DIMENSIONS_HELP} (a box is four walls without floor or roof; --axis x or z sets a wall's direction). With --cells, a JSON file lists offsets from --at instead. Buildable: ${BUILDABLE_BLOCKS.join(', ')}.`,
+  )
+  .argument('<block>', 'buildable block name', (value) => {
+    if (!/^(?:minecraft:)?[a-z0-9_]+$/.test(value) || !isBuildable(value))
+      throw new InvalidArgumentError(`Not buildable. Use one of: ${BUILDABLE_BLOCKS.join(', ')}.`);
+    return value;
+  })
+  .argument('[shape]', `one of ${BUILD_SHAPES.join(', ')}`)
+  .argument('[dimensions...]', `shape dimensions: ${DIMENSIONS_HELP}`)
+  .requiredOption('--at <coordinate...>', 'X Y Z: the lowest corner of the shape, or the origin of the --cells offsets')
+  .option('--axis <axis>', 'the direction a wall runs: x (default) or z')
+  .option(
+    '--cells <file>',
+    `JSON array of 1 to ${MAX_BUILD_CELLS} {"x", "y", "z"} offsets from --at, instead of a shape`,
+  )
+  .action((block, shape, dimensions, options) => perform(buildAction(block, shape, dimensions, options)));
+program
+  .command('inspect-blocks')
+  .description(
+    'Read what cells hold without moving (name is null where the world is not loaded). Reads the cell at --at, or the --cells offsets from it. Takes control like an action.',
+  )
+  .requiredOption('--at <coordinate...>', 'X Y Z: the cell, or the origin of the --cells offsets')
+  .option('--cells <file>', `JSON array of 1 to ${MAX_BUILD_CELLS} {"x", "y", "z"} offsets from --at`)
+  .action(({ at, cells }) => {
+    const corner = parseCorner(at);
+    return perform(
+      checkedAction({ type: 'inspect_blocks', cells: cells === undefined ? [corner] : readCells(cells, corner) }),
+    );
+  });
 async function view(select) {
   const adapter = await connect();
   try {
@@ -834,6 +928,11 @@ program
     'verify additional smelted items held at completion, for example charcoal:4',
     parseSmeltCriterion,
   )
+  .option(
+    '--verify-build <block:count>',
+    "verify at least count cells this task's builds placed hold the block, read again at completion, for example cobblestone:16",
+    parseBuildCriterion,
+  )
   .option('--verify-home', 'verify return within two blocks of the home saved before the task')
   .option('--verify-health <n>', 'minimum final health, from 1 to 20', number)
   .option('--verify-hunger <n>', 'minimum final hunger, from 0 to 20', number)
@@ -940,6 +1039,7 @@ program
           withdraw: options.verifyWithdraw,
           craft: options.verifyCraft,
           smelt: options.verifySmelt,
+          build: options.verifyBuild,
           returnHome: options.verifyHome,
           minHealth: options.verifyHealth,
           minHunger: options.verifyHunger,

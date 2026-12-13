@@ -49,7 +49,7 @@ which also copies the results back:
 `scripts/boat-check.sh --fetch .runtime/live-acceptance -- npm run acceptance:bot -- --accept-eula --fast`.
 A `--fast` run includes the nine [collection recovery](#collection-recovery) scenarios. Adding `--experimental`
 to a suite also runs its scenarios for experimental actions: the eight [smelting](#smelting) scenarios, which add
-about two and a half minutes. Without it a suite leaves them out, so the
+about two and a half minutes, and the eight [building](#building) scenarios. Without it a suite leaves them out, so the
 [release candidate](#prechecking-a-release-candidate) suites and their reviews never depend on them. Before the combined total-and-waypoint
 scenario was added, a run took about 6 minutes in Boat: the 27 before the
 [richer-criteria scenarios](#totals-waypoints-and-time-budgets) took 4 min 12 s on
@@ -345,6 +345,35 @@ inventory 10 s after the one before, and both interrupted jobs settled within 0.
 the furnace then held 2 cobblestone and 1 plank, and 10 s later 1 cobblestone and 1 stone. They
 have not yet run on the Fabric development client.
 
+### Building
+
+These scenarios check the experimental [`build` action](protocol.md): a floor, a wall that needs
+its bottom layer first, a bridge out from a pillar, the three refusals before moving, and cancel or
+emergency stop mid-build. Each runs one `build` of cobblestone, sent as absolute cells, on its own
+bridge client. The runner reads every cell from the server on its own with `execute if block X Y Z
+minecraft:cobblestone` (then `minecraft:air` and `minecraft:stone`), and checks the job's message
+and its `placed` cells against those reads, the player's `Inventory` and `Pos`, and that the bridge
+inventory agrees with the server. The player starts at the lane origin with only the cobblestone
+for the build. They run on both backends, by name or with `--fast --experimental` (a suite without
+`--experimental` leaves them out), aren't a v0.1 gate, and `acceptance review-bot` lists them as
+supplemental. Their code is in `scripts/live-acceptance/build-scenarios.js`.
+
+| Scenario | Setup and actions | Pass |
+| --- | --- | --- |
+| `build-floor` | 12 cobblestone held. Build a 3x3 floor on the ground, two blocks east of the start. | The job completes with "Placed 9 cobblestone."; the server shows cobblestone in all nine cells; the job's `placed` cells are those nine, each once; the server inventory holds the other 3 cobblestone. |
+| `build-wall` | 8 cobblestone held. Build a wall four wide and two high, two blocks south; the cells list the top layer first. | The job completes with "Placed 8 cobblestone."; every cell holds cobblestone; in `placed`, each block rests on the ground or touches one placed before it, so every top block follows the one below it; no cobblestone is left. |
+| `build-bridge` | A two-high stone pillar two blocks south-east; 3 cobblestone held. Build three cells at head height running east from the pillar, with nothing below them. | The job completes with "Placed 3 cobblestone."; every cell holds cobblestone; in `placed`, each block touches the pillar or one placed before it; both pillar blocks still stand. |
+| `build-occupied` | A 3x3 floor whose middle cell holds stone; 9 cobblestone held. | The job fails with "The cell at X Y Z holds stone; a build fills only empty cells." and lists no `placed` cells; every cell holds what it held before; the inventory and `Pos` (within 0.1 block) are unchanged. |
+| `build-missing-blocks` | A 3x3 floor; 5 cobblestone held. | The job fails with "Building needs 9 cobblestone; 5 held."; as for `build-occupied`, nothing changes. |
+| `build-unsupported` | One cell on the ground and one floating three blocks above it; 2 cobblestone held. | The job fails with "Nothing to place the block at X Y Z against." naming the floating cell; the cell on the ground is still air, so nothing was placed before the refusal. |
+| `build-cancel` | A row of 12 cells on the ground, two blocks south; 12 cobblestone held. When the job first reports "Placed K of 12 cobblestone.", the runner sends `/v1/cancel`. | The job is `cancelled` and the bridge settles within 5 s. With K the cobblestone the server shows: the first K cells of the row hold it and every other cell is air, the message is "Cancelled by agent. Placed K of 12 cobblestone. 12-K cells left: …", `placed` lists those K cells in order, and the inventory lost K. 3 s later nothing more was placed or broken and the job hasn't changed. |
+| `build-stop` | The same, with `mc-agent stop` from a second process instead. | As `build-cancel` with "Emergency stop requested." as the reason, and mode `manual`. |
+
+On 12 December 2026 all eight passed in Boat on the bot, in 71 s together. The floor took 3.9 s
+from request to completion. Both interrupted builds stopped at 4 of 12 blocks and settled 0.9 and
+1.3 s after the request, which includes waiting for the server to confirm a block already clicked.
+They have not yet run on the Fabric development client.
+
 ### Collect-and-store without a model
 
 The `agent` command always needs an Ollama model; there is no deterministic CLI routine that applies `--verify-collect`/`--verify-deposit`/`--verify-home`. The storage scenarios therefore call the same exported `runAgent` the CLI uses, in process, against the bot's bridge, with a **scripted planner** supplied as its model transport. No model or network is involved; the decisions are fixed (for example collect 8 → deposit 8 → home → done), while the criteria checks, each deposit's reported container baseline, the task-scoped final `inspect_storage`, the `done` rejections, and the bridge actions are the production code paths. The "during inference" changes happen while the agent is awaiting that scripted decision, which is the same window a model's inference occupies. The real-model variant is `stale-removal-model`; it is never simulated.
@@ -578,6 +607,22 @@ scripts/boat-check.sh --fetch .runtime/live-acceptance -- npm run acceptance:fab
   Smelt is outside the v0.1.0 release gates, so these map to no RELEASE.md
   box, and they run by name or with `--takeover --experimental`: plain
   `--takeover`, which the packaged review requires in full, leaves them out.
+- **Build (experimental).** `f8-build`, `menu-build`, `stop-build`,
+  `cancel-build` and `expiry-build` build an 8 by 2 cobblestone wall whose
+  corner is two blocks east of the start, with exactly the 16 cobblestone it
+  needs held. The client runs with the storage pacing
+  (`-Dminecraftagent.storageStepDelayTicks=20`), which also holds each build
+  placement 20 ticks, so the wall takes about 16 s and outlasts the lease.
+  Every transition comes once the job reports the first block in place
+  (`Placed 1 of 16 cobblestone.`); `menu-build` presses Escape and closes the
+  pause menu 3 s later. Besides the usual checks, the runner reads every wall
+  cell with `execute if block` (cobblestone, else air) and the player
+  inventory. The job message must end with `Placed K of 16 cobblestone.
+  16-K cells left: ...` naming the first four cells left, the job must list
+  the K placed cells, and at both reads after the transition exactly those
+  cells hold cobblestone, every other wall cell is air and 16-K cobblestone
+  are still held. Like smelt, build maps to no RELEASE.md box and runs by
+  name or with `--takeover --experimental`.
 - **A pausable proxy for the server's replies.** The takeover scenarios' client
   joins through a loopback TCP forwarder
   ([`scripts/live-acceptance/proxy.js`](../scripts/live-acceptance/proxy.js))

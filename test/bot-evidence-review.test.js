@@ -129,6 +129,14 @@ test('review-bot groups coverage and prefers the latest attempt over older attem
       'smelt-furnace-in-use',
       'smelt-cancel',
       'smelt-stop',
+      'build-floor',
+      'build-wall',
+      'build-bridge',
+      'build-occupied',
+      'build-missing-blocks',
+      'build-unsupported',
+      'build-cancel',
+      'build-stop',
     ],
   );
   assert.ok(report.gates.every(({ offline }) => offline.every(({ id }) => !id.startsWith('eat-'))));

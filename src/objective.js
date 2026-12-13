@@ -4,6 +4,7 @@ import { DIMENSION_ID, WAYPOINT_NAME, waypointName } from './waypoints.js';
 import { freeSlotsView, MAIN_SLOTS } from './cli-views.js';
 import { CRAFTABLE_ITEMS, MAX_CRAFT_COUNT, RECIPES } from './recipes.js';
 import { MAX_SMELT_COUNT, SMELTABLE_ITEMS, SMELTS } from './smelting.js';
+import { BUILDABLE_BLOCKS, isBuildable } from './building.js';
 
 export const COLLECTIBLE_BLOCKS = Object.freeze([
   'oak_log',
@@ -31,6 +32,10 @@ const container = blockPosition.extend({
     .optional(),
 });
 const containers = z.array(container);
+// What inspect_blocks reports for each listed cell; name is null for a cell that is not loaded.
+const inspectedBlocks = z.array(blockPosition.extend({ name: z.string().nullable() }));
+/** The most blocks a build criterion may ask for: a full main inventory of one block. */
+export const MAX_BUILD_CRITERION = 2304;
 // Task-scoped verification also matches by block name and current members (the bot, Fabric, and demo report both).
 const scopedContainers = z.array(
   container.extend({ name: z.string().optional(), members: z.array(blockPosition).optional() }),
@@ -57,6 +62,10 @@ const criteriaSchema = z
       .optional(),
     smelt: z
       .object({ item: z.string(), count: z.number().int().min(1).max(MAX_SMELT_COUNT) })
+      .strict()
+      .optional(),
+    build: z
+      .object({ block: z.string(), count: z.number().int().min(1).max(MAX_BUILD_CRITERION) })
       .strict()
       .optional(),
     returnHome: z.boolean().optional(),
@@ -137,6 +146,16 @@ export function parseSmeltCriterion(value) {
   return { item, count };
 }
 
+export function parseBuildCriterion(value) {
+  const match = /^(?:minecraft:)?([a-z0-9_]+):([0-9]+)$/.exec(value);
+  const wanted = Number(match?.[2]);
+  if (!match || !isBuildable(match[1]) || wanted < 1 || wanted > MAX_BUILD_CRITERION)
+    throw new Error(
+      `Use a buildable block and a count from 1 to ${MAX_BUILD_CRITERION}, for example cobblestone:16. Buildable: ${BUILDABLE_BLOCKS.join(', ')}.`,
+    );
+  return { block: `minecraft:${match[1]}`, count: wanted };
+}
+
 export function parseInventoryCriterion(value) {
   return parseDepositCriterion(value);
 }
@@ -199,6 +218,8 @@ export function parseDestinationCriterion(value) {
  * count. When deposit names the same item as collect, craft, or smelt, items stored during the task count toward that gain
  * too. One item may be the target of only one of collect, withdraw, craft, and smelt, and withdraw cannot share its item
  * with deposit, because each gain would then be ambiguous.
+ * Build counts cells, not items: see trackBuild. Until the final check passes `blocks` from an inspect_blocks read, it
+ * reports what the build jobs said they placed.
  * With scopedStorage, deposit criteria count only containers recorded with trackDeposit, each against its contents just
  * before the task's first deposit into it, so unrelated storage opened earlier in the session is neither counted nor reopened.
  */
@@ -215,6 +236,7 @@ export function createObjective(
     !parsed.withdraw &&
     !parsed.craft &&
     !parsed.smelt &&
+    !parsed.build &&
     !parsed.returnHome &&
     parsed.minHealth === undefined &&
     parsed.minHunger === undefined &&
@@ -294,6 +316,9 @@ export function createObjective(
   ]
     .filter(([, criterion]) => criterion)
     .map(([name, criterion]) => ({ name, ...criterion, initialCount: heldCount(initialState, criterion.item) }));
+  const build = parsed.build ? parseBuildCriterion(`${parsed.build.block}:${parsed.build.count}`) : null;
+  // Cells this task's builds of the criterion block reported placing, by "x,y,z".
+  const built = new Map();
   let initialStored;
   const initialSources = new Set();
   const discoveredSources = new Map();
@@ -344,6 +369,7 @@ export function createObjective(
       deposit,
       ...(withdraw && { withdraw: { ...withdraw, initialCount: withdrawInitial } }),
       ...Object.fromEntries(made.map(({ name, ...criterion }) => [name, criterion])),
+      ...(build && { build }),
       home: home || null,
       ...(home && { homeRadius: parsed.homeRadius ?? 2 }),
       ...(parsed.minHealth !== undefined && { minHealth: parsed.minHealth }),
@@ -361,7 +387,7 @@ export function createObjective(
       ...(parsed.waypoint && { waypoint: parsed.waypoint }),
       ...(parsed.timeBudget !== undefined && { timeBudget: { seconds: parsed.timeBudget } }),
     },
-    check(state, { storageRefreshed = false, totalRefreshed = storageRefreshed } = {}) {
+    check(state, { storageRefreshed = false, totalRefreshed = storageRefreshed, blocks } = {}) {
       const samePlayer =
         state.connected === true &&
         state.player?.uuid === player.uuid &&
@@ -472,6 +498,22 @@ export function createObjective(
           ...(deposit?.item === item && { storedAdditional }),
           met:
             currentCount !== null && storedAdditional !== null && currentCount - initial + storedAdditional >= required,
+        };
+      }
+      if (build) {
+        // With an inspect_blocks read, count the task's cells that hold the block now; without one, the cells the build
+        // jobs reported. A cell the read left out or could not load does not count.
+        const read = blocks === undefined ? null : inspectedBlocks.parse(blocks);
+        const names = new Map((read ?? []).map((cell) => [key(cell), cell.name]));
+        const holding =
+          read && samePlayer ? [...built.keys()].filter((at) => names.get(at) === build.block).length : null;
+        checks.build = {
+          block: build.block,
+          placed: built.size,
+          holding,
+          required: build.count,
+          evidence: read ? 'inspected' : 'reported',
+          met: samePlayer && (read ? holding >= build.count : built.size >= build.count),
         };
       }
       if (home) {
@@ -623,6 +665,26 @@ export function createObjective(
       return parsed.timeBudget === undefined
         ? Number.POSITIVE_INFINITY
         : Math.max(0, startedAt + parsed.timeBudget * 1000 - clock());
+    },
+    /**
+     * Records the cells a build of the criterion block reported placing (`placed` on its job, also when it failed or
+     * was interrupted). Only those cells count, never any cell that merely holds the block: a build places only into
+     * cells it found empty just before, so a block in one of them came from this task, while a matching block anywhere
+     * else may have been there before the task began. Cells outside the action's own list are ignored.
+     */
+    trackBuild(action, placed) {
+      if (!build || action?.type !== 'build' || action.block !== build.block || !Array.isArray(placed)) return;
+      const listed = new Set(action.cells.map(key));
+      for (const cell of placed) {
+        const parsedCell = blockPosition.safeParse(cell);
+        if (!parsedCell.success || !listed.has(key(parsedCell.data))) continue;
+        const { x, y, z } = parsedCell.data;
+        built.set(key(parsedCell.data), { x, y, z });
+      }
+    },
+    /** The cells a final build check must read with inspect_blocks, in the order they were placed. */
+    buildTargets() {
+      return [...built.values()];
     },
     /** Records the container a deposit reported; only the first deposit into a container sets its baseline. */
     trackDeposit(reported, state) {

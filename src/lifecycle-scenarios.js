@@ -36,6 +36,7 @@ export const ACTIVITIES = deep({
   withdraw: 'Taking stacks out of a chest or barrel.',
   craft: 'Repeating a crafting recipe in the inventory grid or at a crafting table.',
   smelt: 'Smelting in a furnace the agent loaded, taking each output as it appears.',
+  build: 'Placing held blocks into the cells of a build, one at a time.',
   wait: 'A timed wait.',
 });
 
@@ -66,6 +67,11 @@ export const HALTS = deep({
     text: 'nothing more taken from or put into the furnace',
     observe:
       '`data get entity <player> Inventory` item counts stay the same 5 s apart, and again after the furnace has finished another item on its own',
+  },
+  building: {
+    text: 'no further blocks placed',
+    observe:
+      '`data get entity <player> Inventory` keeps the count of the block 5 s apart, and `execute if block <x> <y> <z> minecraft:air` still succeeds for each cell left',
   },
 });
 
@@ -126,6 +132,18 @@ const SMELT_EXPECTED =
   'The job message ends with what was done, for example `Smelted 1 of 3 charcoal. The furnace at X Y Z still holds the other 2, smelted or not, and any unburned fuel.` The furnace screen is closed and never reopened, and the furnace goes on smelting by itself.';
 const SMELT_READS =
   "Charcoal and log counts in `data get entity <player> Inventory`, and the furnace with `data get block <x> <y> <z> Items`: the charcoal held plus the furnace's input and output slots add up to 3.";
+
+// Build is experimental. The mocked mineflayer bot has no block placement, so the bot's interruptions are covered
+// elsewhere.
+const BUILD_BOT =
+  'The mocked mineflayer rig has no block placement; test/build-bot.test.js interrupts a build on its own fake bot with a takeover and a bridge cancel.';
+const BUILD_SHARED = { automated: ['demo'], manual: ['fabric'], gaps: { mineflayer: BUILD_BOT } };
+const BUILD_SETUP =
+  'Hold exactly 16 cobblestone on flat ground. Run `mc-agent build cobblestone wall 8 2 --at <x> <y> <z>` with the corner 2 blocks east of you at foot level.';
+const BUILD_EXPECTED =
+  'The job message ends with what was done, for example `Placed 3 of 16 cobblestone. 13 cells left: X Y Z, X Y Z, X Y Z, X Y Z and 9 more.` and the job lists the placed cells. The placed blocks stay.';
+const BUILD_READS =
+  'The cobblestone count in `data get entity <player> Inventory`, and `execute if block <x> <y> <z> minecraft:cobblestone` for each wall cell: the cobblestone held plus the cells that hold it add up to 16, and the cells holding it are the ones the job lists.';
 
 const SCENARIOS = [
   // Fabric-only player input during inference, mining, eating, return, and storage transfers.
@@ -803,6 +821,87 @@ const SCENARIOS = [
         'Suspend the CLI (Ctrl+Z) once the first charcoal is in the inventory. After 10 s, run `mc-agent job` in another terminal and record the reads. Resume the old CLI with `fg` and repeat the reads 5 s later.',
       expected: `${SMELT_EXPECTED} The resumed CLI cannot restart the job.`,
       observe: SMELT_READS,
+    },
+  },
+
+  // Build (experimental): blocks already placed stay, and no block is placed after the transition.
+  {
+    id: 'f8-build',
+    title: 'F8 while building',
+    transition: 'f8',
+    interrupts: 'build',
+    ...FABRIC_ONLY(NO_INPUT),
+    expect: released(M.f8, ['building']),
+    fabric: {
+      setup: BUILD_SETUP,
+      action: 'Press F8 once the first blocks are in place.',
+      expected: BUILD_EXPECTED,
+      observe: BUILD_READS,
+    },
+  },
+  {
+    id: 'menu-build',
+    title: 'Pause menu while building, then close it',
+    transition: 'menu',
+    interrupts: 'build',
+    ...FABRIC_ONLY(NO_INPUT),
+    expect: released(M.menu, ['building']),
+    fabric: {
+      setup: BUILD_SETUP,
+      action: 'Press Escape once the first blocks are in place, wait 3 s, then close the menu.',
+      expected: `${BUILD_EXPECTED} Closing the menu does not resume the build.`,
+      observe: BUILD_READS,
+    },
+  },
+  {
+    id: 'stop-build',
+    title: 'Emergency stop while building',
+    transition: 'stop',
+    interrupts: 'build',
+    ...BUILD_SHARED,
+    expect: released(M.stop, ['building']),
+    fabric: {
+      setup: BUILD_SETUP,
+      action: 'Run `mc-agent stop` once the first blocks are in place.',
+      expected: BUILD_EXPECTED,
+      observe: BUILD_READS,
+    },
+  },
+  {
+    id: 'cancel-build',
+    title: 'Agent cancel while building keeps control',
+    transition: 'cancel',
+    interrupts: 'build',
+    ...BUILD_SHARED,
+    expect: {
+      mode: 'agent',
+      job: { status: 'cancelled', message: M.cancel },
+      halts: ['building'],
+      stoppingWindow: false,
+      next: { lease: 'same' },
+    },
+    fabric: {
+      setup:
+        'Hold exactly 16 cobblestone on flat ground. From an MCP client take control and call `minecraft_action` with `{"type":"build","block":"cobblestone","shape":"wall","x":<x>,"y":<y>,"z":<z>,"width":8,"height":2}`, the corner 2 blocks east of you at foot level.',
+      action: 'Cancel that call (or call `minecraft_cancel`) once the first blocks are in place.',
+      expected: BUILD_EXPECTED,
+      observe: `${BUILD_READS} \`mc-agent job\` shows \`agent\` and the next \`minecraft_action\` is accepted without taking control again.`,
+    },
+  },
+  {
+    id: 'expiry-build',
+    title: 'Lease expiry while building',
+    transition: 'expiry',
+    interrupts: 'build',
+    ...BUILD_SHARED,
+    expect: released(M.expiry, ['building']),
+    fabric: {
+      // Unpaced, the 16 blocks are placed in a second or two, well before the 8 s lease runs out.
+      setup: `Add \`-Dminecraftagent.storageStepDelayTicks=20\` to the launcher profile's JVM arguments first; it holds each build placement 1 s, so the wall outlasts the lease. ${BUILD_SETUP}`,
+      action:
+        'Suspend the CLI (Ctrl+Z) once the first blocks are in place. After 10 s, run `mc-agent job` in another terminal and record the reads. Resume the old CLI with `fg` and repeat the reads 5 s later.',
+      expected: `${BUILD_EXPECTED} The resumed CLI cannot restart the job.`,
+      observe: BUILD_READS,
     },
   },
 ];

@@ -53,6 +53,7 @@ import {
 import { TakeoverSetupError } from '../scripts/live-acceptance/takeover-tools.js';
 import { ACCEPTANCE_GATES } from '../src/acceptance-gates.js';
 import { smeltMessages } from '../src/smelting.js';
+import { buildMessages } from '../src/building.js';
 
 const LOG_PREFIX = '[12:34:56] [Server thread/INFO]: ';
 const BOT = 'LiveBot';
@@ -1672,6 +1673,16 @@ const SMELT_IDS = [
   'smelt-cancel',
   'smelt-stop',
 ];
+const BUILD_IDS = [
+  'build-floor',
+  'build-wall',
+  'build-bridge',
+  'build-occupied',
+  'build-missing-blocks',
+  'build-unsupported',
+  'build-cancel',
+  'build-stop',
+];
 
 test('smelt scenarios join --fast only with --experimental, plan their furnace fixtures and add no release gate', () => {
   for (const backend of ['bot', 'fabric']) {
@@ -1680,7 +1691,7 @@ test('smelt scenarios join --fast only with --experimental, plan their furnace f
     // The suites the release candidate reviews require leave them out.
     for (const suite of ['--fast', '--all']) assert.ok(!ids(suite).some((id) => id.includes('smelt')), suite);
   }
-  assert.deepEqual(scenarioIds.slice(-SMELT_IDS.length), SMELT_IDS);
+  assert.deepEqual(scenarioIds.slice(-(SMELT_IDS.length + BUILD_IDS.length), -BUILD_IDS.length), SMELT_IDS);
   const plan = buildPlan(parseOptions(['--dry-run', ...SMELT_IDS.flatMap((id) => ['--scenario', id])]));
   const planned = (id) => plan.scenarios.find((entry) => entry.id === id);
   const lane = (id) => laneOrigin(byId(id).lane).x;
@@ -1997,6 +2008,300 @@ test('smelt-cancel and smelt-stop fail when the interrupted smelt goes on, loses
   // The smelt finished before the interrupt could land: nothing was interrupted.
   const stone = { 'minecraft:cobblestone': 3, 'minecraft:oak_planks': 2 };
   const early = await runSmeltScenario('smelt-cancel', smelts(stone));
+  assert.equal(early.status, 'fail');
+  assert.ok(failedChecks(early).includes('job cancelled, not failed or completed'));
+});
+
+const COBBLE = 'minecraft:cobblestone';
+
+test('build scenarios join --fast only with --experimental, plan every cell read and add no release gate', () => {
+  for (const backend of ['bot', 'fabric']) {
+    const ids = (...argv) => parseOptions([...argv, '--backend', backend]).scenarios.map(({ id }) => id);
+    for (const id of BUILD_IDS) assert.ok(ids('--fast', '--experimental').includes(id), `${backend} runs ${id}`);
+    for (const suite of ['--fast', '--all']) assert.ok(!ids(suite).some((id) => id.startsWith('build-')), suite);
+  }
+  assert.deepEqual(scenarioIds.slice(-BUILD_IDS.length), BUILD_IDS);
+  const plan = buildPlan(parseOptions(['--dry-run', ...BUILD_IDS.flatMap((id) => ['--scenario', id])]));
+  const planned = (id) => plan.scenarios.find((entry) => entry.id === id);
+  const lane = (id) => laneOrigin(byId(id).lane).x;
+  const floor = planned('build-floor');
+  const x = lane('build-floor');
+  assert.equal(floor.points.cells.length, 9);
+  assert.deepEqual(floor.prepare.slice(-1), [`give ${BOT} minecraft:cobblestone 12`]);
+  for (const cell of floor.points.cells) {
+    assert.ok(floor.verify.includes(`execute if block ${place(cell)} minecraft:cobblestone`), place(cell));
+    assert.ok(floor.verify.includes(`execute if block ${place(cell)} minecraft:air`), place(cell));
+  }
+  assert.ok(floor.verify.includes(`execute if block ${x + 2} -60 -1 minecraft:cobblestone`));
+  assert.deepEqual(
+    planned('build-wall').points.cells.map(({ y }) => y),
+    [-59, -59, -59, -59, -60, -60, -60, -60],
+    'the wall lists its top layer first; the backend orders it',
+  );
+  const bx = lane('build-bridge');
+  assert.ok(planned('build-bridge').fixture.includes(`setblock ${bx + 2} -60 2 minecraft:stone`));
+  assert.ok(planned('build-bridge').fixture.includes(`setblock ${bx + 2} -59 2 minecraft:stone`));
+  assert.ok(planned('build-bridge').points.cells.every(({ y }) => y === -59));
+  assert.ok(planned('build-occupied').fixture.includes(`setblock ${lane('build-occupied') + 3} -60 0 minecraft:stone`));
+  assert.deepEqual(planned('build-missing-blocks').prepare.slice(-1), [`give ${BOT} minecraft:cobblestone 5`]);
+  assert.deepEqual(
+    planned('build-unsupported').points.cells.map(({ y }) => y),
+    [-60, -57],
+  );
+  assert.equal(planned('build-cancel').points.cells.length, 12);
+  assert.match(formatPlan(plan), /\[build-cancel\][\s\S]*\/v1\/cancel[\s\S]*\[build-stop\][\s\S]*mc-agent stop/);
+  for (const id of BUILD_IDS) {
+    assert.equal(byId(id).experimental, true, id);
+    assert.match(byId(id).release.join(' '), /not a v0\.1 release gate/);
+  }
+  assert.doesNotMatch(
+    JSON.stringify(ACCEPTANCE_GATES),
+    /build-(?:floor|wall|bridge|occupied|missing|unsupported|cancel|stop)/,
+  );
+});
+
+/**
+ * Runs a build scenario against the fake world, whose cells start as air and whose fixture stone is in place.
+ * `setup(world, plan, clock)` returns the adapter behaviours.
+ */
+async function runBuildScenario(id, setup, options = {}) {
+  const scenario = byId(id);
+  const plan = scenario.plan({ bot: BOT, lane: scenario.lane });
+  const world = fakeWorld({ start: { ...plan.points.start } });
+  for (const cell of plan.points.cells) world.blocks[place(cell)] = 'minecraft:air';
+  for (const cell of plan.points.stone) world.blocks[place(cell)] = 'minecraft:stone';
+  const clock = { now: 0 };
+  const behaviors = setup(world, plan, clock);
+  const deps = fakeDeps(world, { behaviors, clock });
+  deps.connect = async () =>
+    Object.assign(world.adapter(behaviors), { leaseId: 'lease-1', leaseError: null, acquire: async () => {} });
+  deps.startFabricClient = deps.startBot;
+  return runScenario(scenario, env(world, deps, options));
+}
+// The order src/building.js gives cells on open ground: lowest first, then by x and z.
+const byPosition = (cells) => [...cells].sort((a, b) => a.y - b.y || a.x - b.x || a.z - b.z);
+
+/** A backend that places every cell at once and reports the build done. */
+const builds =
+  ({ skipLast = false, order = byPosition, listed = true, effect = () => {} } = {}) =>
+  (world, plan) => ({
+    build: async ({ block, cells }, { onProgress }) => {
+      const sequence = order(cells);
+      const placed = [];
+      for (const cell of sequence) {
+        if (!(skipLast && cell === sequence.at(-1))) {
+          world.blocks[place(cell)] = block;
+          adjust(world, block, -1);
+        }
+        placed.push({ x: cell.x, y: cell.y, z: cell.z });
+        onProgress({ status: 'running', message: buildMessages.progress(placed.length, cells.length, block) });
+      }
+      effect(world, plan);
+      world.job = { status: 'completed', message: buildMessages.done(cells.length, block), ...(listed && { placed }) };
+      return world.job;
+    },
+  });
+
+test('build-floor, build-wall and build-bridge pass only when the server shows every cell built in a supported order', async () => {
+  for (const id of ['build-floor', 'build-wall', 'build-bridge'])
+    for (const backend of ['bot', 'fabric']) {
+      const record = await runBuildScenario(id, builds(), { backend });
+      assert.equal(record.status, 'pass', `${id} ${backend}: ${JSON.stringify(failedChecks(record))}`);
+    }
+  const floor = await runBuildScenario('build-floor', builds());
+  assert.deepEqual(floor.observations.final.server.inventory, { [COBBLE]: 3 });
+  assert.ok(Object.values(floor.observations.final.server.cells).every((name) => name === COBBLE));
+
+  // The job says every block went in, but the server shows one cell still empty.
+  assert.deepEqual(failedChecks(await runBuildScenario('build-floor', builds({ skipLast: true }))), [
+    'the server shows cobblestone in every cell, each read on its own',
+    'server inventory lost exactly one cobblestone per cell',
+  ]);
+  // The top layer before the bottom: the first top block had nothing to rest on.
+  const topFirst = (cells) => [...cells].sort((a, b) => b.y - a.y || a.x - b.x);
+  assert.deepEqual(failedChecks(await runBuildScenario('build-wall', builds({ order: topFirst }))), [
+    'each block was placed on the ground or against a fixture block or one placed before it',
+  ]);
+  // The bridge from its far end: the first block floated.
+  const farFirst = (cells) => [...cells].sort((a, b) => b.x - a.x);
+  assert.deepEqual(failedChecks(await runBuildScenario('build-bridge', builds({ order: farFirst }))), [
+    'each block was placed on the ground or against a fixture block or one placed before it',
+  ]);
+  // A backend that broke the pillar it built from.
+  const broke = builds({
+    effect: (world, plan) => {
+      world.blocks[place(plan.points.stone[1])] = 'minecraft:air';
+    },
+  });
+  assert.deepEqual(failedChecks(await runBuildScenario('build-bridge', broke)), [
+    'the fixture blocks were never broken',
+  ]);
+  // No placed cells on the job.
+  assert.deepEqual(failedChecks(await runBuildScenario('build-floor', builds({ listed: false }))), [
+    "the job's placed cells are exactly the requested cells, each once",
+    'each block was placed on the ground or against a fixture block or one placed before it',
+  ]);
+});
+
+test('build refusals pass on the exact sentence with every cell, the inventory and the position untouched', async () => {
+  const refuses =
+    (message, { effect = () => {}, placed = () => [] } = {}) =>
+    (world, plan) => ({
+      build: async () => {
+        effect(world, plan);
+        world.job = { status: 'failed', message: message(plan), placed: placed(plan) };
+        throw new Error(world.job.message);
+      },
+    });
+  const sentences = {
+    'build-occupied': (plan) =>
+      `The cell at ${place(plan.points.stone[0])} holds stone; a build fills only empty cells.`,
+    'build-missing-blocks': () => 'Building needs 9 cobblestone; 5 held.',
+    'build-unsupported': (plan) => `Nothing to place the block at ${place(plan.points.cells[1])} against.`,
+  };
+  for (const [id, message] of Object.entries(sentences)) {
+    for (const backend of ['bot', 'fabric']) {
+      const record = await runBuildScenario(id, refuses(message), { backend });
+      assert.equal(record.status, 'pass', `${id} ${backend}: ${JSON.stringify(failedChecks(record))}`);
+    }
+    assert.deepEqual(
+      failedChecks(
+        await runBuildScenario(
+          id,
+          refuses(() => 'Could not build.'),
+        ),
+      ),
+      ['job failed with the expected sentence'],
+      id,
+    );
+    const walked = (world) => {
+      world.pos.x += 2;
+    };
+    assert.deepEqual(
+      failedChecks(await runBuildScenario(id, refuses(message, { effect: walked }))),
+      ['refused before moving: server Pos is unchanged'],
+      id,
+    );
+  }
+  // The right sentence, but the supported cell went in first.
+  const partly = refuses(sentences['build-unsupported'], {
+    effect: (world, plan) => {
+      world.blocks[place(plan.points.cells[0])] = COBBLE;
+      adjust(world, COBBLE, -1);
+    },
+    placed: (plan) => [plan.points.cells[0]],
+  });
+  assert.deepEqual(failedChecks(await runBuildScenario('build-unsupported', partly)), [
+    'the job lists no placed cells',
+    'every cell holds what it held before, each read on its own',
+    'server inventory is unchanged',
+  ]);
+  // The occupied cell was cleared to make room.
+  const cleared = refuses(sentences['build-occupied'], {
+    effect: (world, plan) => {
+      world.blocks[place(plan.points.stone[0])] = 'minecraft:air';
+    },
+  });
+  assert.deepEqual(failedChecks(await runBuildScenario('build-occupied', cleared)), [
+    'every cell holds what it held before, each read on its own',
+  ]);
+});
+
+/**
+ * A backend that places the first three cells of the row, then waits for cancel or stop. `said` builds the terminal
+ * message; `extra` places more blocks as the interrupt lands without counting them; `continues` places one more
+ * 3 s after the interrupt.
+ */
+function interruptedBuild({ said, extra = 0, continues = false, manual = true } = {}) {
+  return (world, plan, clock) => {
+    const order = byPosition(plan.points.cells);
+    const placed = [];
+    let fail;
+    const put = (cell) => {
+      world.blocks[place(cell)] = COBBLE;
+      adjust(world, COBBLE, -1);
+    };
+    const end = (reason) => {
+      if (world.job?.status !== 'running') return;
+      const count = placed.length;
+      for (let n = 0; n < extra; n++) put(order[count + n]);
+      if (continues) {
+        const endedAt = clock.now;
+        const next = order[count];
+        Object.defineProperty(world.blocks, place(next), {
+          enumerable: true,
+          get: () => (clock.now - endedAt >= 3000 ? COBBLE : 'minecraft:air'),
+        });
+      }
+      const progress = buildMessages.interrupted({
+        placed: count,
+        count: order.length,
+        block: COBBLE,
+        remaining: order.slice(count),
+      });
+      world.job = { status: 'cancelled', message: said ? said(reason, progress) : `${reason} ${progress}`, placed };
+      fail(new Error(reason));
+    };
+    return {
+      build: async (_action, { onProgress }) => {
+        world.mode = 'agent';
+        for (const cell of order.slice(0, 3)) {
+          put(cell);
+          placed.push({ x: cell.x, y: cell.y, z: cell.z });
+        }
+        world.job = { status: 'running', message: buildMessages.progress(3, order.length, COBBLE) };
+        const interrupted = new Promise((_resolve, reject) => {
+          fail = reject;
+        });
+        onProgress(world.job);
+        return interrupted;
+      },
+      cancel: async () => end('Cancelled by agent.'),
+      cli: (args) => {
+        if (args[0] !== 'stop') return undefined;
+        if (manual) world.mode = 'manual';
+        end('Emergency stop requested.');
+        return { code: 0, stdout: '{"ok":true}', stderr: '' };
+      },
+    };
+  };
+}
+
+test('build-cancel and build-stop pass when the job counts what the server shows and the rest stays empty', async () => {
+  for (const [id, backend] of [
+    ['build-cancel', 'bot'],
+    ['build-stop', 'bot'],
+    ['build-cancel', 'fabric'],
+    ['build-stop', 'fabric'],
+  ]) {
+    const record = await runBuildScenario(id, interruptedBuild(), { backend });
+    assert.equal(record.status, 'pass', `${id} ${backend}: ${JSON.stringify(failedChecks(record))}`);
+    assert.deepEqual(record.observations.settled.server.inventory, { [COBBLE]: 9 });
+    assert.match(
+      record.observations.settled.job.message,
+      new RegExp(
+        `^${id === 'build-cancel' ? 'Cancelled by agent' : 'Emergency stop requested'}\\. Placed 3 of 12 cobblestone\\. 9 cells left: \\d+ -60 2, \\d+ -60 2, \\d+ -60 2, \\d+ -60 2 and 5 more\\.$`,
+      ),
+    );
+  }
+});
+
+test('build-cancel and build-stop fail when the build goes on, miscounts or hides its progress', async () => {
+  assert.deepEqual(failedChecks(await runBuildScenario('build-cancel', interruptedBuild({ extra: 1 }))), [
+    'the job message is the reason followed by the placed count the server shows and the cells left',
+    "the job's placed cells are the ones the server shows, in order",
+  ]);
+  assert.deepEqual(failedChecks(await runBuildScenario('build-stop', interruptedBuild({ continues: true }))), [
+    'nothing more was placed or broken after the interrupt',
+  ]);
+  assert.deepEqual(failedChecks(await runBuildScenario('build-stop', interruptedBuild({ said: (reason) => reason }))), [
+    'the job message is the reason followed by the placed count the server shows and the cells left',
+  ]);
+  assert.deepEqual(failedChecks(await runBuildScenario('build-stop', interruptedBuild({ manual: false }))), [
+    'emergency stop returned control (mode manual)',
+  ]);
+  // The build finished before the interrupt could land: nothing was interrupted.
+  const early = await runBuildScenario('build-cancel', builds());
   assert.equal(early.status, 'fail');
   assert.ok(failedChecks(early).includes('job cancelled, not failed or completed'));
 });

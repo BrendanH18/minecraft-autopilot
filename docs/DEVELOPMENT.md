@@ -181,6 +181,19 @@ counted 448 moved. The crafting estimate matched the server's 39 chests.
 After the suspended CLI resumed, control stayed manual and independent reads
 five seconds apart matched. The packaged launcher checks remain open.
 
+**Build pre-checks (12 December 2026).** On Minecraft 1.21.1 in Boat (Node
+24.22.1, Java 21.0.13.1), the eight `build-*` runner scenarios passed on
+Mineflayer 4.39.0 and on the Fabric development client, each cell checked
+against the server with `execute if block`: a floor, a wall placed bottom layer
+first, a bridge supported sideways, the three refusals (an occupied cell, too
+few blocks, a floating cell) with the world unchanged, and cancel and stop
+part-way, where the job's placed count matched the server and every other cell
+stayed air. The five build takeover items (`f8-build`, `menu-build`,
+`stop-build`, `cancel-build`, `expiry-build`) passed on the development client.
+`craft-bootstrap` and `smelt-exact` passed again on both backends. No model was
+involved. Build has no release gate; the real-model run and a normal launcher
+session are still open.
+
 **Smelt pre-checks (12 December 2026).** On Minecraft 1.21.1 in Boat (Node
 24.22.1, Java 21.0.13.1), the eight `smelt-*` runner scenarios passed on
 Mineflayer 4.39.0 and on the Fabric development client, checked against server

@@ -20,6 +20,10 @@ const CHARCOAL = 'minecraft:charcoal';
 // One smelt for every smelt scenario: three charcoal from six held oak logs. Three are the input, two the fuel (a log
 // burns for one and a half items) and one stays in the inventory. Each item takes the furnace 10 s.
 export const SMELT = Object.freeze({ item: 'charcoal', count: 3, logs: 6, fuel: 2 });
+// One build for every build scenario: an 8 by 2 cobblestone wall whose corner is two blocks east of the start, with
+// exactly the 16 cobblestone it needs held. Each placement is held 20 ticks, so the wall takes about 16 s.
+export const BUILD = Object.freeze({ block: 'cobblestone', width: 8, height: 2, held: 16 });
+const AIR = 'minecraft:air';
 const RETURNING = /returning to where collection started/;
 const ESCAPING = /trying to get free/;
 const GOAL = 'Walk east along the lane.';
@@ -45,7 +49,9 @@ const RELEASE_TAKEOVER = {
   dimension:
     'RELEASE.md: "Validate cobblestone with a pickaxe, hostile observations, and release on dimension change." (release on dimension change)',
   smelt: 'RELEASE.md has no box for this: smelt is experimental and outside the v0.1.0 release gates.',
+  build: 'RELEASE.md has no box for this: build is experimental and outside the v0.1.0 release gates.',
 };
+const EXPERIMENTAL = new Set(['smelt', 'build']);
 
 const at = (o, dx, y, dz) => `${o.x + dx} ${y} ${o.z + dz}`;
 const point = (o, dx, y, dz) => ({ x: o.x + dx, y, z: o.z + dz });
@@ -53,7 +59,8 @@ const center = (p) => ({ x: p.x + 0.5, y: p.y, z: p.z + 0.5 });
 
 /**
  * The fixture for one scenario: a cleared 64-block lane with a start, a walk target 40 blocks east, and what the
- * activity needs (trees, two sand blocks, a double chest, a crafting table, a furnace, food, or a Nether landing pad).
+ * activity needs (trees, two sand blocks, a double chest, a crafting table, a furnace, the empty cells of a wall, food,
+ * or a Nether landing pad).
  */
 export function takeoverPlan({ bot, lane }, fixture, { stacks = STACKS, planks = 64 } = {}) {
   const o = laneOrigin(lane);
@@ -181,6 +188,15 @@ export function takeoverPlan({ bot, lane }, fixture, { stacks = STACKS, planks =
       plan.reads.push(`data get block ${chest.x} ${chest.y} ${chest.z} Items`);
       plan.prepare.push(`give ${bot} ${LOG} ${SMELT.logs}`);
       break;
+    case 'wall':
+      // The empty cells of an 8 by 2 wall two blocks east, on the lane's ground, and the cobblestone for them.
+      plan.points.corner = point(o, 2, STAND, 0);
+      plan.points.cells = Array.from({ length: BUILD.height }, (_, dy) =>
+        Array.from({ length: BUILD.width }, (_, dx) => point(o, 2 + dx, STAND + dy, 0)),
+      ).flat();
+      plan.reads.push(...plan.points.cells.map(({ x, y, z }) => `execute if block ${x} ${y} ${z} ${COBBLESTONE}`));
+      plan.prepare.push(`give ${bot} ${COBBLESTONE} ${BUILD.held}`);
+      break;
     default:
       throw new Error(`Unknown takeover fixture ${fixture}.`);
   }
@@ -190,6 +206,8 @@ export function takeoverPlan({ bot, lane }, fixture, { stacks = STACKS, planks =
   return plan;
 }
 
+const BUILD_TEXT = (plan) =>
+  `bridge: build ${BUILD.block} wall ${BUILD.width} ${BUILD.height} at ${plan.points.corner.x} ${plan.points.corner.y} ${plan.points.corner.z} (${BUILD.width * BUILD.height} empty cells two blocks east) with exactly ${BUILD.held} cobblestone held`;
 const SMELT_TEXT = `bridge: smelt ${SMELT.item} ${SMELT.count} with ${SMELT.logs} oak logs held (${SMELT.count} to smelt, ${SMELT.fuel} as fuel) and an empty furnace two blocks east`;
 // What each activity starts, and when it has reached the point the checklist interrupts.
 const ACTIVITIES = {
@@ -230,6 +248,7 @@ const ACTIVITIES = {
   'craft-grid': { text: () => 'bridge: craft oak_planks 64 from 16 held logs (inventory grid)' },
   smelt: { text: () => SMELT_TEXT },
   'smelt-loaded': { text: () => SMELT_TEXT },
+  build: { text: BUILD_TEXT },
   wait: { text: () => 'bridge: wait 30' },
 };
 
@@ -251,6 +270,7 @@ const READY_TEXT = {
   'craft-grid': 'once the first planks are crafted',
   smelt: 'once the first charcoal is held (the furnace is smelting the second)',
   'smelt-loaded': 'once the job reports the furnace loaded ("Smelting 3 charcoal in the furnace at ...")',
+  build: 'once the job reports the first block in place ("Placed 1 of 16 cobblestone.")',
   wait: 'once the wait is running',
 };
 
@@ -460,7 +480,71 @@ const TABLE = [
     // A furnace takes 10 s for each item, so three outlast the 8 s lease.
     expiryCommand: ['smelt', SMELT.item, String(SMELT.count)],
   },
+  // Build (experimental). The storage pacing also holds each placement 20 ticks, so the 16-block wall takes about 16 s:
+  // every interruption lands after the first block with most of the wall still to place, and it outlasts the lease.
+  // Lanes 120 to 124 sit between the smelt (110 to 117) and build (130 and up) scenarios' lanes.
+  {
+    id: 'f8-build',
+    lane: 120,
+    fixture: 'wall',
+    activity: 'build',
+    trigger: 'f8',
+    release: 'build',
+    storageStepDelayTicks: STORAGE_STEP_DELAY_TICKS,
+  },
+  {
+    id: 'menu-build',
+    lane: 121,
+    fixture: 'wall',
+    activity: 'build',
+    trigger: 'escape',
+    close: true,
+    release: 'build',
+    storageStepDelayTicks: STORAGE_STEP_DELAY_TICKS,
+  },
+  {
+    id: 'stop-build',
+    lane: 122,
+    fixture: 'wall',
+    activity: 'build',
+    trigger: 'stop',
+    release: 'build',
+    storageStepDelayTicks: STORAGE_STEP_DELAY_TICKS,
+  },
+  {
+    id: 'cancel-build',
+    lane: 123,
+    fixture: 'wall',
+    activity: 'build',
+    trigger: 'cancel',
+    release: 'build',
+    storageStepDelayTicks: STORAGE_STEP_DELAY_TICKS,
+  },
+  {
+    id: 'expiry-build',
+    lane: 124,
+    fixture: 'wall',
+    activity: 'build',
+    trigger: 'suspend',
+    release: 'build',
+    storageStepDelayTicks: STORAGE_STEP_DELAY_TICKS,
+    expiryCommand: (plan) => [
+      'build',
+      BUILD.block,
+      'wall',
+      String(BUILD.width),
+      String(BUILD.height),
+      '--at',
+      String(plan.points.corner.x),
+      String(plan.points.corner.y),
+      String(plan.points.corner.z),
+    ],
+  },
 ];
+
+/** The CLI command an expiry item runs; a build's names the lane's wall corner. */
+const expiryCommand = (spec, plan) =>
+  typeof spec.expiryCommand === 'function' ? spec.expiryCommand(plan) : spec.expiryCommand;
 
 /** Checklist items the runner leaves to a person, and why. */
 export const NOT_SCRIPTED = Object.freeze({});
@@ -497,6 +581,15 @@ const SMELT_EXPECT = [
   'independently: once the furnace has finished another item on its own, that item is still in the furnace, the inventory is unchanged and control is as the transition left it',
 ];
 
+const BUILD_STEPS = [
+  'at every independent read: player Inventory and `execute if block` (cobblestone, else air) for each of the 16 wall cells',
+];
+
+const BUILD_EXPECT = [
+  'the job message ends with "Placed K of 16 cobblestone. 16-K cells left: ..." (the first four cells left named), and the job lists the K placed cells',
+  'independently: exactly the K listed cells hold cobblestone, every other wall cell is air, and 16-K cobblestone are still held, at both reads after the transition',
+];
+
 const lifecycleById = new Map(LIFECYCLE_SCENARIOS.map((scenario) => [scenario.id, scenario]));
 
 function heldSteps(spec, plan) {
@@ -519,7 +612,7 @@ function heldSteps(spec, plan) {
 
 const activityText = (spec, plan) =>
   spec.expiryCommand
-    ? `second process: mc-agent ${spec.expiryCommand.join(' ')}`
+    ? `second process: mc-agent ${expiryCommand(spec, plan).join(' ')}`
     : ACTIVITIES[spec.activity].text(plan, spec);
 
 function steps(spec, plan) {
@@ -529,7 +622,9 @@ function steps(spec, plan) {
   const lines = [activity, `${READY_TEXT[spec.activity]}: ${trigger}`];
   if (spec.storageStepDelayTicks)
     lines.unshift(
-      `client JVM: -Dminecraftagent.storageStepDelayTicks=${spec.storageStepDelayTicks} (each storage screen stays open ${spec.storageStepDelayTicks} ticks before its stack moves)`,
+      spec.fixture === 'wall'
+        ? `client JVM: -Dminecraftagent.storageStepDelayTicks=${spec.storageStepDelayTicks} (the same pacing holds each build placement ${spec.storageStepDelayTicks} ticks)`
+        : `client JVM: -Dminecraftagent.storageStepDelayTicks=${spec.storageStepDelayTicks} (each storage screen stays open ${spec.storageStepDelayTicks} ticks before its stack moves)`,
     );
   if (spec.close)
     lines.push(
@@ -552,6 +647,7 @@ function steps(spec, plan) {
   }
   if (next.refused) lines.push('a new session must be refused while the player cannot play');
   if (spec.fixture === 'furnace') lines.push(...SMELT_STEPS);
+  if (spec.fixture === 'wall') lines.push(...BUILD_STEPS);
   if (spec.trigger === 'kick') lines.push(...REJOIN_STEPS);
   if (next.lease === 'same') lines.push('the same lease then runs wait 1');
   else lines.push('only then: a new, explicitly started session runs wait 1');
@@ -573,8 +669,8 @@ export const takeoverScenarios = TABLE.map((spec, index) => {
     lifecycle: spec.id,
     spec,
     ...(spec.storageStepDelayTicks && { storageStepDelayTicks: spec.storageStepDelayTicks }),
-    // Smelt is outside the release gates: a suite runs its items only with `--experimental`.
-    ...(spec.release === 'smelt' && { experimental: true }),
+    // Smelt and build are outside the release gates: a suite runs their items only with `--experimental`.
+    ...(EXPERIMENTAL.has(spec.release) && { experimental: true }),
     release: [RELEASE_TAKEOVER[spec.release]],
     plan: (input) => ({ ...takeoverPlan(input, spec.fixture, spec), bot: input.bot }),
     during: (plan) => TRIGGERS[spec.trigger].during?.(plan) ?? [],
@@ -584,6 +680,7 @@ export const takeoverScenarios = TABLE.map((spec, index) => {
       ...lifecycle.expect.halts.map((halt) => `independently: ${HALTS[halt].observe}`),
       ...(spec.trigger === 'kick' ? REJOIN_EXPECT : []),
       ...(spec.fixture === 'furnace' ? SMELT_EXPECT : []),
+      ...(spec.fixture === 'wall' ? BUILD_EXPECT : []),
     ],
     run: (ctx, plan) =>
       spec.trigger === 'stop-held' ? runHeldStop(ctx, plan, spec, lifecycle) : runTakeover(ctx, plan, spec, lifecycle),
@@ -640,6 +737,17 @@ async function reads(ctx, plan, halts, { offline = false } = {}) {
   if (halts.includes('deposit') || halts.includes('withdraw'))
     out.containers = await Promise.all(plan.containers.map(async (c) => itemTotals(await ctx.server.items(c))));
   if (halts.includes('smelting')) out.furnace = furnaceSlots(await ctx.server.items(plan.points.furnace));
+  if (halts.includes('building')) {
+    out.wall = [];
+    for (const cell of plan.points.cells)
+      out.wall.push(
+        (await ctx.server.testBlock(cell, COBBLESTONE))
+          ? 'cobblestone'
+          : (await ctx.server.testBlock(cell, AIR))
+            ? 'air'
+            : 'other',
+      );
+  }
   return out;
 }
 
@@ -686,6 +794,13 @@ function checkHalts(ctx, halts, first, last, baseline, { offline }) {
         first.containers.every((items, index) => sameTotals(items, last.containers[index])),
         { first: first.containers, last: last.containers },
       );
+    else if (halt === 'building')
+      ctx.check(
+        name,
+        JSON.stringify(first.wall) === JSON.stringify(last.wall) &&
+          (first.inventory[COBBLESTONE] ?? 0) === (last.inventory[COBBLESTONE] ?? 0),
+        { first: first.wall, last: last.wall, held: [first.inventory[COBBLESTONE], last.inventory[COBBLESTONE]] },
+      );
   }
 }
 
@@ -712,12 +827,15 @@ async function lowerFood(ctx, plan, target) {
 function expiryProgress(type, inventory) {
   if (type === 'craft') return inventory[CHEST] ?? 0;
   if (type === 'smelt') return inventory[CHARCOAL] ?? 0;
+  if (type === 'build') return BUILD.held - (inventory[COBBLESTONE] ?? 0);
   const logs = inventory[LOG] ?? 0;
   return type === 'deposit' ? EXPIRY_STACKS * 64 - logs : logs;
 }
-const expiryTotal = (type) => (type === 'craft' ? 64 : type === 'smelt' ? SMELT.count : EXPIRY_STACKS * 64);
+const expiryTotal = (type) => ({ craft: 64, smelt: SMELT.count, build: BUILD.held })[type] ?? EXPIRY_STACKS * 64;
 
 const SMELT_LOADED = /^Smelting \d+ \w+ in the furnace at /;
+// A running build's progress: how many blocks the server has shown.
+const BUILD_PROGRESS = /^Placed (\d+) of (\d+) \w+\.$/;
 
 /** Starts the activity; returns the handle the trigger and checks use. */
 async function startActivity(ctx, plan, spec, session) {
@@ -810,8 +928,9 @@ async function startActivity(ctx, plan, spec, session) {
     };
   }
   if (spec.expiryCommand) {
-    const [type] = spec.expiryCommand;
-    const cli = ctx.cli.start(spec.expiryCommand);
+    const command = expiryCommand(spec, plan);
+    const [type] = command;
+    const cli = ctx.cli.start(command);
     session.cleanups.push(() => cli.stop());
     return {
       cli,
@@ -844,6 +963,14 @@ async function startActivity(ctx, plan, spec, session) {
     'craft-grid': { type: 'craft', item: 'oak_planks', count: 64 },
     smelt: { type: 'smelt', item: SMELT.item, count: SMELT.count },
     'smelt-loaded': { type: 'smelt', item: SMELT.item, count: SMELT.count },
+    build: plan.points.corner && {
+      type: 'build',
+      block: BUILD.block,
+      shape: 'wall',
+      ...plan.points.corner,
+      width: BUILD.width,
+      height: BUILD.height,
+    },
     wait: { type: 'wait', seconds: 30 },
   };
   const action = actions[activity];
@@ -869,6 +996,7 @@ async function startActivity(ctx, plan, spec, session) {
     'craft-grid': (state) => held(state, PLANKS) >= 4,
     smelt: (state) => held(state, CHARCOAL) >= 1,
     'smelt-loaded': (state) => SMELT_LOADED.test(state.job?.message ?? ''),
+    build: (state) => Number(BUILD_PROGRESS.exec(state.job?.message ?? '')?.[1] ?? 0) >= 1,
     wait: () => true,
   }[activity];
   const timeoutMs = activity.startsWith('collect') ? 120_000 : 60_000;
@@ -1298,6 +1426,69 @@ async function smeltChecks(ctx, plan, expect, { jobId, baseline, first, last, st
   );
 }
 
+// An interrupted build's report: the progress, then the cells left (the first four named).
+const BUILD_REPORT = /Placed (\d+) of (\d+) (\w+)\.(?: (\d+) cells? left: (.+?)(?: and (\d+) more)?\.)?$/;
+const cellKey = ({ x, y, z }) => `${x} ${y} ${z}`;
+
+/**
+ * An interrupted build: the job message and the job's `placed` say how many blocks went in and where, and the server
+ * agrees cell by cell at both reads: exactly those cells hold cobblestone, the rest are air, and the rest is held.
+ */
+function buildChecks(ctx, plan, { jobId, baseline, first, last, state }) {
+  const { cells } = plan.points;
+  ctx.check(
+    `independently: the build started with every wall cell air and exactly ${BUILD.held} cobblestone held`,
+    baseline.wall.every((cell) => cell === 'air') && sameTotals(baseline.inventory, { [COBBLESTONE]: BUILD.held }),
+    { baseline },
+  );
+  const job = state.job?.id === jobId ? state.job : null;
+  const message = job?.message ?? '';
+  const report = BUILD_REPORT.exec(message);
+  const placed = Number(report?.[1]);
+  const left = cells.length - placed;
+  const named = report?.[5]?.split(', ') ?? [];
+  ctx.check(
+    'the job message reports the interrupted progress and names the cells left',
+    !!report &&
+      Number(report[2]) === cells.length &&
+      report[3] === BUILD.block &&
+      placed >= 1 &&
+      placed < cells.length &&
+      Number(report[4]) === left &&
+      named.length === Math.min(4, left) &&
+      Number(report[6] ?? 0) === left - named.length,
+    { message },
+  );
+  const listed = Array.isArray(job?.placed) ? job.placed.map(cellKey) : null;
+  const holding = (read) => cells.filter((_, index) => read.wall[index] === 'cobblestone').map(cellKey);
+  ctx.check(
+    'the job lists exactly the placed cells, all of them wall cells',
+    !!listed &&
+      listed.length === placed &&
+      new Set(listed).size === placed &&
+      listed.every((key) => cells.some((cell) => cellKey(cell) === key)),
+    { placed: job?.placed ?? null },
+  );
+  const agrees = (read) =>
+    !!listed &&
+    JSON.stringify(holding(read).sort()) === JSON.stringify([...listed].sort()) &&
+    read.wall.every((cell) => cell === 'cobblestone' || cell === 'air') &&
+    (read.inventory[COBBLESTONE] ?? 0) === BUILD.held - placed;
+  ctx.check(
+    'independently: exactly the reported cells hold cobblestone, every other wall cell is air (the named cells left among them), and the rest is still held',
+    !!report &&
+      agrees(first) &&
+      agrees(last) &&
+      named.every((key) => cells.some((cell, index) => cellKey(cell) === key && last.wall[index] === 'air')),
+    {
+      reported: placed,
+      listed,
+      first: { wall: first.wall, held: first.inventory[COBBLESTONE] },
+      last: { wall: last.wall, held: last.inventory[COBBLESTONE] },
+    },
+  );
+}
+
 /** One scripted checklist item: start → reach the interrupt point → transition → independent halts → next session. */
 async function runTakeover(ctx, plan, spec, lifecycle) {
   const { expect } = lifecycle;
@@ -1409,6 +1600,7 @@ async function runTakeover(ctx, plan, spec, lifecycle) {
     const stateFirst = await ctx.bridge.observe();
     if (spec.expiryCommand) {
       if (spec.fixture === 'furnace') await checkExpiryJob(ctx, 'smelt', jobId, stateFirst);
+      else if (spec.fixture === 'wall') await checkExpiryJob(ctx, 'build', jobId, stateFirst);
       else await checkExpiry(ctx, spec.expiryCommand[0], jobId, baseline, first, stateFirst);
       outcome = await ctx.step('SIGCONT the interrupted CLI after lease expiry', async () => {
         const resumed = handle.cli.resume();
@@ -1488,6 +1680,7 @@ async function runTakeover(ctx, plan, spec, lifecycle) {
     }
     checkHalts(ctx, expect.halts, first, last, baseline, { offline });
     if (spec.fixture === 'furnace') await smeltChecks(ctx, plan, expect, { jobId, baseline, first, last, state });
+    if (spec.fixture === 'wall') buildChecks(ctx, plan, { jobId, baseline, first, last, state });
     ctx.check('no stopping window (stopping is false)', state.stopping === false, { stopping: state.stopping });
     if (spec.trigger === 'teleport')
       ctx.check(
