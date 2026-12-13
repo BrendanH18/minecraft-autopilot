@@ -549,8 +549,9 @@ suggestion is available and the observed state is unchanged. The model still cho
 the action. This never adds to the actions you allowed.
 
 For a single matching collection and deposit, optionally with a return home, the
-planner waits for the full net gain before offering the delivery. It refuses a
-transfer of that item that would take the inventory below the starting count,
+planner waits for the full net gain before delivering that item. It can deposit
+other items first to make room. It refuses a transfer of the gathered item that
+would take the inventory below the starting count,
 including a deposit with no count that would take everything. Different quotas and
 additional criteria can require other sequences. Explicit `--store-when-full`
 recovery can still deposit all held stacks during collection, including starting stock.
