@@ -43,6 +43,7 @@ import {
 import {
   parseOptions,
   buildPlan,
+  createContext,
   formatPlan,
   runAcceptance,
   runScenario,
@@ -57,6 +58,30 @@ import { buildMessages } from '../src/building.js';
 
 const LOG_PREFIX = '[12:34:56] [Server thread/INFO]: ';
 const BOT = 'LiveBot';
+
+test('takeover handles stay usable but their credentials never enter the saved scenario details', async () => {
+  const record = { steps: [], observations: {}, checks: [] };
+  const ctx = createContext({ record, options: { account: BOT }, deps: { now: () => 0 } });
+  const handle = {
+    adapter: { config: { token: 'private-token' }, leaseId: 'private-lease' },
+    child: { spawnargs: ['private-argument'] },
+    job: { status: 'running' },
+  };
+  const active = await ctx.step('start', () => handle);
+  assert.equal(active, handle);
+  assert.equal(active.adapter.config.token, 'private-token');
+  assert.deepEqual(record.steps[0].detail, { job: { status: 'running' } });
+  ctx.note('ticket', 'private-ticket');
+  ctx.note('large', { config: active.adapter.config, lease: 'private-lease', message: 'x'.repeat(5000) });
+  ctx.check('stopped', true, {
+    next: { leaseId: 'private-lease', status: 'manual' },
+    approvalCode: 'private-code',
+    startWith: '--run --approve private-code',
+  });
+  assert.match(record.observations.large, /x+…$/);
+  assert.equal(record.checks[0].next.status, 'manual');
+  assert.doesNotMatch(JSON.stringify(record), /private-/);
+});
 
 test('SNBT parser reads realistic 1.21.1 data get values', () => {
   assert.deepEqual(

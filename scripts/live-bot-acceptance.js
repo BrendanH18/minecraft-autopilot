@@ -381,13 +381,16 @@ export function formatPlan(plan) {
   return lines.join('\n');
 }
 
+// Takeover steps return live handles so the scenario can interrupt them. Keep the handles,
+// bridge credentials and one-use codes out of the report, including truncated JSON.
+const privateFields = new Set(['adapter', 'child', 'token', 'lease', 'leaseId', 'ticket', 'approvalCode', 'startWith']);
 const compact = (value) => {
   if (value === undefined) return undefined;
   try {
-    const text = JSON.stringify(value);
+    const text = JSON.stringify(value, (key, part) => (privateFields.has(key) ? undefined : part));
     return text.length <= 4000 ? JSON.parse(text) : `${text.slice(0, 4000)}…`;
   } catch {
-    return String(value);
+    return '[unserializable]';
   }
 };
 
@@ -423,7 +426,7 @@ export function createContext({ record, options, serverConsole, bridge, deps, si
       }
     },
     note(key, value) {
-      record.observations[key] = compact(value);
+      if (!privateFields.has(key)) record.observations[key] = compact(value);
     },
     check(name, pass, detail = {}) {
       const report = compact(detail);
