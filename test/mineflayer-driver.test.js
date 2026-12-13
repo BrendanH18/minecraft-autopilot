@@ -1893,6 +1893,16 @@ function restrictTask(driver, options = {}) {
   driver.setControlled(true, { home: { x: 0, y: 64, z: 0 }, radius: 16, protect: [], ...options });
 }
 
+function oakPlot(bot, logs, { floor = 63, leaves = () => false } = {}) {
+  bot.blockAt = (position) => {
+    let name = 'air';
+    if (position.y <= floor) name = 'dirt';
+    else if (logs.some((p) => p.equals(position))) name = 'oak_log';
+    else if (leaves(position)) name = 'oak_leaves';
+    return { position, type: bot.registry.blocksByName[name].id, boundingBox: name === 'air' ? 'empty' : 'block' };
+  };
+}
+
 test('task harvest only tries unprotected marked logs and never digs under the player or to walk', async (t) => {
   const { driver, bot, controller, movements } = collectionFixture(t, { material: 'oak_log' });
   const min = { x: 0, y: 63, z: 0 };
@@ -1902,10 +1912,14 @@ test('task harvest only tries unprotected marked logs and never digs under the p
   const dig = bot.dig;
   bot.pathfinder.goto = async (goal) => {
     assert.equal(movements().canDig, false);
-    bot.entity.position = new Vec3(goal.x, goal.y, goal.z);
+    const { x, y, z } = goal.goals?.[0] ?? goal;
+    bot.entity.position = new Vec3(x, y, z);
   };
-  const blockAt = bot.blockAt;
-  bot.blockAt = (p) => ({ ...blockAt(p), position: p });
+  oakPlot(
+    bot,
+    [0, 1, 2].map((x) => new Vec3(x, 63, 0)),
+    { floor: 62 },
+  );
   bot.findBlocks = () => assert.fail('must not search outside the marked plot');
   bot.dig = async (block) => {
     assert.equal(movements().canDig, false);
@@ -1917,6 +1931,171 @@ test('task harvest only tries unprotected marked logs and never digs under the p
     { signal: controller.signal, onProgress() {} },
   );
   assert.deepEqual(touched, [2]);
+});
+
+test('a plot cut needs a pickup route even when an axe can reach the trunk', async (t) => {
+  const { driver, bot, controller, movements, digs } = collectionFixture(t, { material: 'oak_log' });
+  restrictTask(driver, { plot: { min: { x: 2, y: 64, z: 0 }, max: { x: 6, y: 67, z: 0 } } });
+  // The first oak has leaves at head height on every side. The next has an opening
+  // but the route is blocked. Only the high log over open ground can be picked up.
+  const logs = [new Vec3(2, 64, 0), new Vec3(3, 64, 0), new Vec3(6, 67, 0)];
+  oakPlot(bot, logs, { leaves: (p) => p.y === 65 && Math.abs(p.x - 2) + Math.abs(p.z) === 1 });
+  const visited = [];
+  bot.pathfinder.goto = async (goal) => {
+    assert.equal(movements().canDig, false);
+    const { x, y, z } = goal.goals?.[0] ?? goal;
+    visited.push([x, y]);
+    if (x === 4) throw new Error('NoPath');
+    bot.entity.position = new Vec3(x + 0.5, y, z + 0.5);
+  };
+  const dig = bot.dig;
+  bot.dig = async (block) => {
+    assert.ok(block.position.equals(logs[2]));
+    await dig();
+  };
+  await driver.execute(
+    { type: 'collect', block: 'minecraft:oak_log', count: 1 },
+    { signal: controller.signal, onProgress() {} },
+  );
+  assert.equal(digs.length, 1);
+  assert.deepEqual(visited.slice(0, 2), [
+    [4, 64],
+    [6, 64],
+  ]);
+  assert.equal(visited.at(-1)[0], 0);
+});
+
+test('a watched plot approach retries a slow path and rechecks the upper log after the lower one falls', async (t) => {
+  const { driver, bot, controller } = collectionFixture(t, { material: 'oak_log' });
+  const trunk = [new Vec3(12, 64, 0), new Vec3(12, 65, 0)];
+  restrictTask(driver, { plot: { min: trunk[0], max: trunk[1] } });
+  // The upper block is closer from this ledge, but has no supported neighbour at its height.
+  bot.entity.position = new Vec3(0, 65, 0);
+  oakPlot(bot, trunk);
+  const dig = bot.dig;
+  const cuts = [];
+  bot.dig = async ({ position }) => {
+    assert.ok(position.equals(trunk.shift()));
+    cuts.push(position.y);
+    await dig();
+  };
+  let attempts = 0;
+  bot.pathfinder.goto = async (goal) => {
+    if (goal.goals) {
+      attempts++;
+      if (attempts === 1) throw new Error('Took to long to decide path');
+    }
+    const { x, y, z } = goal.goals?.[0] ?? goal;
+    bot.entity.position = new Vec3(x, y, z);
+  };
+  await driver.execute(
+    { type: 'collect', block: 'minecraft:oak_log', count: 2 },
+    { signal: controller.signal, onProgress() {} },
+  );
+  assert.ok(attempts >= 2);
+  assert.deepEqual(cuts, [64, 65]);
+});
+
+test('cancelling a watched approach stops the plot harvest before the first dig', async (t) => {
+  const { driver, bot, controller, digs } = collectionFixture(t, { material: 'oak_log' });
+  const target = new Vec3(12, 64, 0);
+  restrictTask(driver, { plot: { min: target, max: target } });
+  oakPlot(bot, [target]);
+  let attempts = 0;
+  bot.pathfinder.goto = async () => {
+    attempts++;
+    controller.abort(new Error('Player took control.'));
+  };
+  await assert.rejects(
+    driver.execute(
+      { type: 'collect', block: 'minecraft:oak_log', count: 1 },
+      { signal: controller.signal, onProgress() {} },
+    ),
+    /Player took control/,
+  );
+  assert.equal(attempts, 1);
+  assert.deepEqual(digs, []);
+});
+
+test('a plot harvest revisits late drops at cut sites without spending extra cuts', async (t) => {
+  const { driver, bot, controller, movements } = collectionFixture(t, { material: 'oak_log' });
+  const cell = (x) => new Vec3(x, 64, 0);
+  restrictTask(driver, {
+    plot: { min: cell(2), max: cell(10) },
+    protect: [{ min: cell(2), max: cell(2) }],
+  });
+  let cuts = 0,
+    held = 0,
+    seeking = false;
+  const followed = [];
+  const logs = [cell(3), cell(7)];
+  oakPlot(bot, logs);
+  bot.inventory.items = () => [{ name: 'oak_log', count: held, slot: 36 }];
+  bot.dig = async () => {
+    cuts++;
+    seeking = true;
+    logs.shift();
+  };
+  const drop = (x) => ({
+    id: x,
+    name: 'item',
+    position: cell(x).offset(0.4, 0, 0.4),
+    getDroppedItem: () => ({ name: 'oak_log' }),
+  });
+  // A drop can bounce one block outside the box. Skip the protected log at x=2
+  // and the distant one at x=10, even when the player has walked to the far edge.
+  driver.pickUpDrop = async () => {
+    bot.entity.position = cell(-15);
+    bot.entities = {
+      2: drop(2),
+      10: drop(10),
+      ...(cuts === 1 && { 4: { ...drop(4), position: cell(4).offset(0.4, 0, 1.4) } }),
+    };
+  };
+  bot.pathfinder.goto = async (goal) => {
+    assert.equal(movements().canDig, false);
+    if (goal.x && seeking) followed.push(goal.x);
+    bot.entity.position = goal.goals ? cell(2) : new Vec3(goal.x, goal.y, goal.z);
+    if (goal.x === 4 && seeking && cuts === 1) {
+      held++;
+      delete bot.entities[4];
+    }
+  };
+  const collect = () =>
+    driver.execute(
+      { type: 'collect', block: 'minecraft:oak_log', count: 1 },
+      { signal: controller.signal, onProgress() {} },
+    );
+  await collect();
+  assert.equal(held, 1);
+  assert.equal(cuts, 1);
+  seeking = false;
+  logs.unshift(cell(3));
+  await assert.rejects(collect(), /Gathered 0 of 1 new oak log\..*cut limit/);
+  assert.equal(cuts, 2);
+  assert.deepEqual(followed, [4]);
+});
+
+test('a plot with no accessible pickup reports the shortfall without touching nearby loose logs', async (t) => {
+  const { driver, bot, controller, digs, trips } = collectionFixture(t, { material: 'oak_log', held: 4 });
+  const tree = new Vec3(3, 64, 0);
+  restrictTask(driver, { plot: { min: tree, max: tree } });
+  bot.blockAt = (p) => ({
+    type: bot.registry.blocksByName[p.equals(tree) ? 'oak_log' : 'oak_leaves'].id,
+    boundingBox: 'block',
+  });
+  bot.entities = {
+    4: { id: 4, name: 'item', position: tree.clone(), getDroppedItem: () => ({ name: 'oak_log' }) },
+  };
+  await assert.rejects(
+    driver.execute(
+      { type: 'collect', block: 'minecraft:oak_log', count: 8 },
+      { signal: controller.signal, onProgress() {} },
+    ),
+    /Gathered 0 of 8 new oak logs.*clear route under the leaves/,
+  );
+  assert.deepEqual(digs, []);
+  assert.deepEqual(trips, []);
 });
 
 test('bot rejects paths beyond the marked radius and stops immediately on displacement', (t) => {

@@ -28,6 +28,7 @@ const cases = [
   ['full', 'Gather and store 8 oak logs and return home'],
   ['hungry', 'Gather and store 8 oak logs and return home'],
   ['warm', 'Make 1 charcoal', 162],
+  ['trees', 'Gather and store 8 oak logs and return home', 163],
 ];
 
 function fixture({ bot, lane }, kind, goal) {
@@ -72,22 +73,45 @@ function fixture({ bot, lane }, kind, goal) {
     );
     reads.push(`data get block ${pos(near)} Items`);
   }
-  if (['logs', 'stack', 'blocked', 'full', 'hungry'].includes(kind)) {
-    const first = kind === 'hungry' ? 9 : 5;
-    const far = p(first + 7, 3, 1);
-    for (let dx = first; dx < first + 8; dx++)
-      for (let dy = 0; dy < 2; dy++) for (let dz = 0; dz < 4; dz++) plot.push(p(dx, dz, dy));
-    commands.push(
-      `fill ${pos(p(first))} ${pos(far)} ${log}`,
-      `setblock ${pos(outside)} ${log}`,
-      `setblock ${pos(protectedLog)} ${log}`,
-    );
+  if (['logs', 'stack', 'blocked', 'full', 'hungry', 'trees'].includes(kind)) {
+    let from = protectedLog,
+      far;
+    if (kind === 'trees') {
+      // The nearest oak has head-height leaves on every side. The two beyond it
+      // have enough clearance to reach their trunks and pick up all eight logs.
+      const leaves = 'minecraft:oak_leaves';
+      from = p(4, -7);
+      far = p(14, 7, 4);
+      for (const [dx, dz, height] of [
+        [7, 0, 1],
+        [12, -5, 2],
+        [12, 5, 2],
+      ]) {
+        commands.push(
+          `fill ${pos(p(dx - 2, dz - 2, height))} ${pos(p(dx + 2, dz + 2, 4))} ${leaves}[persistent=true]`,
+          `fill ${pos(p(dx, dz))} ${pos(p(dx, dz, 3))} ${log}`,
+        );
+        for (let dy = 0; dy < 4; dy++) {
+          const point = p(dx, dz, dy);
+          if (height === 1) cells.push({ point, expected: log });
+          else plot.push(point);
+        }
+      }
+      cells.push({ point: p(5, 0, 1), expected: leaves });
+    } else {
+      const first = kind === 'hungry' ? 9 : 5;
+      far = p(first + 7, 3, 1);
+      for (let dx = first; dx < first + 8; dx++)
+        for (let dy = 0; dy < 2; dy++) for (let dz = 0; dz < 4; dz++) plot.push(p(dx, dz, dy));
+      commands.push(`fill ${pos(p(first))} ${pos(far)} ${log}`);
+    }
+    commands.push(`setblock ${pos(outside)} ${log}`, `setblock ${pos(protectedLog)} ${log}`);
     if (kind === 'blocked') commands.push(`setblock ${pos(p(2, -1, 1))} minecraft:stone`);
     // The full stack must fit the task budget even without an axe.
     if (kind !== 'stack') prepare.push(`give ${bot} minecraft:iron_axe 1`);
     prepare.push(`give ${bot} ${log} 4`);
     if (kind === 'hungry') prepare.push(`give ${bot} minecraft:bread 8`);
-    args.push('--plot', `${key(protectedLog)}:${key(far)}`, '--protect', `${key(protectedLog)}:${key(protectedLog)}`);
+    args.push('--plot', `${key(from)}:${key(far)}`, '--protect', `${key(protectedLog)}:${key(protectedLog)}`);
     for (const point of [outside, protectedLog]) cells.push({ point, expected: log });
   } else if (kind === 'warm') {
     commands.push(`setblock ${pos(station)} minecraft:furnace[lit=true]{BurnTime:1600s}`);
@@ -148,7 +172,7 @@ async function verifyPlot(ctx, plan, quota) {
   );
   ctx.check(
     'the exact approved log count was broken with no spare oak drops',
-    logs === 64 - quota && air === quota && /^Test failed/.test(drops),
+    logs === plan.plot.length - quota && air === quota && /^Test failed/.test(drops),
     { logs, air, drops, quota },
   );
 }
@@ -235,7 +259,7 @@ async function run(ctx, plan) {
         'the blocked lid stops the task before collection',
         sameTotals(before, after) && /open|block|lid/i.test(result.reason),
       );
-    if (kind === 'logs' || kind === 'stack' || kind === 'hungry') {
+    if (kind === 'logs' || kind === 'stack' || kind === 'hungry' || kind === 'trees') {
       expected[log] += kind === 'stack' ? 64 : 8;
       ctx.check('new logs went into storage and existing inventory was kept', before[log] === after[log]);
     }
@@ -295,7 +319,7 @@ async function run(ctx, plan) {
 export const taskScenarios = cases.map(([kind, goal, lane], i) => ({
   id: `task-${kind}`,
   lane: lane ?? 150 + i,
-  title: `Bounded task: ${goal}${({ blocked: ' (blocked lid)', full: ' (full chest)', hungry: ' (starting hungry)' })[kind] ?? ''}`,
+  title: `Bounded task: ${goal}${({ blocked: ' (blocked lid)', full: ' (full chest)', hungry: ' (starting hungry)', trees: ' (low canopy)' })[kind] ?? ''}`,
   experimental: true,
   longRunning: ['guard-30m', 'stack', 'charcoal'].includes(kind),
   release: ['Experimental player task. No v0.1 release gate.'],
