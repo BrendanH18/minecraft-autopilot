@@ -142,7 +142,7 @@ npm run acceptance:bot -- --accept-eula --scenario task-logs --scenario task-sta
   --scenario task-rise --scenario task-crown --scenario task-stumps \
   --scenario task-tools --scenario task-charcoal --scenario task-warm \
   --scenario task-shed --scenario task-guard
-npm run acceptance:fabric -- --accept-eula --scenario task-panel --scenario task-panel-stop
+npm run acceptance:fabric -- --accept-eula --scenario task-panel --scenario task-panel-stop --scenario task-bank
 npm run acceptance:fabric -- --accept-eula --scenario fabric-store-model \
   --scenario fabric-store-model-blocked --scenario fabric-store-model-f8 \
   --model qwen3.5:4b --no-thinking
@@ -160,6 +160,8 @@ the player can gather them from below and that a leaf beside each stays intact.
 the chest, with their supports intact and no loose logs left behind.
 `task-stumps` starts beyond reach of eight logs flush with the ground.
 Only their top faces are exposed. The grass next to each must stay intact.
+In the Fabric-only `task-bank`, the upper log of each pair blocks the view
+from above. Reach the lower eight from downhill and leave all eight caps intact.
 `task-stack` starts without an axe and needs several minutes.
 A chest full of unstackable tools must stop work before the
 first log breaks. Starting hungry with bread must allow the player to eat,
