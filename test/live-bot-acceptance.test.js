@@ -3769,8 +3769,10 @@ test('player chores, panel and model trials stay opt-in and bound to their backe
   const all = ['--backend', 'fabric', '--all'];
   const ids = (flags) => parseOptions(flags).scenarios.map((s) => s.id);
   assert.ok(!ids(all).some((id) => id.startsWith('task-') || id.startsWith('fabric-store-model')));
-  const optIn = ids([...all, '--experimental']);
+  const fabric = parseOptions([...all, '--experimental']).scenarios;
+  const optIn = fabric.map(({ id }) => id);
   const fast = ids(['--fast', '--experimental']);
+  assert.equal(new Set(fabric.map(({ lane }) => lane)).size, fabric.length);
   for (const id of [
     'task-logs',
     'task-blocked',
@@ -3781,6 +3783,7 @@ test('player chores, panel and model trials stay opt-in and bound to their backe
     'task-shed',
     'task-warm',
     'task-trees',
+    'task-rise',
   ]) {
     assert.ok(optIn.includes(id));
     assert.ok(fast.includes(id));

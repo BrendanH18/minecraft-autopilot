@@ -139,7 +139,7 @@ trials changes release eligibility. For a full-duration watch add
 ```sh
 npm run acceptance:bot -- --accept-eula --scenario task-logs --scenario task-stack \
   --scenario task-blocked --scenario task-full --scenario task-hungry --scenario task-trees \
-  --scenario task-tools --scenario task-charcoal --scenario task-warm \
+  --scenario task-rise --scenario task-tools --scenario task-charcoal --scenario task-warm \
   --scenario task-shed --scenario task-guard
 npm run acceptance:fabric -- --accept-eula --scenario task-panel --scenario task-panel-stop
 npm run acceptance:fabric -- --accept-eula --scenario fabric-store-model \
@@ -153,6 +153,8 @@ container, protected and unmarked logs, stock spent, inventory, position and
 release. The log trials count every target block and check for leftover
 oak drops. `task-trees` puts a low canopy over the nearest trunk. Its four logs
 must stay intact while eight logs from two accessible trees reach the chest.
+`task-rise` puts eight logs on separate one-block rises. All eight must reach
+the chest, with their supports intact and no loose logs left behind.
 `task-stack` starts without an axe and needs several minutes.
 A chest full of unstackable tools must stop work before the
 first log breaks. Starting hungry with bread must allow the player to eat,

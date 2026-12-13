@@ -29,6 +29,7 @@ const cases = [
   ['hungry', 'Gather and store 8 oak logs and return home'],
   ['warm', 'Make 1 charcoal', 162],
   ['trees', 'Gather and store 8 oak logs and return home', 163],
+  ['rise', 'Gather and store 8 oak logs and return home', 164],
 ];
 
 function fixture({ bot, lane }, kind, goal) {
@@ -73,7 +74,7 @@ function fixture({ bot, lane }, kind, goal) {
     );
     reads.push(`data get block ${pos(near)} Items`);
   }
-  if (['logs', 'stack', 'blocked', 'full', 'hungry', 'trees'].includes(kind)) {
+  if (['logs', 'stack', 'blocked', 'full', 'hungry', 'trees', 'rise'].includes(kind)) {
     let from = protectedLog,
       far;
     if (kind === 'trees') {
@@ -98,6 +99,19 @@ function fixture({ bot, lane }, kind, goal) {
         }
       }
       cells.push({ point: p(5, 0, 1), expected: leaves });
+    } else if (kind === 'rise') {
+      // No standing block at the height of a log until it has been cut.
+      from = p(4, -2);
+      far = p(15, 2, 1);
+      for (const dx of [6, 9, 12, 15]) {
+        for (const dz of [-2, 2]) {
+          const base = p(dx, dz);
+          const top = p(dx, dz, 1);
+          commands.push(`setblock ${pos(base)} minecraft:stone`, `setblock ${pos(top)} ${log}`);
+          cells.push({ point: base, expected: 'minecraft:stone' });
+          plot.push(top);
+        }
+      }
     } else {
       const first = kind === 'hungry' ? 9 : 5;
       far = p(first + 7, 3, 1);
@@ -259,7 +273,7 @@ async function run(ctx, plan) {
         'the blocked lid stops the task before collection',
         sameTotals(before, after) && /open|block|lid/i.test(result.reason),
       );
-    if (kind === 'logs' || kind === 'stack' || kind === 'hungry' || kind === 'trees') {
+    if (['logs', 'stack', 'hungry', 'trees', 'rise'].includes(kind)) {
       expected[log] += kind === 'stack' ? 64 : 8;
       ctx.check('new logs went into storage and existing inventory was kept', before[log] === after[log]);
     }
@@ -319,7 +333,7 @@ async function run(ctx, plan) {
 export const taskScenarios = cases.map(([kind, goal, lane], i) => ({
   id: `task-${kind}`,
   lane: lane ?? 150 + i,
-  title: `Bounded task: ${goal}${({ blocked: ' (blocked lid)', full: ' (full chest)', hungry: ' (starting hungry)', trees: ' (low canopy)' })[kind] ?? ''}`,
+  title: `Bounded task: ${goal}${({ blocked: ' (blocked lid)', full: ' (full chest)', hungry: ' (starting hungry)', trees: ' (low canopy)', rise: ' (one-block rises)' })[kind] ?? ''}`,
   experimental: true,
   longRunning: ['guard-30m', 'stack', 'charcoal'].includes(kind),
   release: ['Experimental player task. No v0.1 release gate.'],
