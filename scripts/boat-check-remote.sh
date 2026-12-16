@@ -53,6 +53,25 @@ fi
 # Node 22.12+ and a full Java 21 JDK (java, javac, jar).
 node -e 'const [a, b] = process.versions.node.split(".").map(Number); process.exit(a > 22 || (a === 22 && b >= 12) ? 0 : 1)' \
     || { say "needs Node.js 22.12+, found $(node --version 2>/dev/null || echo none)"; exit 2; }
+# Keep npm's global-mode bootstrap inside this project's sandbox cache. The sfw
+# launcher manages the firewall binary separately, so record the running version.
+export PATH="$cache/sfw/bin:$PATH"
+if ! command -v sfw >/dev/null; then
+    say "bootstrapping Socket Firewall in the sandbox"
+    npm_config_prefix="$cache/sfw" npm_config_cache="$cache/npm-cache" npm install -g sfw
+fi
+sfw --version
+say "Socket Firewall Free covers public npm downloads. Gradle, apt, direct downloads and model registries are outside its coverage."
+# The image has a third-party apt source that sometimes fails to refresh. An apt index
+# error can use the previous lists. A failed firewall startup or package install must stop.
+install_system_packages() {
+    sfw sudo apt-get update -qq --allow-releaseinfo-change >/dev/null || {
+        local status=$?
+        [ "$status" -eq 100 ] || return "$status"
+        say "apt index refresh reported errors; using the available lists"
+    }
+    sfw sudo DEBIAN_FRONTEND=noninteractive NEEDRESTART_SUSPEND=1 apt-get install -y -qq "$@" >/dev/null
+}
 jdk21() {
     local home
     for home in "${JAVA_HOME:-}" /usr/lib/jvm/*; do
@@ -63,9 +82,7 @@ jdk21() {
 }
 if ! java_home=$(jdk21); then
     say "installing OpenJDK 21"
-    # The image has a third-party package source whose release info changes.
-    sudo apt-get update -qq --allow-releaseinfo-change >/dev/null || true
-    sudo DEBIAN_FRONTEND=noninteractive NEEDRESTART_SUSPEND=1 apt-get install -y -qq openjdk-21-jdk-headless >/dev/null
+    install_system_packages openjdk-21-jdk-headless
     java_home=$(jdk21) || { say "OpenJDK 21 didn't install"; exit 2; }
 fi
 export JAVA_HOME=$java_home PATH=$java_home/bin:$PATH
@@ -85,7 +102,7 @@ if [ -d "$cache/node_modules/$lock_key/node_modules" ]; then
     cp -a --reflink=auto "$cache/node_modules/$lock_key/node_modules" node_modules
 else
     say "package.json or package-lock.json changed, or no node_modules is cached; running npm ci"
-    npm ci --no-audit --no-fund --prefer-offline
+    sfw npm ci --no-audit --no-fund --prefer-offline
     find "$cache/node_modules" -mindepth 1 -maxdepth 1 -exec rm -rf {} +
     mkdir -p "$cache/node_modules/.incoming/$lock_key"
     cp -a --reflink=auto node_modules "$cache/node_modules/.incoming/$lock_key/"
@@ -106,9 +123,9 @@ server_jar=.gradle-user/caches/fabric-loom/1.21.1/minecraft-server.jar
 if [ "$(cat "$cache/setup-key" 2>/dev/null || true)" != "$setup_key" ] || [ ! -f "$server_jar" ] \
     || ! compgen -G '.deps/fabric-api-*.jar' >/dev/null || ! node scripts/setup-mod.js >/dev/null 2>&1; then
     say "the mod's pinned dependencies changed or aren't cached; running the fresh-clone setup with downloads"
-    npm run setup:mod -- --allow-downloads
-    node scripts/gradle.js build --allow-downloads
-    node scripts/package-mod.js --allow-downloads
+    sfw npm run setup:mod -- --allow-downloads
+    sfw node scripts/gradle.js build --allow-downloads
+    sfw node scripts/package-mod.js --allow-downloads
     echo "$setup_key" > "$cache/setup-key"
 fi
 
@@ -120,17 +137,15 @@ if [[ $cmd =~ (acceptance:fabric([^-]|$)|--backend[=\ ]fabric) && ! $cmd =~ --dr
     # xdotool presses keys in the client window for the takeover scenarios (--takeover).
     if ! command -v xvfb-run >/dev/null || ! command -v xdotool >/dev/null; then
         say "installing Xvfb, Mesa and xdotool for the headless Fabric client"
-        sudo apt-get update -qq --allow-releaseinfo-change >/dev/null || true
-        sudo DEBIAN_FRONTEND=noninteractive NEEDRESTART_SUSPEND=1 apt-get install -y -qq --no-install-recommends \
-            xvfb xauth libgl1-mesa-dri libgl1 libglx-mesa0 libegl1 xdotool >/dev/null
+        install_system_packages --no-install-recommends xvfb xauth libgl1-mesa-dri libgl1 libglx-mesa0 libegl1 xdotool
     fi
     # Loom checks every object and fetches only what is missing, so an interrupted download heals here.
     say "checking the Minecraft client asset cache"
-    node scripts/gradle.js downloadAssets --allow-downloads >/dev/null
+    sfw node scripts/gradle.js downloadAssets --allow-downloads >/dev/null
     # --packaged runs Fabric Loader in production mode, which also needs the intermediary mappings jar.
     if [[ $cmd =~ --packaged ]]; then
         say "checking the libraries the production client needs"
-        node scripts/gradle.js prepareProductionClient --allow-downloads >/dev/null
+        sfw node scripts/gradle.js prepareProductionClient --allow-downloads >/dev/null
     fi
     run=(xvfb-run -a -s "-screen 0 854x480x24 -nolisten tcp" "${run[@]}")
 fi
@@ -165,14 +180,13 @@ if [ -n "$model" ]; then
     if [ ! -x "$ollama" ]; then
         say "installing Ollama $ollama_version (CPU libraries only) for the real-model pre-check"
         command -v zstd >/dev/null || {
-            sudo apt-get update -qq --allow-releaseinfo-change >/dev/null || true
-            sudo DEBIAN_FRONTEND=noninteractive NEEDRESTART_SUSPEND=1 apt-get install -y -qq zstd >/dev/null
+            install_system_packages zstd
         }
         # One version at a time; the models stay. A half-finished install is never used.
         mkdir -p "$ollama_home"
         find "$ollama_home" -mindepth 1 -maxdepth 1 ! -name models -exec rm -rf {} +
         mkdir "$ollama_home/incoming"
-        curl -fsSL --retry 3 -o "$ollama_home/incoming.tar.zst" \
+        sfw curl -fsSL --retry 3 -o "$ollama_home/incoming.tar.zst" \
             "https://github.com/ollama/ollama/releases/download/v$ollama_version/ollama-linux-$ollama_arch.tar.zst"
         echo "$ollama_sha256  $ollama_home/incoming.tar.zst" | sha256sum -c --quiet - \
             || { say "the Ollama download doesn't match its pinned SHA-256"; exit 2; }
@@ -194,7 +208,7 @@ if [ -n "$model" ]; then
         sleep 1
     done
     say "pulling $model (kept in ~/ollama/models)"
-    OLLAMA_HOST=127.0.0.1:11434 "$ollama" pull "$model" >.runtime/live-acceptance/ollama-pull.log 2>&1 \
+    OLLAMA_HOST=127.0.0.1:11434 sfw "$ollama" pull "$model" >.runtime/live-acceptance/ollama-pull.log 2>&1 \
         || { tail -n 5 .runtime/live-acceptance/ollama-pull.log >&2; say "couldn't pull $model"; exit 2; }
     say "Ollama $ollama_version serving $model on the CPU; the results are a pre-check, never evidence"
 fi

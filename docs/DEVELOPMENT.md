@@ -80,7 +80,13 @@ the script interrupts the check in the sandbox too.
 Caches that outlive a check live in `/home/user/mca-cache`, and each checkout
 links to them: Gradle's user home (with the vanilla server jar), `.deps`, the
 npm cache, and `node_modules` hard-linked from a copy keyed by
-`package-lock.json`. When the lockfile changes, the script runs `npm ci`. When
+`package-lock.json`. A fresh sandbox bootstraps Socket Firewall with
+`npm install -g sfw` under the sandbox's project cache prefix
+(`/home/user/mca-cache/sfw`) and runs `sfw npm ci` on a cache miss. Each
+check prints the running firewall version. The launcher manages its own
+binary, so pinning the npm launcher alone would not fix that version. Socket Firewall
+Free covers public npm fetches. The wrapper provides no coverage for apt,
+Gradle, direct downloads or Ollama models. Pinned file checks still apply. When
 the files that pin the mod's dependencies change (the same files as CI's
 cache key), it runs the [fresh-clone setup](#setup-from-a-fresh-clone) with
 downloads. It installs OpenJDK 21 if the sandbox lacks it. A bare sandbox goes
@@ -158,7 +164,7 @@ a fifth of a core when idle on the default 4 vCPU, 8 GB sandbox.
 6. **Simulation:** a deterministic demo that exercises the real HTTP adapter and CLI.
 
 **Not implemented:**
-- Combat, building, smelting, and crafting beyond the [allowlisted basic recipes](USAGE.md#craft-items).
+- Combat, unrestricted construction, and recipes beyond the allowlists for [crafting](USAGE.md#craft-items), [smelting](USAGE.md#smelt-items) and [building](USAGE.md#build-blocks).
 - Seamless reconnect or account transfer between the client and the bot.
 - Automatic takeover from ordinary mouse or movement input.
 
