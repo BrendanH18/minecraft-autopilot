@@ -914,7 +914,7 @@ public final class AgentController {
         int have = inventoryCount(COLLECT_DROPS.get(string(action, "block")));
         CollectionReturn.Outcome outcome = collectionReturn.finish(returned, have, targetCount, message);
         if (outcome.success() && harvest != null && !harvest.confirmed(have - targetCount)) {
-            finish("failed", "Loose logs may have counted toward the harvest. Check the plot and inventory.");
+            finish("failed", "Harvest inconclusive. Loose logs may have counted. Check the plot and inventory.");
             return;
         }
         finish(outcome.success() ? "completed" : "failed", outcome.message());
@@ -1024,6 +1024,11 @@ public final class AgentController {
 
     boolean taskActive() {
         return lease.active() && taskArea != null;
+    }
+
+    void itemPickup(int item, int collector, int count) {
+        if (harvest != null && client.player != null && taskActive())
+            harvest.itemPickup(item, count, collector == client.player.getId());
     }
 
     /** The pause menu and the player's own inventory only ever open from the player's keys during a session. */

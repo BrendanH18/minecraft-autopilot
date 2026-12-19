@@ -2346,32 +2346,78 @@ test('a takeover while facing a plot log prevents the native dig from starting',
   assert.deepEqual(digs, []);
 });
 
-test('an old loose stack cannot supply the only gain of a marked cut', async (t) => {
-  const { driver, bot, controller } = collectionFixture(t, { material: 'oak_log' });
+test('a plot log out of reach after the look costs no cut', async (t) => {
+  const { driver, bot, controller, digs } = collectionFixture(t, { material: 'oak_log' });
   const tree = new Vec3(1, 64, 0);
   restrictTask(driver, { plot: { min: tree, max: tree } });
   oakPlot(bot, [tree]);
-  bot.entities[5] = {
-    id: 5,
-    name: 'item',
-    position: tree.offset(1, 0, 0),
-    getDroppedItem: () => ({ name: 'oak_log', count: 1 }),
+  bot.canDigBlock = (block) => block.position.distanceTo(bot.entity.position) < 5;
+  bot.lookAt = async () => {
+    bot.entity.position = new Vec3(-5, 64, 0);
   };
-  const dig = bot.dig;
-  bot.dig = async (_, look) => {
-    assert.equal(look, 'ignore');
-    delete bot.entities[5];
-    await dig();
+  driver.returnFromCollection = async () => null;
+  await assert.rejects(
+    driver.execute({ type: 'collect', block: 'minecraft:oak_log', count: 1 }, { signal: controller.signal }),
+    /No more reachable oak logs/,
+  );
+  assert.deepEqual(digs, []);
+});
+
+test('a changed landing needs a fresh approach before spending the only cut', async (t) => {
+  const { driver, bot, controller, digs } = collectionFixture(t, { material: 'oak_log' });
+  const tree = new Vec3(1, 64, 0);
+  restrictTask(driver, { plot: { min: tree, max: tree } });
+  let floor = 63;
+  oakPlot(bot, [tree], { floorAt: () => floor });
+  const landed = [];
+  driver.approachPlotLog = async (_, landing) => {
+    landed.push(landing.y);
+    return true;
+  };
+  bot.lookAt = async () => {
+    floor = 59;
   };
   driver.pickUpDrop = async () => {};
-  await assert.rejects(
-    driver.execute(
+  await driver.execute({ type: 'collect', block: 'minecraft:oak_log', count: 1 }, { signal: controller.signal });
+  assert.deepEqual(landed, [64, 60]);
+  assert.equal(digs.length, 1);
+});
+
+for (const collector of ['unknown', 'bot', 'other'])
+  test(`marked harvest with an old stack picked up by ${collector}`, async (t) => {
+    const { driver, bot, controller } = collectionFixture(t, { material: 'oak_log' });
+    const tree = new Vec3(1, 64, 0);
+    restrictTask(driver, { plot: { min: tree, max: tree } });
+    oakPlot(bot, [tree]);
+    bot.entities[5] = {
+      id: 5,
+      name: 'item',
+      position: tree.offset(1, 0, 0),
+      getDroppedItem: () => ({ name: 'oak_log', count: 1 }),
+    };
+    const dig = bot.dig;
+    bot._client = new EventEmitter();
+    bot.entity.id = 3;
+    bot.dig = async (_, look) => {
+      assert.equal(look, 'ignore');
+      if (collector !== 'unknown')
+        bot._client.emit('collect', {
+          collectedEntityId: 5,
+          collectorEntityId: collector === 'bot' ? 3 : 4,
+          pickupItemCount: 1,
+        });
+      delete bot.entities[5];
+      await dig();
+    };
+    driver.pickUpDrop = async () => {};
+    const run = driver.execute(
       { type: 'collect', block: 'minecraft:oak_log', count: 1 },
       { signal: controller.signal, onProgress() {} },
-    ),
-    /Loose logs/,
-  );
-});
+    );
+    if (collector === 'other') await run;
+    else await assert.rejects(run, /Loose logs/);
+    assert.equal(bot._client.listenerCount('collect'), 0);
+  });
 
 test('a plot harvest revisits late drops at cut sites without spending extra cuts', async (t) => {
   const { driver, bot, controller, movements } = collectionFixture(t, { material: 'oak_log' });

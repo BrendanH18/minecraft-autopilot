@@ -35,6 +35,8 @@ final class TaskHarvest {
     private final List<BlockPos> plot = new ArrayList<>();
     private final Set<BlockPos> skipped = new HashSet<>();
     private final Map<Integer, Integer> existingDrops = new HashMap<>();
+    private int loosePickedUp;
+    private final Set<BlockPos> failedPickups = new HashSet<>();
     private final int quota;
     private int attempts;
     private int held;
@@ -91,8 +93,18 @@ final class TaskHarvest {
             if (entity instanceof ItemEntity item
                     && item.getStack().isOf(Items.OAK_LOG)
                     && area.within(cell(item.getBlockPos())))
-                existingDrops.put(item.getId(), item.getStack().getCount());
+                existingDrops.merge(item.getId(), item.getStack().getCount(), Math::max);
         }
+    }
+
+    // A pickup packet identifies the collector, even for a partial stack.
+    // Retain the entity ID so a remaining stack is never a cleanup target.
+    void itemPickup(int item, int count, boolean ours) {
+        int remaining = existingDrops.getOrDefault(item, 0);
+        if (remaining <= 0 || count <= 0) return;
+        int taken = Math.min(remaining, count);
+        if (ours) loosePickedUp += taken;
+        existingDrops.put(item, remaining - taken);
     }
 
     private boolean newDrop(ItemEntity item) {
@@ -105,6 +117,7 @@ final class TaskHarvest {
     // a harvest if its gain still suffices after excluding those possible pickups.
     boolean confirmed(int surplus) {
         if (attempts < quota) return false;
+        surplus -= loosePickedUp;
         for (var entry : existingDrops.entrySet()) {
             var entity = client.world.getEntityById(entry.getKey());
             int left = entity instanceof ItemEntity item && item.getStack().isOf(Items.OAK_LOG)
@@ -293,6 +306,13 @@ final class TaskHarvest {
     private boolean gatherRemaining(long now) {
         if (cleanupStarted == 0) cleanupStarted = now;
         if (now - cleanupStarted > 15_000_000_000L) return false;
+        if (walking != null
+                && now - approachStarted > 2_000_000_000L
+                && !pathfinder().getCustomGoalProcess().isActive()
+                && !pathfinder().getPathingBehavior().isPathing()) {
+            failedPickups.add(walking);
+            stop();
+        }
         var min = area.plot().min();
         var max = area.plot().max();
         var drops = client.world.getEntitiesByClass(
@@ -300,12 +320,15 @@ final class TaskHarvest {
                 new Box(min.x() - 2, min.y() - 6, min.z() - 2, max.x() + 3, max.y() + 3, max.z() + 3),
                 this::newDrop);
         var next = drops.stream()
-                .min(Comparator.comparingDouble(d -> d.squaredDistanceTo(client.player)))
+                .sorted(Comparator.comparingDouble(d -> d.squaredDistanceTo(client.player)))
                 .map(this::pickupCell)
+                .filter(cell -> !failedPickups.contains(cell))
+                .findFirst()
                 .orElse(null);
         if (next == null) return now - cleanupStarted < 800_000_000L;
         if (!next.equals(walking)) {
             walking = next;
+            approachStarted = now;
             pathfinder().getCustomGoalProcess().setGoalAndPath(new GoalBlock(next));
         }
         return true;
