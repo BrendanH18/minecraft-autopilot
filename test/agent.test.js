@@ -1246,6 +1246,38 @@ test('task-scoped final inspection still rejects stale success after another pla
   );
 });
 
+test('a lost full delivery stops on fresh evidence, while an unfinished first batch can continue', async () => {
+  for (const lost of [true, false]) {
+    const adapter = scopedStorageAdapter();
+    const execute = adapter.execute.bind(adapter);
+    adapter.execute = async function (action) {
+      if (action.type === 'collect') this.state.inventory[0].count += action.count;
+      return execute(action);
+    };
+    const done = { type: 'done', reason: 'Stored.' };
+    const deposit = (count) => ({ type: 'deposit', item: 'oak_log', count });
+    const replies = [{ type: 'collect', block: 'oak_log', count: 8 }, deposit(lost ? 8 : 5), done, deposit(3), done];
+    const result = await runAgent(adapter, 'Gather and store eight logs', {
+      model: 'test',
+      criteria: { collect: { block: 'oak_log', count: 8 }, deposit: { item: 'oak_log', count: 8 }, returnHome: true },
+      log() {},
+      fetchImpl: async () => {
+        if (lost && replies.length === 3) adapter.world[1] = 27;
+        return reply(replies.shift());
+      },
+    });
+    // Both first inspections see five new logs. Only the first run
+    // previously had all eight in the chest.
+    assert.equal(result.status, lost ? 'criteria_unmet' : 'criteria_met');
+    assert.equal(result.steps, lost ? 3 : 5);
+    if (lost) assert.match(result.reason, /Stopped before gathering more/);
+    assert.equal(result.verification.checks.deposit.evidence, 'refreshed');
+    assert.equal(result.verification.checks.deposit.storedAdditional, lost ? 5 : 8);
+    assert.equal(adapter.actions.filter((a) => a.type === 'collect').length, 1);
+    assert.equal(adapter.releases, 1);
+  }
+});
+
 test('a blocked task container fails scoped verification instead of using its cached contents', async () => {
   const adapter = scopedStorageAdapter();
   const decisions = [

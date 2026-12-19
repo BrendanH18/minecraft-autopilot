@@ -158,6 +158,12 @@ crafting. The model's own description cannot verify a craft.
 
 ### Restrict a model's oak delivery
 
+On the bot and Fabric, a simple gather-and-store goal with matching
+collection and deposit criteria (and optionally home) stops unmet if
+the full delivery is later short on final inspection. This protects
+against a second harvest after a verified loss. It does not limit the
+initial cuts. This rule excludes collection recovery and other criteria.
+
 For a routine job, the [player task](PLAYER-TASKS.md) works without a model.
 To try the planner, use the experimental `agent` options below with an
 up-to-date bot or Fabric bridge. Save home first. Choose disposable oak

@@ -711,6 +711,7 @@ export async function runAgent(
     };
     // A completed deposit that names no container may have stored items verification cannot attribute.
     let unattributedDeposit = false;
+    let deliveredQuota = false;
     // Recovery steps beyond the collect itself count as the actions they ran; each deposit is tracked for verification.
     const trackRecovery = async (report) => {
       for (const { action, refused } of report?.steps ?? [])
@@ -724,7 +725,12 @@ export async function runAgent(
         return;
       }
       try {
-        objective.trackDeposit(container, await observe());
+        const state = await observe();
+        objective.trackDeposit(container, state);
+        if (completed && !delivery && !recovery && criteria.collect) {
+          const { checks } = objective.check(state);
+          if (simpleDelivery(checks) && checks.inventory.met && checks.deposit.met) deliveredQuota = true;
+        }
       } catch {
         unattributedDeposit = true;
       }
@@ -1035,6 +1041,26 @@ export async function runAgent(
               verification,
             };
           const storageError = (criteria.deposit && inspectionError) || totalError;
+          // Losing a finished delivery is different from an incomplete first
+          // batch. A fresh shortfall must not silently start a second harvest.
+          // Restricted plots handle explicit replacement permission separately.
+          const fresh = verification?.checks.deposit;
+          if (
+            deliveredQuota &&
+            verification.samePlayer &&
+            !storageError &&
+            !fresh?.error &&
+            fresh?.evidence === 'refreshed' &&
+            Number.isInteger(fresh.storedAdditional) &&
+            fresh.storedAdditional < fresh.requiredAdditional
+          )
+            return {
+              status: 'criteria_unmet',
+              reason:
+                'The completed delivery was short on reinspection. Stopped before gathering more. Check storage before retrying.',
+              steps: step + 1,
+              verification,
+            };
           const verificationError = storageError
             ? `Storage verification failed: ${storageError}`
             : buildError && `Build verification failed: ${buildError}`;
