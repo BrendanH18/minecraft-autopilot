@@ -92,13 +92,13 @@ export async function sha256File(path) {
   return hash.digest('hex');
 }
 
-export function serverProperties({ port, seed }) {
+export function serverProperties({ port, seed, levelType = 'minecraft:flat' }) {
   return [
     'online-mode=false',
     'server-ip=127.0.0.1',
     `server-port=${port}`,
     `level-seed=${seed}`,
-    'level-type=minecraft\\:flat',
+    `level-type=${levelType.replace(':', '\\:')}`,
     'level-name=world',
     'spawn-protection=0',
     'difficulty=peaceful',
@@ -131,7 +131,7 @@ export async function createRunDirectory(root = RUNTIME) {
 }
 
 /** Copies the jar and writes eula.txt/server.properties in the new run's server directory. */
-export async function prepareServerDirectory({ directory, jar, port, seed, acceptEula }) {
+export async function prepareServerDirectory({ directory, jar, port, seed, levelType, acceptEula }) {
   if (!acceptEula) throw new Error('--accept-eula is required before writing eula=true.');
   await mkdir(directory, { recursive: true, mode: 0o700 });
   await copyFile(jar, join(directory, 'server.jar'));
@@ -139,7 +139,7 @@ export async function prepareServerDirectory({ directory, jar, port, seed, accep
     join(directory, 'eula.txt'),
     `# Accepted with --accept-eula for local acceptance testing (https://aka.ms/MinecraftEULA)\neula=true\n`,
   );
-  await writeFile(join(directory, 'server.properties'), serverProperties({ port, seed }));
+  await writeFile(join(directory, 'server.properties'), serverProperties({ port, seed, levelType }));
 }
 
 // Children run in their own process group so Ctrl+C reaches only the runner, which then stops them in order.

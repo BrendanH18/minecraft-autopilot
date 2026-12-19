@@ -2155,6 +2155,41 @@ for (const dy of [1, -1]) {
   });
 }
 
+test('a two-high stack leaves room for each pickup without cutting a protected or unapproved cap', async (t) => {
+  for (const mode of ['open', 'protected', 'outside']) {
+    const { driver, bot, controller, movements } = collectionFixture(t, { material: 'oak_log' });
+    const lower = new Vec3(5, 64, 0);
+    const upper = lower.offset(0, 1, 0);
+    const logs = [lower, upper];
+    restrictTask(driver, {
+      plot: { min: lower, max: mode === 'outside' ? lower : upper },
+      protect: mode === 'protected' ? [{ min: upper, max: upper }] : [],
+    });
+    oakPlot(bot, logs);
+    const cuts = [];
+    const dig = bot.dig;
+    bot.dig = async ({ position }) => {
+      cuts.push(position.y);
+      logs.splice(
+        logs.findIndex((p) => p.equals(position)),
+        1,
+      );
+      await dig();
+    };
+    bot.pathfinder.goto = async (goal) => {
+      assert.equal(movements().canDig, false);
+      const { x, y, z } = goal.goals?.[0] ?? goal;
+      bot.entity.position = new Vec3(x, y, z);
+    };
+    await driver.execute(
+      { type: 'collect', block: 'minecraft:oak_log', count: mode === 'open' ? 2 : 1 },
+      { signal: controller.signal, onProgress() {} },
+    );
+    assert.deepEqual(cuts, mode === 'open' ? [65, 64] : [64], mode);
+    if (mode !== 'open') assert.deepEqual(logs, [upper]);
+  }
+});
+
 test('a raised log needs room both to jump and to stand after cutting', async (t) => {
   const { driver, bot, controller, digs, trips } = collectionFixture(t, { material: 'oak_log' });
   const target = new Vec3(6, 65, 0);

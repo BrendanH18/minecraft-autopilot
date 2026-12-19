@@ -138,6 +138,66 @@ node src/cli.js agent "Collect eight additional oak logs and return home" \
 
 In live testing, `qwen3.5:4b-mlx` completed this task and `granite4.2:3b` did not (see [validation](DEVELOPMENT.md#validation)). Small models can repeat an action that changed nothing; the planner refuses an exact repeat until the model chooses a different action. Automated tests use mocked model responses; a successful simulation is not a real Ollama gameplay validation.
 
+### Limit what the planner can withdraw
+
+Use `--verify-withdraw cobblestone:1 --withdraw-limit 4` with
+`--verify-craft stone_pickaxe:1` when you want to take four cobblestone,
+craft with three and keep one. The limit applies across the entire run.
+It restricts withdrawals to that item and requires an explicit amount
+for each request. A failed action can move part of a stack, so even
+failed attempts spend the full requested amount. Crafting does not
+replenish it. Set the limit between the verified gain and 2,304.
+Omit collection recovery flags. The limit controls quantity only.
+Use a player task when you need to select a specific supply chest.
+
+For a job that needs only these two actions, add
+`--allow-actions withdraw,craft`. The model still chooses the actions
+and can stop early. With both verification criteria, the planner shows
+the current recipe, missing ingredients and how much to keep after
+crafting. The model's own description cannot verify a craft.
+
+### Restrict a model's oak delivery
+
+On the bot and Fabric, a simple gather-and-store goal with matching
+collection and deposit criteria (and optionally home) stops unmet if
+the full delivery is later short on final inspection. This protects
+against a second harvest after a verified loss. It does not limit the
+initial cuts. This rule excludes collection recovery and other criteria.
+
+For a routine job, the [player task](PLAYER-TASKS.md) works without a model.
+To try the planner, use the experimental `agent` options below with an
+up-to-date bot or Fabric bridge. Save home first. Choose disposable oak
+logs, a single chest or barrel within 12 blocks of home, and a plot
+inside the 24-block task radius. Substitute your own coordinates.
+
+```sh
+npm start -- agent "Store eight new oak logs and return home" \
+  --model YOUR_LOCAL_MODEL --no-thinking \
+  --plot 5,64,-3:12,68,3 --protect 7,64,0:7,68,0 --storage 2,64,0 \
+  --verify-collect oak_log:8 --verify-deposit oak_log:8 --verify-home \
+  --dry-run --show-prompt
+```
+
+Check the proposed area and batches. Remove `--dry-run --show-prompt`
+to run. Both corners are included. Repeat `--protect` up to eight times
+for places where the agent may walk but cannot edit or use storage.
+The two counts must match (1–64). Omit other verification criteria and
+collection recovery flags. If you set `--allow-actions`, include
+`collect,deposit,home`. The bridge enforces the plot, batches and
+destination. The planner checks storage capacity before cutting. A failed
+batch ends the run, so inspect the world before retrying.
+
+By default no second batch is allowed. To authorize a single replacement
+of **exactly** N missing logs, include the condition in your goal and
+add `--replace-lost-logs N` (1–64). For example, if a chest starts with
+three logs and someone removes all eleven after the delivery, use 11
+only if you intend to replace the original three too. This permits up to
+19 cuts. After the first deposit, a fresh storage check must show the
+specified loss. The planner checks again before gathering and before
+depositing. Other players can still change the world during an action.
+Check the final chest and inventory, especially after a stop. A free-form
+goal alone cannot enforce these limits.
+
 ## Connect an MCP agent
 
 Start Minecraft, the bot, or the demo first. Add this to the MCP client configuration, replacing the absolute repository path:

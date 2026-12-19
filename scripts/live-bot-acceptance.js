@@ -13,8 +13,8 @@
  * refmap, nested-jar and dependency-set problems the development client cannot, but it is still Loom's launcher on
  * Xvfb, not a normal launcher, so these results are pre-checks too.
  *
- * A `--model` run inside a Boat check (scripts/boat-check.sh exports MCA_BOAT_CHECK=1) uses a small model on the
- * sandbox's CPU. It finds prompt, parsing and tool-call bugs before the owner's session; its results are marked
+ * A `--model` run inside a Boat check uses the sandbox CPU or the explicitly selected RunPod tunnel.
+ * Both find prompt, parsing and tool-call bugs before the owner's session. Their results are marked
  * `modelPrecheck`, and `acceptance review-bot` rejects them as real-model evidence.
  */
 import { parseArgs } from 'node:util';
@@ -28,7 +28,7 @@ import { runAgent } from '../src/agent.js';
 import { bridgeItemTotals, distance, itemTotals, sameTotals, toPosition } from './live-acceptance/nbt-parse.js';
 import { fabricMcpScenario } from './live-acceptance/fabric-mcp-scenario.js';
 import { fabricModelScenario, storeModelScenarios } from './live-acceptance/fabric-model-scenario.js';
-import { bankScenario, panelScenarios } from './live-acceptance/task-scenarios.js';
+import { bankScenario, forestScenarios, panelScenarios } from './live-acceptance/task-scenarios.js';
 import { handoffScenario, guidedHandoffScenarios } from './live-acceptance/handoff-scenario.js';
 import { scenarios as sharedScenarios, scenarioPlan } from './live-acceptance/scenarios.js';
 import { takeoverIds, takeoverScenarios } from './live-acceptance/takeover-scenarios.js';
@@ -79,6 +79,7 @@ export { SEED, WORLD_SETUP };
 const fabricAgentScenarios = [fabricModelScenario, fabricMcpScenario, ...storeModelScenarios];
 const scenarios = [
   ...sharedScenarios,
+  ...forestScenarios,
   ...fabricAgentScenarios,
   ...panelScenarios,
   bankScenario,
@@ -93,6 +94,8 @@ const REVIEW_NOTE =
   'Machine-checked observations only. These results become acceptance evidence for RELEASE.md only after a person reviews them, including server.out.';
 const MODEL_PRECHECK_NOTE =
   'Real-model pre-check: a small model on the CPU of a Boat sandbox. It finds prompt, parsing and tool-call bugs before the owner runs the real-model scenarios on the Mac; it is never evidence for a RELEASE.md box or a real-model gate.';
+const RUNPOD_PRECHECK_NOTE =
+  'RunPod model pre-check. These offline trials cannot satisfy a release gate. Repeat with the owner’s model on the Mac.';
 const FABRIC_REVIEW_NOTE =
   'Fabric development-client pre-check. These results find bugs before the keyboard sessions; they are never evidence for a RELEASE.md box, which needs the packaged jars in a normal launcher.';
 
@@ -153,6 +156,7 @@ const USAGE = `Usage: node scripts/live-bot-acceptance.js (--scenario <id> ... |
 --takeover (Fabric only) runs the scripted Fabric checklist items: F8, menus, stop, cancel, expiry, death, dimension
   change and full inventory. They press keys with xdotool on the X display, so run them under Xvfb (Boat).
 Scenarios: ${sharedScenarios.map(({ id }) => id).join(', ')}
+Generated forests (one per server, explicit --scenario only): ${forestScenarios.map(({ id }) => id).join(', ')}
 Fabric agent scenarios: ${fabricAgentScenarios.map(({ id }) => id).join(', ')}
 Fabric takeover scenarios: ${takeoverIds.join(', ')}
 Packaged-only scenario: ${handoffScenario.id}`;
@@ -198,6 +202,10 @@ export function parseOptions(argv, env = process.env) {
   const java = values.java ?? 'java';
   const model = values.model?.trim();
   if (values.model !== undefined && !model) throw new Error('--model must name an installed Ollama model.');
+  const tunnel = env.MCA_RUNPOD_CHECK === '1';
+  if (tunnel && (!model || values.ollama !== undefined))
+    throw new Error('RunPod pre-checks require --model and use the dedicated tunnel. Omit --ollama.');
+  const runpod = tunnel || !!env.RUNPOD_POD_ID;
   const modelTimeout = values['model-timeout'] === undefined ? 120 : Number(values['model-timeout']);
   if (!Number.isInteger(modelTimeout) || modelTimeout < 1 || modelTimeout > 3600)
     throw new Error('--model-timeout must be a whole number of seconds from 1 to 3600.');
@@ -226,6 +234,8 @@ export function parseOptions(argv, env = process.env) {
   if (!values.help && !selections.length && !values['dry-run'])
     throw new Error(`Choose --scenario <id> (repeatable), --all, --fast, --takeover, or --recovery.\n${USAGE}`);
   const selected = scenarios.filter((scenario) => {
+    // Suites share one flat world. Each surveyed forest needs its own seed and terrain.
+    if (scenario.world && !values.scenario) return false;
     if (!runsOn(scenario, backend) || (scenario.packagedOnly && !values.packaged)) return false;
     if (suite && scenario.experimental && !values.experimental) return false;
     if (values.fast) return !scenario.longRunning && !scenario.requiresModel && !scenario.takeover;
@@ -233,6 +243,8 @@ export function parseOptions(argv, env = process.env) {
     if (values.recovery) return recoveryIds.includes(scenario.id);
     return !values.scenario || values.scenario.includes(scenario.id);
   });
+  if (selected.length > 1 && selected.some((scenario) => scenario.world))
+    throw new Error('Run each generated forest on its own server with a single --scenario.');
   return {
     help: !!values.help,
     dryRun: !!values['dry-run'],
@@ -247,11 +259,12 @@ export function parseOptions(argv, env = process.env) {
     jar: resolve(values['server-jar'] ?? DEFAULT_JAR),
     java: basename(java) === java ? java : resolve(java),
     model: model ?? null,
-    ollama: values.ollama ?? 'http://127.0.0.1:11434',
+    ollama: tunnel ? 'http://127.0.0.1:21434' : (values.ollama ?? 'http://127.0.0.1:11434'),
     noThinking: !!values['no-thinking'],
     modelTimeout,
-    // A model run inside a Boat check is a CPU pre-check, whatever model it names.
-    modelPrecheck: !!model && env.MCA_BOAT_CHECK === '1',
+    // Keep the entire report ineligible, including offline scenarios in a mixed run.
+    runpod,
+    modelPrecheck: runpod || (!!model && env.MCA_BOAT_CHECK === '1'),
     out: values.out ? resolve(values.out) : null,
     scenarios: selected,
   };
@@ -272,6 +285,8 @@ const paths = (options, directory) => ({
 const isPackaged = (options) => options.backend === 'fabric' && !!options.packaged;
 const backendOf = (options) => (isPackaged(options) ? PACKAGED_FABRIC : BACKENDS[options.backend ?? 'bot']);
 
+const worldFor = (options) => options.scenarios[0]?.world ?? { seed: SEED, levelType: 'minecraft:flat' };
+
 /** Everything the run would do, without starting anything. */
 export function buildPlan(options) {
   const where = paths(options, join(RUNTIME, 'run-XXXXXX'));
@@ -282,7 +297,9 @@ export function buildPlan(options) {
     serverJar: options.jar,
     java: options.java,
     port: options.port,
-    serverProperties: serverProperties({ port: options.port, seed: SEED }).trim().split('\n'),
+    serverProperties: serverProperties({ port: options.port, ...worldFor(options) })
+      .trim()
+      .split('\n'),
     serverCommand: `${options.java} -Xmx2G -jar server.jar nogui   (cwd ${where.server}; console on stdin, readiness on "Done (")`,
     worldSetup: WORLD_SETUP,
     backend: options.backend ?? 'bot',
@@ -319,10 +336,11 @@ export function buildPlan(options) {
   };
 }
 
-/** Fabric runs and Boat model runs only pre-check a release box; the text says so wherever it appears. */
+/** Mark cloud and Fabric pre-checks anywhere the release checklist appears. */
 function releaseFor(options, scenario) {
   let release = scenario.release;
-  if (options.modelPrecheck && scenario.requiresModel)
+  if (options.runpod) release = release.map((text) => `pre-check only (RunPod): ${text}`);
+  else if (options.modelPrecheck && scenario.requiresModel)
     release = release.map((text) => `pre-check only (small model on a Boat CPU): ${text}`);
   if (options.backend !== 'fabric') return release;
   return release.map((text) => `${backendOf(options).releasePrefix}: ${text}`);
@@ -484,16 +502,30 @@ export function createContext({ record, options, serverConsole, bridge, deps, si
     // The pausable forwarder between the client and the server, for scenarios that join through it; else null.
     proxy,
     fakeModel: (decisions) => deps.startFakeModel(decisions),
-    async agent({ goal, criteria, fetchImpl, model, adapter: given, maxSteps = 20, allowActions }) {
+    async agent({
+      goal,
+      criteria,
+      fetchImpl,
+      model,
+      adapter: given,
+      maxSteps = 20,
+      allowActions,
+      plot,
+      storage,
+      replaceLostLogs,
+      withdrawLimit,
+    }) {
       await ctx.bridge.release();
       const adapter = given ?? (await deps.connect(bridge));
       try {
-        return await deps.runAgent(adapter, goal, {
+        const result = await deps.runAgent(adapter, goal, {
           model: model ?? 'scripted-acceptance-planner',
           ollamaUrl: options.ollama,
           fetchImpl,
           criteria,
           ...(allowActions && { allowActions }),
+          ...(plot && { plot, storage, replaceLostLogs }),
+          ...(withdrawLimit !== undefined && { withdrawLimit }),
           maxSteps,
           minutes: 10,
           modelTimeout: options.modelTimeout ?? 120,
@@ -504,6 +536,8 @@ export function createContext({ record, options, serverConsole, bridge, deps, si
             ctx.note('agentLog', agentLog.slice(-60));
           },
         });
+        if (model && result.model) ctx.note('modelUsage', result.model);
+        return result;
       } finally {
         if (!given) await adapter.close();
       }
@@ -779,8 +813,7 @@ export function formatSummary(results, out) {
       );
     for (const warning of warnings ?? []) lines.push(`Packaged warning: ${warning}`);
   }
-  lines.push(backend.reviewNote);
-  if (results.modelPrecheck) lines.push(results.modelPrecheck.note);
+  lines.push(results.modelPrecheck?.note ?? backend.reviewNote);
   return lines.join('\n');
 }
 
@@ -847,6 +880,9 @@ export async function runAcceptance(options, deps = defaultDeps, signal = new Ab
   const where = paths(options, await deps.createRunDirectory());
   const backend = backendOf(options);
   const fabric = options.backend === 'fabric';
+  const precheck = options.runpod
+    ? { host: 'runpod', note: RUNPOD_PRECHECK_NOTE }
+    : { host: 'boat', note: MODEL_PRECHECK_NOTE };
   const results = {
     schema: backend.schema,
     ...(fabric && { backend: 'fabric' }),
@@ -864,9 +900,9 @@ export async function runAcceptance(options, deps = defaultDeps, signal = new Ab
     }),
     startedAt: new Date(deps.now()).toISOString(),
     finishedAt: null,
-    review: { reviewed: false, note: options.modelPrecheck ? MODEL_PRECHECK_NOTE : backend.reviewNote },
+    review: { reviewed: false, note: options.modelPrecheck ? precheck.note : backend.reviewNote },
     // Never real-model evidence: acceptance review-bot rejects any file that carries it.
-    ...(options.modelPrecheck && { modelPrecheck: { host: 'boat', note: MODEL_PRECHECK_NOTE } }),
+    ...(options.modelPrecheck && { modelPrecheck: precheck }),
     scope: backend.scope,
     environment: { ...deps.environment({ java: options.java }), javaPreflight: javaInfo?.banner ?? null },
     minecraft: {
@@ -876,8 +912,7 @@ export async function runAcceptance(options, deps = defaultDeps, signal = new Ab
       serverLogSha256: null,
       jar: options.jar,
       jarSha256: null,
-      seed: SEED,
-      levelType: 'minecraft:flat',
+      ...worldFor(options),
     },
     options: {
       port: options.port,
@@ -914,7 +949,7 @@ export async function runAcceptance(options, deps = defaultDeps, signal = new Ab
       directory: where.server,
       jar: options.jar,
       port: options.port,
-      seed: SEED,
+      ...worldFor(options),
       acceptEula: options.acceptEula,
     });
     results.minecraft.jarSha256 = await deps.sha256File(join(where.server, 'server.jar'));

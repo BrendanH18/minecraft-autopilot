@@ -118,7 +118,7 @@ the [release checklist](RELEASE.md).
 
 ## What a run does
 
-1. Creates a private `.runtime/live-acceptance/run-<id>/` directory, copies the jar into its `server/` subdirectory, and writes `eula.txt` and `server.properties` (offline mode, `127.0.0.1`, fixed seed, superflat world, spawn protection 0, peaceful, the tick watchdog off so a slow or swapping host cannot kill the server mid-run, and `sync-chunk-writes=false` so a disk with slow synchronous writes cannot stall chunk loads behind world saves). The server creates a fresh world in that directory.
+1. Creates a private `.runtime/live-acceptance/run-<id>/` directory, copies the jar into its `server/` subdirectory, and writes `eula.txt` and `server.properties` (offline mode, `127.0.0.1`, fixed seed, superflat by default, spawn protection 0, peaceful, the tick watchdog off so a slow or swapping host cannot kill the server mid-run, and `sync-chunk-writes=false` so a disk with slow synchronous writes cannot stall chunk loads behind world saves). The server creates a fresh world in that directory. The [generated forest trials](#generated-forest-trials) each use their own normal world.
 2. Starts `java -jar server.jar nogui` with stdin as the console and mirrors all output to `server.out`. Readiness is the `Done (…s)! For help` line; the reported version must be 1.21.1.
 3. Applies world rules: peaceful, no daylight/weather cycle, no mob spawning, random tick speed 0, time 1000, clear weather.
 4. For each scenario, in its own 64-block lane (beyond the bot's 48-block collection search): force-loads the lane, builds the fixture, starts a **fresh bot session** with `node src/cli.js --bridge <run-dir>/bridge.json server --host 127.0.0.1 --port N --account LiveBot --auth offline --version 1.21.1` and sets `MC_AGENT_HOME` to `<run-dir>/agent-home`. Then it resets the player, teleports it, and waits until the bridge and server agree on its position and inventory.
@@ -135,6 +135,14 @@ The [five chores](PLAYER-TASKS.md) have opt-in scenarios on both backends.
 Use `--scenario` explicitly, or add `--experimental` to a suite. None of these
 trials changes release eligibility. For a full-duration watch add
 `--scenario task-guard-30m`. The short watch lasts eight seconds.
+
+For a one-hour watch, select `--scenario task-guard-meals`. It enables the
+daylight cycle on Easy with mob spawning and natural regeneration off.
+The server lowers hunger at 10 seconds, 15, 30, 45 and 59½ minutes.
+It must observe one bread consumed, food above 16 and full health each
+time. The guard must finish under the same roof and release control.
+This exercises sustained monitoring and eating in a prepared shelter.
+It does not test combat or prove unattended survival.
 
 ```sh
 npm run acceptance:bot -- --accept-eula --scenario task-logs --scenario task-stack \
@@ -193,6 +201,7 @@ in the release checklist still apply.
 | `inspect-preserves-home` | Home on a two-high platform with one step; empty chest 9 blocks away (out of reach, within 16). Agent: deposit 8 → home → done. | `criteria_met`; the home check is met after the final inspection walked to the chest and back; agent home distance matches server `Pos` (±0.5); chest +8. | "Verify final inspection preserves return-home criteria…" |
 | `inspect-return-blocked` | Same platform; while the agent awaits `done`, the step is removed so the platform becomes a one-way drop. | Not `criteria_met`; an inspection error or unmet home is reported; agent home distance matches server `Pos`. | "…or reports failure." |
 | `stale-removal-model` | Store fixture with a **real local model** (`--model`). The first model request after a completed deposit also empties the chest, concurrently with the inference. | `criteria_met` only if the refreshed server chest really holds +8; otherwise any non-success; stored counts agree with the server. Skipped without `--model`. | "Remove stored items during inference…" with an actual model |
+| `restore-delivery-model` | An experimental trial with 24 oak logs, an axe and explicit permission to replace a lost delivery once. The server removes only the chest logs during inference. | Check the first eight delivered, then all eleven replaced. The server must find four still held, five uncut, five cobblestone still stored and the player home in manual control. | Supplemental only. Requires `--model`. |
 | `withdraw` | Chest two blocks from the start, seeded with 20 oak logs and 5 cobblestone. `withdraw oak_log 8`. | Job completes and names the chest. The server shows eight logs moved to inventory and cobblestone preserved. The job's container baseline and bridge observations agree with server reads. | Bot withdraw and craft, exact count. |
 | `withdraw-omitted` | Chest holds 84 logs in two stacks and 5 cobblestone. `withdraw oak_log`. | Job completes. The server shows all 84 logs moved to inventory and cobblestone preserved. | Bot withdraw and craft, omitted count. |
 | `withdraw-no-candidate` | Seeded chest outside 16 blocks. The bot sees a nearby oak-log marker in the chest's chunk before `withdraw oak_log 8`. | Job fails without a candidate. The server shows the player's position, inventory, and chest contents stayed the same. | Bot withdraw and craft, no candidate. |
@@ -457,6 +466,81 @@ a separate run if you want them reviewed.
 `done` with the goal as the reason, or repeat `collect` past the quota. A
 failure with one of them says little about the code.
 
+### Generated forest trials
+
+Run one of `delivery-forest-20261219-model`, `delivery-forest-20261220-model`,
+`delivery-forest-20261222-model` or `delivery-forest-20261223-model` by
+itself. Each needs a fresh normal world with the indicated seed. They are
+excluded from shared-world suites, including `--all --experimental`.
+Preview a site without launching the game.
+
+```sh
+npm run acceptance:bot -- --dry-run --scenario delivery-forest-20261220-model
+```
+
+For a live run, supply `--accept-eula`, `--model NAME` and
+`--no-thinking` in place of `--dry-run`. Both clients use a preselected
+home and plot. The fixture places a chest and a decoy barrel in empty
+space, clearing only short grass at those two positions. The server
+checks for the protected log and a log above the plot, then records the
+editable oak coordinates before starting the agent. The same seed can
+produce different trees. Record a failed survey as a setup failure. The
+model never took control in that case.
+
+After a delivery the server must see exactly eight of those coordinates
+changed to air, no loose oak drops, both checked logs intact, the original
+inventory and eight additional logs in the chest. The player must be
+back home in manual control. The [trial report](RUNPOD-TRIALS.md) includes
+the setup failures and the gameplay results.
+
+### GPU pre-checks with RunPod
+
+The two storage tests answer different questions. The original safety test
+starts with three logs in storage. After eight more arrive, removing all eleven
+leaves ten uncut logs in its 18-log patch. It checks that stale data can never
+justify success. Use `restore-delivery-model` to test recovery. Its larger patch
+can supply all nineteen cuts. The replacement goal explicitly permits a
+second trip. A [restricted delivery](USAGE.md#restrict-a-models-oak-delivery)
+permits just the 8-log and conditional 11-log batches. Check the five
+remaining blocks, four held logs, eleven stored logs, five untouched
+cobblestone and manual control at home.
+
+Use `delivery-trees-model`, `delivery-rise-model` and
+`delivery-stumps-model` to run the public model CLI against the same
+low canopy, raised logs and ground-level stumps as the player tasks.
+These trials check the approved cuts, drops, protected blocks,
+starting stock, storage, decoy barrel and control after the run.
+Each takes an explicit `--scenario` and `--model` on either backend.
+
+Compare `withdraw-craft-model` with `limited-craft-model`. Both ask for
+the same pickaxe, check the same server counts and verify that control
+returned. Only the supplemental trial passes `--withdraw-limit 4` and
+`--allow-actions withdraw,craft`. It cannot stand in for the original
+real-model check.
+
+For an approved GPU experiment, run Ollama on a temporary RunPod GPU with
+only SSH exposed. Set a provider stop time when creating the Pod. Keep the
+operator key on the control machine. Bind Ollama to `127.0.0.1:11434` on
+the Pod and use SSH local forwarding to a dedicated `127.0.0.1:21434` on
+the control machine. Confirm the model name, digest and GPU use with
+`ollama ps` and `/api/ps` on the Pod. Use only offline fixtures. The model
+receives the task, test player observations and action history.
+
+```sh
+scripts/boat-check.sh --runpod --fetch .runtime/live-acceptance -- \
+  npm run acceptance:bot -- --accept-eula --scenario stale-removal-model \
+  --scenario restore-delivery-model --scenario withdraw-craft-model \
+  --model qwen3.5:4b --no-thinking
+```
+
+The wrapper forwards port 21434 to loopback inside the credential-free Boat
+sandbox for that check. It skips the CPU model setup and refuses a missing
+tunnel. The operator provides the Pod and SSH tunnel and must close them
+afterwards. Save the reports, terminate the Pod and verify the bill.
+The runner records `modelPrecheck.host` as `runpod`. The review tool rejects
+the whole file, including any offline scenarios. Run the normal Mac
+acceptance sessions separately.
+
 ## Results file
 
 ```text
@@ -472,7 +556,7 @@ timings: { serverStartMs, worldSetupMs, scenariosMs, serverStopMs, totalMs }
 summary: { pass, fail, skipped, error }, error
 backend, client: { log, logSha256, gameDirectory }   # Fabric runs only
 packaged: { archive, archiveSha256, build, modsDirectory, jars[], warnings[], smoke }   # --packaged only
-modelPrecheck: { host: 'boat', note }      # --model inside a Boat check only; never evidence
+modelPrecheck: { host: 'boat' | 'runpod', note }  # cloud model pre-checks are never evidence
 ```
 
 `steps` record every console command, bridge/CLI action, and read with timing and outcome. Each cleanup step the scenario runner runs also has a `durationMs`, and `timings` gives the wall time of each run phase (`null` for a phase the run never reached; a phase that failed records how long it ran), so a slow run shows where its time went. `observations` hold baselines, final server state, job progress, agent verification, and position samples. `checks` list each pass/fail criterion with expected and actual values. `jarSha256` hashes the copied jar used to start the server. Candidate evidence requires the same clean source commit at the start and finish.

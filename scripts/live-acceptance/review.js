@@ -73,7 +73,9 @@ export async function reviewBotEvidence(files, commit, { requireOffline = false 
         throw new Error(
           'Fabric pre-check results (development client or packaged jars) are never bot or release evidence.',
         );
-      // A --model run in a Boat check used a small model on the sandbox CPU; the whole file is a pre-check.
+      // The whole file is ineligible even when it includes offline scenarios.
+      if (raw?.modelPrecheck?.host === 'runpod')
+        throw new Error('RunPod pre-check results are never bot, real-model or release evidence.');
       if (raw?.modelPrecheck)
         throw new Error(
           'Real-model pre-check results (a small model on a Boat CPU) are never bot, real-model or release evidence.',

@@ -69,7 +69,9 @@ async function runModelCli(ctx, variant) {
       ctx.note('modelCliOutput', { code, signal, stdout: stdout.slice(-1500), stderr: stderr.slice(-1500) });
       throw new Error(`The model CLI exited with ${signal ?? code}: ${(stderr.trim() || stdout.trim()).slice(-500)}`);
     }
-    return JSON.parse(stdout);
+    const result = JSON.parse(stdout);
+    ctx.note('modelUsage', result.model);
+    return result;
   } finally {
     timer.abort();
     await cli.stop();

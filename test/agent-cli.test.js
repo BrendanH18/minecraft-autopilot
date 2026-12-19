@@ -180,6 +180,10 @@ test('CLI validates withdraw and craft commands and passes their criteria to the
       '--dry-run',
       '--verify-withdraw',
       'cobblestone:3',
+      '--withdraw-limit',
+      '6',
+      '--allow-actions',
+      'withdraw,craft',
       '--verify-craft',
       'stone_pickaxe:1',
     ),
@@ -192,7 +196,8 @@ test('CLI validates withdraw and craft commands and passes their criteria to the
   assert.equal(badCriterion.error?.code, 1);
   assert.match(badCriterion.stderr, /craftable item and count/);
   assert.equal(dryRun.error, null, dryRun.stderr);
-  const { criteria } = JSON.parse(dryRun.stdout);
+  const { criteria, withdrawal } = JSON.parse(dryRun.stdout);
+  assert.deepEqual(withdrawal, { item: 'minecraft:cobblestone', limit: 6, remaining: 6 });
   assert.deepEqual(criteria.withdraw, { item: 'minecraft:cobblestone', count: 3, initialCount: 0 });
   assert.deepEqual(criteria.craft, { item: 'minecraft:stone_pickaxe', count: 1, initialCount: 0 });
 });

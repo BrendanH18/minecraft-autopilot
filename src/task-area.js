@@ -42,6 +42,17 @@ export function region(value) {
 }
 export const blockOf = ({ x, y, z }) => ({ x: Math.floor(x), y: Math.floor(y), z: Math.floor(z) });
 export const sameBlock = (a, b) => !!a && !!b && axes.every((k) => a[k] === b[k]);
+export function selectedStorage(state, area, requiredLogRoom = 0) {
+  const container = state.containers?.find((c) => sameBlock(c, area.storage));
+  if (!Array.isArray(container?.items) || container.members?.length > 1)
+    throw new Error('Could not verify the selected single container.');
+  if (requiredLogRoom) {
+    // Totals cannot distinguish a chest full of non-stackable tools from one stack of logs.
+    if (!Number.isInteger(container.oakLogRoom)) throw new Error('Could not verify room for logs in storage.');
+    if (container.oakLogRoom < requiredLogRoom) throw new Error('The selected container has too little room.');
+  }
+  return container;
+}
 export const inside = (p, b) => !!b && axes.every((k) => b.min[k] <= p[k] && p[k] <= b.max[k]);
 export const editable = (scope, p) => !scope.protect.some((b) => inside(p, b));
 export const canHarvest = (scope, p) => inside(p, scope.plot) && editable(scope, p);

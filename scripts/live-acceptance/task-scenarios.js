@@ -9,6 +9,7 @@ const pos = (p) => key(p).replaceAll(',', ' ');
 const log = 'minecraft:oak_log';
 const cobble = 'minecraft:cobblestone';
 const coal = 'minecraft:coal';
+const chestItems = `{Slot:0b,id:"${cobble}",count:64},{Slot:1b,id:"${log}",count:16},{Slot:2b,id:"${coal}",count:2}`;
 const deliveries = new Set(['logs', 'stack', 'hungry', 'trees', 'rise', 'crown', 'stumps', 'bank']);
 const decoys = [
   'minecraft:spruce_planks',
@@ -33,7 +34,11 @@ const cases = [
   ['rise', 'Gather and store 8 oak logs and return home', 164],
   ['crown', 'Gather and store 8 oak logs and return home', 168],
   ['stumps', 'Gather and store 8 oak logs and return home', 169],
+  ['guard-meals', 'Guard for 60 minutes', 176],
 ];
+
+const mealTimes = [10, 900, 1800, 2700, 3570];
+const testsHunger = (kind) => kind === 'hungry' || kind === 'guard-meals';
 
 function fixture({ bot, lane }, kind, goal) {
   const x = 96 + 64 * lane;
@@ -52,13 +57,17 @@ function fixture({ bot, lane }, kind, goal) {
   const prepare = [...reset, `tp ${bot} ${pos(start)}`];
   const commands = [`forceload add ${line}`, clear];
   // Peaceful difficulty refills hunger before the agent has a chance to eat.
-  if (kind === 'hungry') {
+  if (testsHunger(kind)) {
     commands.push('difficulty easy', 'gamerule naturalRegeneration false');
     reset.push(
       `effect give ${bot} minecraft:saturation 1 10 true`,
       'gamerule naturalRegeneration true',
       'difficulty peaceful',
     );
+  }
+  if (kind === 'guard-meals') {
+    commands.push('gamerule doDaylightCycle true');
+    reset.push('gamerule doDaylightCycle false', 'time set 1000');
   }
   const plot = [],
     cells = [],
@@ -70,7 +79,7 @@ function fixture({ bot, lane }, kind, goal) {
     const items =
       kind === 'full'
         ? Array.from({ length: 27 }, (_, i) => `{Slot:${i}b,id:"minecraft:wooden_shovel",count:1}`).join(',')
-        : `{Slot:0b,id:"${cobble}",count:64},{Slot:1b,id:"${log}",count:16},{Slot:2b,id:"${coal}",count:2}`;
+        : chestItems;
     commands.push(
       `setblock ${pos(chest)} minecraft:chest[facing=west]{Items:[${items}]}`,
       `setblock ${pos(near)} minecraft:barrel`,
@@ -208,7 +217,7 @@ function fixture({ bot, lane }, kind, goal) {
     points: { start, ...(!guarding && { chest, near, station }) },
     cells,
     plot,
-    ...(kind === 'hungry' && {
+    ...(testsHunger(kind) && {
       hooks: {
         hunger: `effect give ${bot} minecraft:hunger 120 255 true`,
         sated: `effect clear ${bot} minecraft:hunger`,
@@ -240,20 +249,36 @@ async function verifyPlot(ctx, plan, quota) {
   );
 }
 
-async function run(ctx, plan) {
-  const {
-    kind,
-    points: { start, chest, near, station },
-    goal,
-    args,
-  } = plan;
-  await ctx.step('save home from the original position', () => ctx.bridge.execute({ type: 'set_home' }));
-  await ctx.bridge.release();
-  if (kind === 'hungry') {
-    const food = await lowerFood(ctx, plan, 14);
-    ctx.check('player starts hungry', food >= 7 && food <= 16, { food });
+// Keep the same lease and process running. The server, not the task's
+// progress log, must witness the hunger drop, food recovery and bread use.
+async function checkMeals(ctx, plan, child, signal) {
+  const started = ctx.now();
+  const readBread = async () => itemTotals(await ctx.server.inventory())['minecraft:bread'] ?? 0;
+  const meals = [];
+  for (const second of mealTimes) {
+    const wait = Math.max(0, started + second * 1000 - ctx.now());
+    if (await Promise.race([child.exited, delay(wait, null, { signal })]))
+      throw new Error('Guard exited before the last meal.');
+    const before = await readBread();
+    const low = await lowerFood(ctx, plan, 16);
+    const deadline = ctx.now() + 15_000;
+    let food = low;
+    while (food <= 16 && ctx.now() < deadline) {
+      await ctx.sleep(250);
+      food = await serverValue(ctx, `data get entity ${ctx.bot} foodLevel`);
+    }
+    const after = await readBread();
+    const health = await serverValue(ctx, `data get entity ${ctx.bot} Health`);
+    const meal = { second, low, food, before, after, health };
+    meals.push(meal);
+    ctx.note('meals', meals);
+    const ate = low >= 12 && low <= 16 && food > 16 && after === before - 1 && health === 20;
+    ctx.check(`guard ate one bread without damage at ${second}s`, ate, meal);
+    if (!ate) throw new Error('The server could not confirm the guard meal.');
   }
-  const before = itemTotals(await ctx.server.inventory());
+}
+
+async function choreCommand(ctx, { goal, args }) {
   const command = ['--json', 'task', goal, ...args];
   await ctx.step('preview with no control', async () => {
     const { stdout, stderr, code } = await ctx.cli.run(command);
@@ -263,34 +288,95 @@ async function run(ctx, plan) {
       'preview leaves the player in control',
       preview.status === 'preview' && (await ctx.bridge.observe()).mode === 'manual',
     );
-    command.push('--approve', preview.approvalCode);
+    command.push('--approve', preview.approvalCode, '--run');
     return preview.plan;
   });
-  const duration = kind === 'guard-30m' ? 1800 : 8;
-  const result = await ctx.step('execute the previewed request once', async () => {
-    const child = ctx.cli.start([...command, '--run']);
-    const timer = new AbortController();
-    try {
-      const exit = await Promise.race([
-        child.exited,
-        delay(kind === 'guard-30m' ? 1980000 : 660000, null, { signal: AbortSignal.any([ctx.signal, timer.signal]) }),
-      ]);
-      if (!exit) throw new Error('Task did not release control by its deadline.');
-      if (!exit.stdout.trim()) throw new Error(exit.stderr || 'Missing CLI report.');
-      const report = JSON.parse(exit.stdout);
-      ctx.note('result', report);
-      const normal = !['blocked', 'full'].includes(kind);
-      ctx.check(
-        'the command reports the expected outcome and confirms release',
-        report.status === (normal ? 'verified' : 'stopped') && report.manualControl && exit.code === (normal ? 0 : 1),
-        { status: report.status, code: exit.code, reason: report.reason },
-      );
-      return report;
-    } finally {
-      timer.abort();
-      await child.stop();
-    }
-  });
+  return command;
+}
+
+function deliveryCommand({ goal, args }, { model, ollama, noThinking, modelTimeout }) {
+  return [
+    '--json',
+    'agent',
+    goal,
+    ...args,
+    '--model',
+    model,
+    '--ollama',
+    ollama,
+    '--model-timeout',
+    String(modelTimeout),
+    '--minutes',
+    '10',
+    '--steps',
+    '20',
+    '--verify-collect',
+    'oak_log:8',
+    '--verify-deposit',
+    'oak_log:8',
+    '--verify-home',
+    ...(noThinking ? ['--no-thinking'] : []),
+  ];
+}
+
+async function run(ctx, plan) {
+  const {
+    kind,
+    points: { start, chest, near, station },
+  } = plan;
+  await ctx.step('save home from the original position', () => ctx.bridge.execute({ type: 'set_home' }));
+  await ctx.bridge.release();
+  if (kind === 'hungry') {
+    const food = await lowerFood(ctx, plan, 14);
+    ctx.check('player starts hungry', food >= 7 && food <= 16, { food });
+  }
+  const before = itemTotals(await ctx.server.inventory());
+  const command = plan.model ? deliveryCommand(plan, ctx.options) : await choreCommand(ctx, plan);
+  const duration = kind === 'guard-meals' ? 3600 : kind === 'guard-30m' ? 1800 : 8;
+  const result = await ctx.step(
+    plan.model ? 'run the bounded model CLI' : 'execute the previewed request once',
+    async () => {
+      const child = ctx.cli.start(command);
+      const timer = new AbortController();
+      try {
+        const signal = AbortSignal.any([ctx.signal, timer.signal]);
+        const started = ctx.now();
+        if (kind === 'guard-meals') await checkMeals(ctx, plan, child, signal);
+        const timeout = Math.max(660_000, (duration + 180) * 1000);
+        const exit = await Promise.race([
+          child.exited,
+          delay(Math.max(0, started + timeout - ctx.now()), null, { signal }),
+        ]);
+        if (!exit) throw new Error('Task did not release control by its deadline.');
+        if (!exit.stdout.trim()) throw new Error(exit.stderr || 'Missing CLI report.');
+        const report = JSON.parse(exit.stdout);
+        ctx.note('result', report);
+        if (plan.model) {
+          ctx.note('modelUsage', report.model);
+          ctx.check(
+            'model used exactly one batch and refreshed storage',
+            exit.code === 0 &&
+              report.status === 'criteria_met' &&
+              report.model?.requests > 0 &&
+              report.actionCounts?.collect === 1 &&
+              report.actionCounts?.deposit === 1 &&
+              report.verification?.checks?.deposit?.evidence === 'refreshed',
+          );
+          return report;
+        }
+        const normal = !['blocked', 'full'].includes(kind);
+        ctx.check(
+          'the command reports the expected outcome and confirms release',
+          report.status === (normal ? 'verified' : 'stopped') && report.manualControl && exit.code === (normal ? 0 : 1),
+          { status: report.status, code: exit.code, reason: report.reason },
+        );
+        return report;
+      } finally {
+        timer.abort();
+        await child.stop();
+      }
+    },
+  );
   const state = await ctx.bridge.observe();
   const after = itemTotals(await ctx.server.inventory());
   const position = await ctx.server.position();
@@ -365,7 +451,12 @@ async function run(ctx, plan) {
     }
     if (kind === 'shed') expected[cobble] -= 38;
     ctx.check('server confirms the exact storage delta', sameTotals(expected, contents), { expected, contents });
-  } else
+  } else {
+    if (kind === 'guard-meals')
+      ctx.check(
+        'only the five scheduled meals consumed bread',
+        before['minecraft:bread'] - after['minecraft:bread'] === mealTimes.length,
+      );
     ctx.check(
       'observed full guard duration with food and no damage',
       result.guard?.seconds >= duration &&
@@ -374,7 +465,12 @@ async function run(ctx, plan) {
         result.guard.samples >= duration * 0.75,
       result.guard,
     );
+  }
   await verifyPlot(ctx, plan, ['blocked', 'full'].includes(kind) ? 0 : kind === 'stack' ? 64 : 8);
+  await verifyCells(ctx, plan);
+}
+
+async function verifyCells(ctx, plan) {
   for (const { point, expected } of plan.cells)
     ctx.check(`${key(point)} is ${expected}`, await ctx.server.testBlock(point, expected));
 }
@@ -384,10 +480,15 @@ const taskScenario = ([kind, goal, lane], i) => ({
   lane: lane ?? 150 + i,
   title: `Bounded task: ${goal}${({ blocked: ' (blocked lid)', full: ' (full chest)', hungry: ' (starting hungry)', trees: ' (low canopy)', rise: ' (one-block rises)', crown: ' (last logs under leaves)', stumps: ' (ground-level stumps)', bank: ' (downhill approach)' })[kind] ?? ''}`,
   experimental: true,
-  longRunning: ['guard-30m', 'stack', 'charcoal'].includes(kind),
+  longRunning: ['guard-30m', 'guard-meals', 'stack', 'charcoal'].includes(kind),
   release: ['Experimental player task. No v0.1 release gate.'],
   plan: (input) => fixture(input, kind, goal),
-  ...(kind === 'hungry' && { during: (plan) => [plan.hooks.hunger, plan.hooks.sated] }),
+  ...(testsHunger(kind) && {
+    during: (plan) =>
+      Array(kind === 'guard-meals' ? mealTimes.length : 1)
+        .fill([plan.hooks.hunger, plan.hooks.sated])
+        .flat(),
+  }),
   actions: (plan) => [
     'set-home',
     `task "${goal}" ${plan.args.join(' ')}`,
@@ -397,7 +498,149 @@ const taskScenario = ([kind, goal, lane], i) => ({
   run,
 });
 
-export const taskScenarios = cases.map(taskScenario);
+// Use the same terrain, protected cells, decoy container and independent
+// server checks for the planner and the deterministic player task.
+function modelDelivery(kind, index) {
+  const goal = 'Gather and store 8 oak logs and return home';
+  return {
+    ...taskScenario([kind, goal, 177 + index]),
+    id: `delivery-${kind}-model`,
+    title: `Real model delivers eight logs on the ${kind} fixture`,
+    requiresModel: true,
+    plan: (input) => ({ ...fixture(input, kind, goal), model: true }),
+    actions: (plan) => [
+      'set-home',
+      `agent "${goal}" ${plan.args.join(' ')} --model <model> --verify-collect oak_log:8 --verify-deposit oak_log:8 --verify-home`,
+    ],
+  };
+}
+
+// Vanilla generates the trees and ground. Keep the plots small so the
+// server can survey every block. Protect an oak on the upper boundary
+// and check the log immediately above it too.
+const at = (x, y, z) => ({ x, y, z });
+const forests = [
+  {
+    seed: '20261219',
+    home: at(-307, 73, -65),
+    chest: at(-306, 73, -65),
+    near: at(-307, 73, -64),
+    min: at(-311, 71, -68),
+    max: at(-310, 77, -62),
+    top: at(-311, 77, -65),
+  },
+  {
+    seed: '20261220',
+    home: at(20, 66, 76),
+    chest: at(21, 66, 76),
+    near: at(19, 66, 76),
+    min: at(15, 66, 75),
+    max: at(24, 70, 79),
+    top: at(24, 70, 79),
+  },
+  {
+    seed: '20261222',
+    home: at(119, 63, 192),
+    chest: at(120, 63, 192),
+    near: at(118, 63, 192),
+    min: at(114, 63, 189),
+    max: at(122, 67, 191),
+    top: at(119, 67, 189),
+  },
+  {
+    seed: '20261223',
+    home: at(609, 63, 631),
+    chest: at(610, 63, 631),
+    near: at(608, 63, 631),
+    min: at(606, 63, 632),
+    max: at(614, 66, 635),
+    top: at(609, 66, 635),
+  },
+];
+
+function forestPlan({ home, chest, near, min, max, top }, bot, goal) {
+  const start = at(home.x + 0.5, home.y, home.z + 0.5);
+  const line = `${home.x - 16} ${home.z - 16} ${home.x + 16} ${home.z + 16}`;
+  const plot = [];
+  for (let x = min.x; x <= max.x; x++)
+    for (let y = min.y; y <= max.y; y++)
+      for (let z = min.z; z <= max.z; z++) if (x !== top.x || y !== top.y || z !== top.z) plot.push(at(x, y, z));
+  const cells = [top, at(top.x, top.y + 1, top.z)].map((point) => ({ point, expected: log }));
+  return {
+    kind: 'trees',
+    goal,
+    model: true,
+    points: { start, chest, near },
+    args: ['--storage', key(chest), '--plot', `${key(min)}:${key(max)}`, '--protect', `${key(top)}:${key(top)}`],
+    plot,
+    cells,
+    fixture: [`forceload add ${line}`],
+    prepare: [
+      `clear ${bot}`,
+      `tp ${bot} ${pos(start)}`,
+      // Player placement can replace short grass. setblock keep needs air.
+      // Only clear that vegetation on the two storage cells, never the trees.
+      ...[chest, near].map((p) => `fill ${pos(p)} ${pos(p)} air replace minecraft:short_grass`),
+      `setblock ${pos(chest)} minecraft:chest{Items:[${chestItems}]} keep`,
+      `setblock ${pos(near)} minecraft:barrel keep`,
+      `give ${bot} minecraft:iron_axe 1`,
+      `give ${bot} ${log} 4`,
+    ],
+    cleanup: [`clear ${bot}`, `forceload remove ${line}`],
+    reads: [
+      `execute if block ${pos(chest)} minecraft:chest`,
+      `execute if block ${pos(near)} minecraft:barrel`,
+      `data get block ${pos(near)} Items`,
+      ...[...plot, ...cells.map((c) => c.point)].map((p) => `execute if block ${pos(p)} ${log}`),
+    ],
+  };
+}
+
+export const forestScenarios = forests.map((site, index) => ({
+  ...modelDelivery('trees', index),
+  id: `delivery-forest-${site.seed}-model`,
+  title: `Eight logs from naturally generated trees on seed ${site.seed}`,
+  lane: 181 + index,
+  world: { seed: site.seed, levelType: 'minecraft:normal' },
+  plan: ({ bot }) => forestPlan(site, bot, 'Gather and store 8 oak logs and return home'),
+  async run(ctx, site) {
+    // Even with a fixed seed we have seen different trees in a given
+    // square. Count what is actually present before handing over control.
+    const plot = await ctx.step('survey generated oak and confirm the protected logs and containers', async () => {
+      for (const { point, expected } of site.cells)
+        if (!(await ctx.server.testBlock(point, expected))) throw new Error(`Generated oak missing at ${key(point)}.`);
+      const { chest, near } = site.points;
+      const storage = await ctx.server.testBlock(chest, 'minecraft:chest');
+      const decoy = await ctx.server.testBlock(near, 'minecraft:barrel');
+      if (!storage || !decoy) throw new Error('Generated terrain occupied one of the storage positions.');
+      const logs = [];
+      for (const p of site.plot) if (await ctx.server.testBlock(p, log)) logs.push(p);
+      if (logs.length < 8) throw new Error(`Only ${logs.length} editable oak logs in the generated plot.`);
+      return logs;
+    });
+    const plan = { ...site, plot };
+    try {
+      await run(ctx, plan);
+    } catch (error) {
+      // Preserve the failed pickup or navigation state before stopping the client.
+      try {
+        ctx.note('final', {
+          mode: (await ctx.bridge.observe()).mode,
+          position: await ctx.server.position(),
+          after: itemTotals(await ctx.server.inventory()),
+          chest: itemTotals(await ctx.server.items(plan.points.chest)),
+        });
+        await verifyPlot(ctx, plan, 8);
+        await verifyCells(ctx, plan);
+      } catch (readError) {
+        ctx.note('diagnosticError', readError.message);
+      }
+      throw error;
+    }
+  },
+}));
+
+export const taskScenarios = [...cases.map(taskScenario), ...['trees', 'rise', 'stumps'].map(modelDelivery)];
 export const bankScenario = {
   ...taskScenario(['bank', 'Gather and store 8 oak logs and return home', 174]),
   backends: ['fabric'],

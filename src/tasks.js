@@ -3,7 +3,7 @@ import { isDeepStrictEqual } from 'node:util';
 import { createObjective } from './objective.js';
 import { EMPTY_BLOCKS, heldCount } from './building.js';
 import { assertPlayable } from './protocol.js';
-import { blockOf, insideWalk, sameBlock } from './task-area.js';
+import { blockOf, insideWalk, sameBlock, selectedStorage } from './task-area.js';
 import { checkSupplies, hasFood, planTask, shedAt } from './task-plan.js';
 import { PLANKS, STONE_MATERIALS } from './recipes.js';
 import { LOGS } from './smelting.js';
@@ -78,22 +78,13 @@ function ensureControl(state, plan) {
   if (!insideWalk(plan.area, state.player.position)) throw new Error('Reached the task boundary.');
 }
 function checkStock(plan, state, initial) {
-  const container = state.containers?.find((c) => sameBlock(c, plan.area.storage));
-  if (!Array.isArray(container?.items) || container.members?.length > 1)
-    throw new Error('Could not verify the selected single container.');
+  const container = selectedStorage(state, plan.area, initial ? 0 : plan.criteria.deposit?.count);
   if (!initial) {
     const required = new Map();
     for (const { name, count } of plan.stock) required.set(name, (required.get(name) ?? 0) + count);
     for (const [name, n] of required) {
       if (heldCount(container.items, name) < n)
         throw new Error(`The selected container needs at least ${n} ${short(name)}.`);
-    }
-    const { deposit } = plan.criteria;
-    if (deposit) {
-      // The drivers count slots in the open window. Item totals cannot distinguish a chest
-      // full of non-stackable tools from one stack of logs.
-      if (!Number.isInteger(container.oakLogRoom)) throw new Error('Could not verify room for logs in storage.');
-      if (container.oakLogRoom < deposit.count) throw new Error('The selected container has too little room.');
     }
   } else if (plan.stock.length) {
     const spent = changes(initial, container.items);

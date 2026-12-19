@@ -454,6 +454,63 @@ test('preflight refuses without --accept-eula, the cached jar, or Java 21, point
   assert.match(serverProperties({ port: 25570, seed: 's' }), /^server-port=25570$/m);
 });
 
+test('each surveyed forest has a separate normal world, never the flat suite or a second seed', () => {
+  const names = ['20261219', '20261220', '20261222', '20261223'].map((seed) => `delivery-forest-${seed}-model`);
+  const suite = buildPlan(parseOptions(['--dry-run', '--all', '--experimental']));
+  assert.ok(suite.serverProperties.includes('level-type=minecraft\\:flat'));
+  assert.ok(!suite.scenarios.some((s) => names.includes(s.id)));
+  for (const id of names) {
+    const seed = id.split('-')[2];
+    for (const backend of ['bot', 'fabric']) {
+      const plan = buildPlan(parseOptions(['--dry-run', '--backend', backend, '--scenario', id]));
+      assert.ok(plan.serverProperties.includes('level-type=minecraft\\:normal'));
+      assert.ok(plan.serverProperties.includes(`level-seed=${seed}`));
+      const [site] = plan.scenarios;
+      assert.equal(site.requiresModel, true);
+      assert.ok(site.plot.length >= 8);
+      assert.equal(site.cells.length, 2);
+      const placed = site.prepare.filter((c) => c.startsWith('setblock '));
+      assert.equal(placed.length, 2);
+      assert.ok(placed.every((c) => c.endsWith(' keep')));
+      const points = [...site.plot, ...site.cells.map((c) => c.point)];
+      assert.equal(new Set(points.map((p) => JSON.stringify(p))).size, points.length);
+      assert.deepEqual(
+        [...site.fixture, ...site.prepare].filter((c) => c.startsWith('fill ')),
+        [site.points.chest, site.points.near].map(({ x, y, z }) => {
+          const position = `${x} ${y} ${z}`;
+          return `fill ${position} ${position} air replace minecraft:short_grass`;
+        }),
+      );
+      assert.ok(placed.every((c) => / minecraft:(chest|barrel)/.test(c)));
+      assert.ok(site.args.includes('--protect'));
+    }
+    for (const other of ['task-logs', ...names.filter((n) => n !== id)])
+      assert.throws(() => parseOptions(['--scenario', id, '--scenario', other]), /single --scenario/);
+  }
+});
+
+test('a forest with too little editable oak stops at the independent survey, before handing over control', async () => {
+  const [scenario] = parseOptions(['--scenario', 'delivery-forest-20261220-model']).scenarios;
+  const site = scenario.plan({ bot: BOT });
+  const editable = new Set(site.plot);
+  let inspected = 0;
+  const ctx = {
+    step: (_name, fn) => fn(),
+    server: {
+      testBlock: async (p, block) => {
+        if (!editable.has(p)) return true;
+        assert.equal(block, 'minecraft:oak_log');
+        return ++inspected <= 7;
+      },
+    },
+  };
+  await assert.rejects(scenario.run(ctx, site), /Only 7 editable oak logs/);
+  assert.equal(inspected, site.plot.length);
+  assert.equal(inspected, 10 * 5 * 5 - 1);
+  ctx.server.testBlock = async () => false;
+  await assert.rejects(scenario.run(ctx, site), /Generated oak missing/);
+});
+
 test('the test server saves chunks without synchronous writes, so slow fsync cannot stall console commands', () => {
   const properties = serverProperties({ port: 25570, seed: 's' });
   assert.match(properties, /^sync-chunk-writes=false$/m);
@@ -1084,55 +1141,58 @@ test('craft refusal fails acceptance if ingredients disappear despite the expect
   }
 });
 
-test('withdraw-craft-model requires both criteria, matching server reads, and manual control', async () => {
-  const scenario = byId('withdraw-craft-model');
-  const start = { x: laneOrigin(scenario.lane).x + 0.5, y: -60, z: 0.5 };
-  const model = 'test-model';
-  for (const [changes, failure] of [
-    [{}, null],
-    [{ status: 'criteria_unmet' }, /agent reports criteria_met/],
-    [{ withdrawMet: false }, /agent verified withdraw independently/],
-    [{ craftMet: false }, /agent verified craft independently/],
-    [{ oakLogs: 19 }, /server chest lost exactly four cobblestone/],
-    [{ leftoverStone: 0 }, /server inventory holds the crafted pickaxe and one cobblestone/],
-    [{ mode: 'agent' }, /agent handed back manual control/],
-    [{ stopping: true }, /agent handed back manual control/],
-  ]) {
-    const {
-      status = 'criteria_met',
-      withdrawMet = true,
-      craftMet = true,
-      oakLogs = 20,
-      leftoverStone = 1,
-      mode = 'manual',
-      stopping = false,
-    } = changes;
-    const world = fakeWorld({ start });
-    const deps = fakeDeps(world, {
-      runAgent: async (_adapter, goal, options) => {
-        assert.match(goal, /Withdraw exactly four cobblestone.*Craft one stone pickaxe/);
-        assert.equal(options.model, model);
-        assert.equal(options.modelTimeout, 120);
-        assert.equal(options.fetchImpl, undefined);
-        assert.deepEqual(options.criteria, {
-          withdraw: { item: 'cobblestone', count: 1 },
-          craft: { item: 'stone_pickaxe', count: 1 },
-        });
-        world.chest.find((item) => item.id === 'minecraft:cobblestone').count = 1;
-        world.chest.find((item) => item.id === 'minecraft:oak_log').count = oakLogs;
-        world.inventory = [{ id: 'minecraft:stone_pickaxe', count: 1 }];
-        if (leftoverStone) world.inventory.push({ id: 'minecraft:cobblestone', count: leftoverStone });
-        world.mode = mode;
-        world.stopping = stopping;
-        world.job = { status: 'completed' };
-        return { status, verification: { checks: { withdraw: { met: withdrawMet }, craft: { met: craftMet } } } };
-      },
-    });
-    const record = await runScenario(scenario, env(world, deps, { model }));
-    assert.equal(record.status, failure ? 'fail' : 'pass', record.reason);
-    if (failure) assert.match(record.reason, failure);
-  }
-});
+for (const limited of [true, false])
+  test(`${limited ? 'limited' : 'withdraw'}-craft-model requires both criteria, matching server reads, and manual control`, async () => {
+    const scenario = byId(limited ? 'limited-craft-model' : 'withdraw-craft-model');
+    const start = { x: laneOrigin(scenario.lane).x + 0.5, y: -60, z: 0.5 };
+    const model = 'test-model';
+    for (const [changes, failure] of [
+      [{}, null],
+      [{ status: 'criteria_unmet' }, /agent reports criteria_met/],
+      [{ withdrawMet: false }, /agent verified withdraw independently/],
+      [{ craftMet: false }, /agent verified craft independently/],
+      [{ oakLogs: 19 }, /server chest lost exactly four cobblestone/],
+      [{ leftoverStone: 0 }, /server inventory holds the crafted pickaxe and one cobblestone/],
+      [{ mode: 'agent' }, /agent handed back manual control/],
+      [{ stopping: true }, /agent handed back manual control/],
+    ]) {
+      const {
+        status = 'criteria_met',
+        withdrawMet = true,
+        craftMet = true,
+        oakLogs = 20,
+        leftoverStone = 1,
+        mode = 'manual',
+        stopping = false,
+      } = changes;
+      const world = fakeWorld({ start });
+      const deps = fakeDeps(world, {
+        runAgent: async (_adapter, goal, options) => {
+          assert.match(goal, /Withdraw exactly four cobblestone.*Craft one stone pickaxe/);
+          assert.equal(options.withdrawLimit, limited ? 4 : undefined);
+          assert.equal(options.allowActions, limited ? 'withdraw,craft' : undefined);
+          assert.equal(options.model, model);
+          assert.equal(options.modelTimeout, 120);
+          assert.equal(options.fetchImpl, undefined);
+          assert.deepEqual(options.criteria, {
+            withdraw: { item: 'cobblestone', count: 1 },
+            craft: { item: 'stone_pickaxe', count: 1 },
+          });
+          world.chest.find((item) => item.id === 'minecraft:cobblestone').count = 1;
+          world.chest.find((item) => item.id === 'minecraft:oak_log').count = oakLogs;
+          world.inventory = [{ id: 'minecraft:stone_pickaxe', count: 1 }];
+          if (leftoverStone) world.inventory.push({ id: 'minecraft:cobblestone', count: leftoverStone });
+          world.mode = mode;
+          world.stopping = stopping;
+          world.job = { status: 'completed' };
+          return { status, verification: { checks: { withdraw: { met: withdrawMet }, craft: { met: craftMet } } } };
+        },
+      });
+      const record = await runScenario(scenario, env(world, deps, { model }));
+      assert.equal(record.status, failure ? 'fail' : 'pass', record.reason);
+      if (failure) assert.match(record.reason, failure);
+    }
+  });
 
 test('a --model run inside a Boat check is recorded as a pre-check, never as real-model evidence', async () => {
   const argv = ['--scenario', 'withdraw-craft-model', '--accept-eula', '--model', 'qwen3:1.7b'];
@@ -1155,6 +1215,26 @@ test('a --model run inside a Boat check is recorded as a pre-check, never as rea
   const mac = await runAcceptance(parseOptions(argv, {}), fakeDeps(fakeWorld(), { runAgent: deps.runAgent }));
   assert.equal(mac.modelPrecheck, undefined);
   assert.deepEqual(mac.scenarios[0].release, byId('withdraw-craft-model').release);
+});
+
+test('RunPod model trials use a dedicated loopback tunnel and are always pre-checks', async () => {
+  const argv = ['--scenario', 'withdraw-craft-model', '--accept-eula', '--model', 'qwen3.5:9b'];
+  const env = { MCA_BOAT_CHECK: '1', MCA_RUNPOD_CHECK: '1' };
+  const options = parseOptions(argv, env);
+  assert.equal(options.ollama, 'http://127.0.0.1:21434');
+  assert.equal(options.modelPrecheck, true);
+  assert.throws(() => parseOptions(argv.slice(0, 3), env), /require --model/);
+  assert.throws(() => parseOptions([...argv, '--ollama', 'http://localhost:11434'], env), /Omit --ollama/);
+  const [planned] = buildPlan(options).scenarios;
+  assert.ok(planned.release.every((text) => text.startsWith('pre-check only (RunPod): ')));
+  const results = await runAcceptance(options, fakeDeps(fakeWorld(), { runAgent: async () => ({ status: 'failed' }) }));
+  assert.equal(results.modelPrecheck.host, 'runpod');
+  assert.match(results.review.note, /RunPod/);
+  assert.deepEqual(results.scenarios[0].release, planned.release);
+  const direct = parseOptions(['--fast'], { RUNPOD_POD_ID: 'example' });
+  assert.equal(direct.modelPrecheck, true);
+  assert.equal(direct.ollama, 'http://127.0.0.1:11434');
+  assert.ok(buildPlan(direct).scenarios.every((entry) => entry.release.every((text) => text.includes('RunPod'))));
 });
 
 const SURVIVAL = ['eat-timeout', 'low-health-retreat', 'eat-retreat-timeout', 'collect-full-inventory'];
@@ -2377,6 +2457,58 @@ test('low-health-retreat passes when the server confirms the retreat home and fa
   const away = await run({ arrive: false });
   assert.equal(away.record.status, 'fail');
   assert.match(away.record.reason, /server Pos is within 2 blocks of home/);
+});
+
+test('recovering a delivery needs actual replacements, preserved stock, a bounded cut and manual control', async () => {
+  const scenario = byId('restore-delivery-model');
+  const plan = scenario.plan({ bot: BOT, lane: scenario.lane });
+  assert.equal(plan.patch.length, 24);
+  assert.match(plan.hooks.removeStored, /Items\[\{id:"minecraft:oak_log"\}\]$/);
+  assert.ok(!parseOptions(['--all']).scenarios.includes(scenario));
+  for (const { status = 'criteria_met', stored = 11, held = 4, left = 5, mode = 'manual', pass = false } of [
+    { pass: true },
+    { status: 'pickup_failed', held: 14, left: 6 },
+    { status: 'step_limit' },
+    { stored: 10 },
+    { held: 3 },
+    { left: 4 },
+    { mode: 'agent' },
+  ]) {
+    const world = fakeWorld();
+    const deps = fakeDeps(world, {
+      runAgent: async (_adapter, goal, { fetchImpl, allowActions, plot, storage, replaceLostLogs }) => {
+        assert.match(goal, /eleven replacements/);
+        assert.equal(allowActions, 'collect,deposit,home');
+        assert.equal(plot, '11289,-60,-1:11292,-59,1');
+        assert.equal(storage, '11298,-60,0');
+        assert.equal(replaceLostLogs, 11);
+        world.chest.find((item) => item.id === 'minecraft:oak_log').count = 11;
+        const content = JSON.stringify({ history: [{ action: { type: 'deposit' }, result: {} }] });
+        await fetchImpl('data:,response', { method: 'POST', body: JSON.stringify({ messages: [{ content }] }) });
+        world.chest = [
+          { id: 'minecraft:oak_log', count: stored },
+          { id: 'minecraft:cobblestone', count: 5 },
+        ];
+        world.inventory.find((item) => item.id === 'minecraft:oak_log').count = held;
+        for (const { x, y, z } of plan.patch.slice(0, left)) world.blocks[`${x} ${y} ${z}`] = 'minecraft:oak_log';
+        world.mode = mode;
+        if (status === 'pickup_failed') throw new Error('Gathered only ten logs.');
+        return {
+          status,
+          model: { requests: 6 },
+          verification: { checks: { deposit: { evidence: 'refreshed', storedAdditional: stored - 3 } } },
+        };
+      },
+    });
+    const record = await runScenario(scenario, env(world, deps, { model: 'test' }));
+    if (status === 'pickup_failed') {
+      assert.match(record.reason, /Gathered only ten logs/);
+      assert.equal(record.observations.remainingLogs, 6);
+      assert.equal(record.observations.controlAfterFailure, 'manual');
+      assert.equal(record.observations.final.held, 14);
+    } else assert.equal(record.observations.modelUsage?.requests, 6, record.reason);
+    assert.equal(record.status, pass ? 'pass' : 'fail', record.reason);
+  }
 });
 
 test('model-only scenarios are skipped without --model and never faked', async () => {
@@ -3790,6 +3922,37 @@ test('a failed packaged smoke check fails the scenario, and a bad archive stops 
   assert.equal(refused.packaged.archiveSha256, null);
 });
 
+test('bounded model trials use the same protected terrain as the corresponding chore', () => {
+  for (const kind of ['trees', 'rise', 'stumps']) {
+    const id = `delivery-${kind}-model`;
+    const model = byId(id);
+    const input = { bot: BOT, lane: model.lane };
+    assert.deepEqual(model.plan(input), { ...byId(`task-${kind}`).plan(input), model: true });
+    assert.equal(model.requiresModel, true);
+    assert.equal(model.experimental, true);
+    assert.ok(!parseOptions(['--fast', '--experimental']).scenarios.includes(model));
+    const [plan] = buildPlan(parseOptions(['--dry-run', '--scenario', id])).scenarios;
+    assert.match(plan.actions[1], /--storage .* --plot .* --protect .* --model /);
+    assert.ok(plan.willSkip);
+  }
+});
+
+test('the hour-long guard discloses all food interventions and resets the world', () => {
+  const [watch] = buildPlan(parseOptions(['--dry-run', '--scenario', 'task-guard-meals'])).scenarios;
+  assert.ok(watch.fixture.includes('difficulty easy'));
+  assert.ok(watch.fixture.includes('gamerule naturalRegeneration false'));
+  assert.ok(watch.fixture.includes('gamerule doDaylightCycle true'));
+  assert.equal(watch.during.length, 10);
+  for (let i = 0; i < watch.during.length; i += 2) {
+    assert.match(watch.during[i], /^effect give .* minecraft:hunger /);
+    assert.match(watch.during[i + 1], /^effect clear .* minecraft:hunger$/);
+  }
+  assert.ok(watch.cleanup.includes('difficulty peaceful'));
+  assert.ok(watch.cleanup.includes('gamerule naturalRegeneration true'));
+  assert.ok(watch.cleanup.includes('gamerule doDaylightCycle false'));
+  assert.ok(watch.cleanup.includes('time set 1000'));
+});
+
 test('player chores, panel and model trials stay opt-in and bound to their backends', () => {
   const all = ['--backend', 'fabric', '--all'];
   const ids = (flags) => parseOptions(flags).scenarios.map((s) => s.id);
@@ -3815,7 +3978,7 @@ test('player chores, panel and model trials stay opt-in and bound to their backe
     assert.ok(optIn.includes(id));
     assert.ok(fast.includes(id));
   }
-  for (const id of ['task-guard-30m', 'task-stack', 'task-charcoal']) {
+  for (const id of ['task-guard-30m', 'task-guard-meals', 'task-stack', 'task-charcoal']) {
     assert.ok(optIn.includes(id));
     assert.ok(!fast.includes(id));
   }

@@ -10,6 +10,8 @@
 #       --scenario withdraw-craft-model --model qwen3.5:4b --no-thinking
 #                                          a real-model pre-check: the sandbox installs a pinned Ollama,
 #                                          pulls the model and serves it on the CPU (never evidence)
+#   scripts/boat-check.sh --runpod -- CMD   run an offline --model pre-check through an existing
+#                                          private Ollama tunnel on 127.0.0.1:21434 (no Pod creation)
 #   scripts/boat-check.sh --save [-- CMD]  after a passing run, save the sandbox (caches and
 #                                          toolchain, no checkouts) as the warm snapshot
 #   scripts/boat-check.sh --status         show this worktree's sandbox
@@ -39,10 +41,11 @@ idle=${MCA_BOAT_IDLE:-0}
 max_check=${MCA_BOAT_MAX_CHECK:-7200}
 keep_checks=${MCA_BOAT_KEEP_CHECKS:-3}
 key=${MCA_BOAT_KEY:-default}
-action=check cmd="" save=0 fetch=()
+action=check cmd="" save=0 fetch=() runpod=0 forward_pid=""
 while [ $# -gt 0 ]; do
     case "$1" in
         --save) save=1 ;;
+        --runpod) runpod=1 ;;
         --fetch)
             [ $# -gt 1 ] || die 2 "--fetch needs a path"
             fetch+=("$2"); shift ;;
@@ -70,6 +73,10 @@ done
 # stops the sandbox within busy_ttl seconds.
 busy_ttl=1800 keepalive_every=600
 [[ $key =~ ^[A-Za-z0-9_-]{1,40}$ ]] || die 2 "MCA_BOAT_KEY may only use letters, digits, - and _ (at most 40)"
+if [ "$runpod" = 1 ]; then
+    [[ $action = check && $save = 0 && $cmd == *--model* && $cmd != *--dry-run* ]] \
+        || die 2 "--runpod is only for live --model pre-checks"
+fi
 if [ -z "$cmd" ]; then
     # The hand-off checks, as CONTRIBUTING.md lists them.
     cmd="npm run lint && npm run lint:mod && npm run check && npm test && npm run test:planners && npm start -- demo --smoke && npm run build:mod && npm run verify:mod"
@@ -77,7 +84,7 @@ elif [[ $cmd =~ (dev:mod|runClient|--ollama) ]]; then
     # The headless Fabric acceptance runner (npm run acceptance:fabric) is the one client run allowed here.
     die 2 "interactive Minecraft clients and Ollama evidence runs stay on the Mac (AGENTS.md); use npm run acceptance:fabric for a headless client check"
 elif [[ $cmd =~ --model && ! $cmd =~ (acceptance:(bot|fabric)|live-bot-acceptance\.js) ]]; then
-    # A small model on the sandbox CPU is allowed only as an acceptance runner pre-check (owner, 2026-11-26).
+    # Model runs in Boat are allowed only as acceptance runner pre-checks.
     die 2 "--model runs here only as an acceptance runner pre-check (npm run acceptance:bot -- ... --model NAME); other Ollama runs stay on the Mac (AGENTS.md)"
 fi
 
@@ -146,8 +153,14 @@ modes=$(git ls-files -z | while IFS= read -r -d '' path; do
         done | base64 | tr -d '\n')
 [ -n "$modes" ] || modes=-
 exec_log=$local_dir/$check.jsonl
+if [ "$runpod" = 1 ]; then
+    # Keep all SSH keys on the control machine. Expose only the dedicated
+    # Ollama tunnel to this sandbox, never the normal local Ollama port.
+    boat forward "$id" --reverse --local 21434 --remote 21434 --bind 127.0.0.1 </dev/null >&2 &
+    forward_pid=$!
+fi
 set +e
-boat exec "$id" --json --timeout 0 "bash $remote_dir/scripts/boat-check-remote.sh $remote_dir $keep_checks $encoded $modes" \
+boat exec "$id" --json --timeout 0 "bash $remote_dir/scripts/boat-check-remote.sh $remote_dir $keep_checks $encoded $modes $runpod" \
     | tee "$exec_log" \
     | jq -R --unbuffered -j '. as $line | (try fromjson catch null) as $frame
         | if ($frame | type) != "object" then $line + "\n"
@@ -411,6 +424,10 @@ start_keepalive() {
 # shellcheck disable=SC2329  # run by the EXIT trap
 cleanup() {
     set +e
+    if [ -n "$forward_pid" ]; then
+        kill "$forward_pid" 2>/dev/null
+        wait "$forward_pid" 2>/dev/null
+    fi
     [ -z "$keepalive_pid" ] || kill "$keepalive_pid" 2>/dev/null
     [ -z "$new_log" ] || { record_new_id; rm -f "$new_log"; }
     [ -z "$bundle" ] || rm -f "$bundle"

@@ -99,6 +99,8 @@ test('review-bot groups coverage and prefers the latest attempt over older attem
   assert.deepEqual(
     report.supplemental.map(({ id }) => id),
     [
+      'restore-delivery-model',
+      'limited-craft-model',
       'eat-timeout',
       'low-health-retreat',
       'eat-retreat-timeout',
@@ -136,6 +138,10 @@ test('review-bot groups coverage and prefers the latest attempt over older attem
       'task-rise',
       'task-crown',
       'task-stumps',
+      'task-guard-meals',
+      'delivery-trees-model',
+      'delivery-rise-model',
+      'delivery-stumps-model',
       'smelt-exact',
       'smelt-charcoal-logs',
       'smelt-place-furnace',
@@ -345,6 +351,15 @@ test('review-bot rejects packaged-jar Fabric pre-checks, and any Fabric result r
     );
   const gate = report.gates.find(({ gate }) => gate === 'bot-withdraw-craft');
   assert.equal(gate.offline.find(({ id }) => id === 'withdraw').status, 'missing');
+});
+
+test('review-bot refuses the offline portion of RunPod pre-checks too', async (t) => {
+  const { reports, parse } = await review(t, [
+    { ...run(1, [{ id: 'withdraw', status: 'pass' }]), modelPrecheck: { host: 'runpod' } },
+  ]);
+  await assert.rejects(parse, /1 bot result file\(s\) rejected/);
+  assert.equal(reports[0].runs.length, 0);
+  assert.match(reports[0].rejected[0].reason, /RunPod pre-check/);
 });
 
 test('review-bot rejects Boat real-model pre-checks, including their offline scenarios', async (t) => {

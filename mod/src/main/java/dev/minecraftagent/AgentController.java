@@ -651,10 +651,7 @@ public final class AgentController {
                 else if (harvest != null) {
                     try {
                         if (!harvest.tick(now, have))
-                            beginReturn(
-                                    now,
-                                    new CollectionReturn(
-                                            "No more reachable oak logs or edits left in the selected plot.", true));
+                            beginReturn(now, new CollectionReturn(harvest.exhaustionMessage(), true));
                     } catch (RuntimeException e) {
                         beginReturn(now, CollectionReturn.failed(JobMessages.failureReason(e)));
                     }
