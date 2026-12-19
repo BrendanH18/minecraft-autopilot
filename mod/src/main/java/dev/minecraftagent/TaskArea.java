@@ -96,6 +96,7 @@ record TaskArea(
     // It must never add a target the player did not mark, or omit a protected box.
     static void requireDraft(JsonObject area, JsonObject draft) {
         String radius = field(draft, "radius");
+        if (!radius.matches("[0-9]*")) throw mismatch();
         if (integer(area, "radius", 6, 64) != (radius.isEmpty() ? 24 : Integer.parseInt(radius))) throw mismatch();
         for (String key : List.of("storage", "station")) {
             if (area.has(key) && !cell(area.get(key)).equals(mark(draft, key))) throw mismatch();

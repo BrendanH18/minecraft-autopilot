@@ -129,17 +129,20 @@ test('full storage fails before mining and a changed preview never acquires', as
   assert.equal((await adapter.observe()).mode, 'manual');
 });
 
-test('fresh inspection detects stolen logs even when the deposit job completed', async (t) => {
+test('a delivery lost during the final walk home cannot pass on a cached chest read', async (t) => {
   const { adapter, driver } = await fixture(t);
   const original = driver.execute.bind(driver);
-  let reads = 0;
+  const actions = [];
   driver.execute = async (action, opts) => {
-    if (action.type === 'inspect_storage' && ++reads === 2) driver.chest.items = [];
+    if (action.type === 'home' && actions.at(-1) === 'deposit') driver.chest.items = [];
+    actions.push(action.type);
     return original(action, opts);
   };
   const report = await runTask(adapter, gather, options);
+  assert.deepEqual(actions.slice(-3), ['deposit', 'home', 'inspect_storage']);
   assert.equal(report.status, 'stopped');
   assert.equal(report.checks.deposit.met, false);
+  assert.equal(report.checks.storedAmount.met, false);
 });
 
 test('an emergency stop after gathering cannot trigger another acquire or a late transfer', async (t) => {
@@ -254,7 +257,13 @@ test('the task form includes all permitted blocks and costs and keeps a distant 
     'Damaged tools',
   ])
     assert.ok(rows.includes(message), message);
-  assert.equal(plan.steps.filter((step) => step.action.type === 'home').length, 3);
+  assert.equal(plan.steps.filter((step) => step.action.type === 'home').length, 2);
+  assert.deepEqual(
+    plan.steps.slice(-2).map((step) => step.action.type),
+    ['home', 'inspect_storage'],
+  );
+  assert.equal(readDraft({ goal, radius: '' }).options.radius, 24);
+  for (const radius of ['24.0', '+24', '0x18', '5', '65']) assert.throws(() => readDraft({ goal, radius }), /digits/);
   assert.throws(() => readDraft({ goal, plotStart: '1,2,3' }), /both corners/);
   assert.throws(() => planTask(goal, { ...form, station: '20,64,0' }, state), /12 blocks/);
   state.player.position.x = 3;
@@ -299,6 +308,47 @@ test('plot charcoal budgets only the oak shortfall for input and plank fuel', ()
     4,
   );
   assert.equal(plan.area.fuel, 'minecraft:oak_planks');
+});
+
+test('Fabric checks for a hotbar axe or empty hand before offering a plot task', () => {
+  const state = workshop().observe();
+  state.backend = 'fabric';
+  state.inventory = Array.from({ length: 9 }, (_, slot) => ({ slot, name: 'minecraft:stone_pickaxe', count: 1 }));
+  assert.throws(() => planTask(gather, options, state), /hotbar/);
+  state.inventory[0].name = 'minecraft:iron_axe';
+  assert.doesNotThrow(() => planTask(gather, options, state));
+  state.inventory.shift();
+  assert.doesNotThrow(() => planTask(gather, options, state));
+});
+
+test('missing fuel permission refuses a charcoal batch without spending it', () => {
+  const plan = planTask('Make 16 charcoal', { storage: options.storage, station: '2,64,-1' }, workshop().observe());
+  const { area } = plan;
+  const smelt = plan.steps.find(({ action }) => action.type === 'smelt').action;
+  const { fuel } = area;
+  area.batches = area.batches.slice(-1);
+  delete area.fuel;
+  assert.throws(() => requireTaskAction(area, smelt), /permissions/);
+  area.fuel = fuel;
+  requireTaskAction(area, smelt);
+  assert.deepEqual(area.batches, []);
+});
+
+test('a hostile arriving during the last roof check prevents guard verification', async (t) => {
+  const { adapter, driver } = await fixture(t);
+  const execute = driver.execute.bind(driver);
+  let inspected = 0;
+  driver.execute = async (action, opts) => {
+    const result = await execute(action, opts);
+    if (action.type === 'inspect_blocks' && ++inspected === 2)
+      driver.threats = [{ type: 'minecraft:zombie', x: 3, y: 64, z: 0, visible: true }];
+    return result;
+  };
+  const report = await runTask(adapter, 'Guard for 1 second');
+  assert.equal(inspected, 2);
+  assert.equal(report.status, 'stopped');
+  assert.match(report.reason, /danger/);
+  assert.equal(report.manualControl, true);
 });
 
 test('guard can eat the last bread and ignores an occluded mob, then stops when a visible threat arrives', async (t) => {
