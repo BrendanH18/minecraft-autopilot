@@ -142,7 +142,7 @@ public final class AgentController {
                 boolean begin = operation.equals("begin");
                 if (begin && !controlEpoch.equals(string(body, "controlEpoch")))
                     throw new IllegalStateException("Control changed. Preview again.");
-                if (begin) requireSafeHandoff();
+                requireSafeHandoff();
                 JsonObject result = handoff.start(client, controlEpoch, begin);
                 if (begin) controlEpoch = UUID.randomUUID().toString();
                 return result;
@@ -1191,7 +1191,7 @@ public final class AgentController {
             throw new IllegalStateException("Close the game menu and resume Minecraft first.");
     }
 
-    // Apply the helper's safety thresholds on the tick that issues the ticket.
+    // The helper sees at most 16 threats. Check the whole area at preview and again on the ticket tick.
     private void requireSafeHandoff() {
         var player = client.player;
         var threats = client.world.getEntitiesByClass(
