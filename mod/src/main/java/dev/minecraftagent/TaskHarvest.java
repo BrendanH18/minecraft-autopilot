@@ -41,6 +41,7 @@ final class TaskHarvest {
     private boolean pickup;
     private long since;
     private long approachStarted;
+    private String missedPickup;
 
     TaskHarvest(MinecraftClient client, TaskArea area, int quota) {
         this.client = client;
@@ -199,6 +200,12 @@ final class TaskHarvest {
     // Never mine a replacement to compensate for a lost drop. The quota caps block changes too.
     private void pickUp(long now, int have) {
         if (have > held || now - since > 5_000_000_000L) {
+            if (have <= held) {
+                if (!client.world.isChunkLoaded(target)) missedPickup = "The last missed log went out of view.";
+                else if (client.world.getBlockState(target).isOf(Blocks.OAK_LOG))
+                    missedPickup = "A log was still standing after a cut attempt.";
+                else missedPickup = "A cut left no confirmed pickup. Check for loose logs.";
+            }
             stop();
             skipped.clear();
             pickup = false;
@@ -244,6 +251,12 @@ final class TaskHarvest {
     }
 
     private long cleanupStarted;
+
+    String exhaustionMessage() {
+        if (attempts < quota) return "No more reachable oak logs in the selected plot.";
+        return "Used all " + quota + " approved cut attempts. "
+                + (missedPickup == null ? "Check the plot and inventory." : missedPickup);
+    }
 
     /** False when the plot or edit budget is exhausted. Inventory decides success. */
     boolean tick(long now, int have) {
@@ -303,7 +316,6 @@ final class TaskHarvest {
                 return true;
             selectAxe();
             held = have;
-            breaking = true;
         }
         face(hit.getPos());
         client.interactionManager.updateBlockBreakingProgress(target, hit.getSide());
@@ -313,6 +325,11 @@ final class TaskHarvest {
             pickup = true;
             since = now;
             stop();
+        } else {
+            // During the cooldown after a break the interaction manager can
+            // accept this tick without starting a dig. If the target becomes
+            // our footing in that interval, it has not cost a cut or a pickup.
+            breaking = client.interactionManager.isBreakingBlock();
         }
         return true;
     }
