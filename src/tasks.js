@@ -135,6 +135,8 @@ async function checkShelter(home, execute) {
     throw new Error('Save home on a solid floor with standing room and a solid roof two to four blocks above it.');
 }
 
+const dangerNearby = (state) => state.threats?.some((t) => t.distance <= 5 && t.visible !== false);
+
 async function guardHome(plan, { read, execute, signal, progress, report }) {
   const { seconds } = plan.intent;
   const start = performance.now();
@@ -155,7 +157,7 @@ async function guardHome(plan, { read, execute, signal, progress, report }) {
     record.minHunger = Math.min(record.minHunger, hunger);
     record.furthest = Math.max(record.furthest, away);
     if (state.timeOfDay !== undefined) record.lastTimeOfDay = state.timeOfDay;
-    if (health < 12 || away > 2 || state.threats?.some((t) => t.distance <= 5 && t.visible !== false)) {
+    if (health < 12 || away > 2 || dangerNearby(state)) {
       if (!state.recovering) await execute({ type: 'home' });
       throw new Error('Guard interrupted by low health, danger or displacement. Check your shelter.');
     }
@@ -179,8 +181,8 @@ async function guardHome(plan, { read, execute, signal, progress, report }) {
   }
 }
 
-export function requireSafeStart({ player, threats }) {
-  if (player.health < 12 || player.hunger < 7 || threats?.some((t) => t.distance <= 5 && t.visible !== false))
+export function requireSafeStart(state) {
+  if (state.player.health < 12 || state.player.hunger < 7 || dangerNearby(state))
     throw new Error('Move to safety, eat and recover before continuing.');
 }
 
@@ -295,6 +297,8 @@ export async function runTask(
     }
     if (plan.area.build) blocks = await checkShed(execute, plan, true);
     const final = await read();
+    if (report.guard && (final.recovering || dangerNearby(final)))
+      throw new Error('Guard interrupted by danger during the final shelter check.');
     const result = objective.check(final, { storageRefreshed: !!storageAfter, blocks });
     report.checks = result.checks;
     report.checks.materials = verifyMaterials(plan, initial.inventory, final.inventory, harvestExtras);

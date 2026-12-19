@@ -8,8 +8,10 @@ import baritone.api.pathing.goals.GoalComposite;
 import dev.minecraftagent.BuildingRules.Cell;
 import java.util.ArrayList;
 import java.util.Comparator;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import net.minecraft.block.Blocks;
 import net.minecraft.client.MinecraftClient;
@@ -32,6 +34,7 @@ final class TaskHarvest {
     private final TaskArea area;
     private final List<BlockPos> plot = new ArrayList<>();
     private final Set<BlockPos> skipped = new HashSet<>();
+    private final Map<Integer, Integer> existingDrops = new HashMap<>();
     private final int quota;
     private int attempts;
     private int held;
@@ -49,6 +52,36 @@ final class TaskHarvest {
         Cell min = area.plot().min(), max = area.plot().max();
         for (BlockPos pos : BlockPos.iterate(min.x(), min.y(), min.z(), max.x(), max.y(), max.z()))
             if (area.harvestable(cell(pos))) plot.add(pos.toImmutable());
+        rememberLooseLogs();
+    }
+
+    private void rememberLooseLogs() {
+        for (var entity : client.world.getEntities()) {
+            if (entity instanceof ItemEntity item
+                    && item.getStack().isOf(Items.OAK_LOG)
+                    && area.within(cell(item.getBlockPos())))
+                existingDrops.put(item.getId(), item.getStack().getCount());
+        }
+    }
+
+    private boolean newDrop(ItemEntity item) {
+        return !existingDrops.containsKey(item.getId())
+                && item.getStack().isOf(Items.OAK_LOG)
+                && area.within(cell(item.getBlockPos()));
+    }
+
+    // Walking can pick up old drops even if we never target them. Only confirm
+    // a harvest if its gain still suffices after excluding those possible pickups.
+    boolean confirmed(int surplus) {
+        if (attempts < quota) return false;
+        for (var entry : existingDrops.entrySet()) {
+            var entity = client.world.getEntityById(entry.getKey());
+            int left = entity instanceof ItemEntity item && item.getStack().isOf(Items.OAK_LOG)
+                    ? item.getStack().getCount()
+                    : 0;
+            surplus -= Math.max(0, entry.getValue() - left);
+        }
+        return surplus >= 0;
     }
 
     static Cell cell(BlockPos p) {
@@ -205,10 +238,7 @@ final class TaskHarvest {
             target = null;
             return;
         }
-        var drops = client.world.getEntitiesByClass(
-                ItemEntity.class,
-                new Box(target).expand(3, 8, 3),
-                item -> item.getStack().isOf(Items.OAK_LOG) && area.within(cell(item.getBlockPos())));
+        var drops = client.world.getEntitiesByClass(ItemEntity.class, new Box(target).expand(3, 8, 3), this::newDrop);
         BlockPos next = drops.stream()
                 .min(Comparator.comparingDouble(item -> item.getPos().squaredDistanceTo(Vec3d.ofCenter(target))))
                 .map(this::pickupCell)
@@ -230,7 +260,7 @@ final class TaskHarvest {
         var drops = client.world.getEntitiesByClass(
                 ItemEntity.class,
                 new Box(min.x() - 2, min.y() - 6, min.z() - 2, max.x() + 3, max.y() + 3, max.z() + 3),
-                d -> d.getStack().isOf(Items.OAK_LOG) && area.within(cell(d.getBlockPos())));
+                this::newDrop);
         var next = drops.stream()
                 .min(Comparator.comparingDouble(d -> d.squaredDistanceTo(client.player)))
                 .map(this::pickupCell)
@@ -297,6 +327,7 @@ final class TaskHarvest {
         if (!breaking) {
             stop();
             selectAxe();
+            if (attempts == 0) rememberLooseLogs();
             held = have;
             breaking = true;
         }

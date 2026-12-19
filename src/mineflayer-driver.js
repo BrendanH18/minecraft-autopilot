@@ -957,10 +957,10 @@ export class MineflayerDriver {
   }
 
   /** Dropped item entities matching `name` within `maxDistance` of `from`, nearest first. */
-  nearbyDrops(name, maxDistance, from, area) {
+  nearbyDrops(name, maxDistance, from, area, excluded) {
     return Object.values(this.bot.entities || {})
       .filter((entity) => {
-        if (entity?.name !== 'item' || !entity.position) return false;
+        if (entity?.name !== 'item' || !entity.position || excluded?.has(entity.id)) return false;
         if (entity.position.distanceTo(from) > maxDistance) return false;
         if (area && (!insideWalk(area, entity.position) || !editable(area, blockOf(entity.position)))) return false;
         return entity.getDroppedItem?.()?.name === name;
@@ -1037,12 +1037,12 @@ export class MineflayerDriver {
   }
 
   // If the drop bounced out of pickup range, make one bounded walk to the nearest matching item.
-  async pickUpDrop(position, collected, signal, name, area = this.area) {
+  async pickUpDrop(position, collected, signal, name, area = this.area, excluded) {
     const landing = this.dropLanding(position);
     await this.walkToDrop(landing, signal);
     for (let waited = 0; !collected() && waited < 750; waited += 250) await delay(250, undefined, { signal });
     if (collected() || !name) return;
-    const drop = this.nearbyDrops(name, 4, landing, area)[0];
+    const drop = this.nearbyDrops(name, 4, landing, area, excluded)[0];
     if (!drop) return;
     await this.walkToDrop(drop.position, signal, 3000);
     for (let waited = 0; !collected() && waited < 500; waited += 250) await delay(250, undefined, { signal });
@@ -1235,6 +1235,14 @@ export class MineflayerDriver {
         const slow = new Set();
         const triedDrops = new Set();
         const landings = [];
+        // A nearby loose stack may have been there before we broke any wood.
+        // Don't walk to it or count a possible pickup toward a marked harvest.
+        const existing = new Map();
+        const rememberLooseLogs = () => {
+          for (const drop of this.nearbyDrops(name, Infinity, start))
+            if (insideWalk(area, drop.position)) existing.set(drop.id, drop.getDroppedItem().count ?? 1);
+        };
+        if (plot) rememberLooseLogs();
         const exhausted = new Error('No reachable matching blocks remain in loaded chunks.');
         let collectionError;
         // Only the mining phase expires here. The session signal still cancels both mining and recovery immediately.
@@ -1268,7 +1276,7 @@ export class MineflayerDriver {
               // A drop can settle after we leave a tree. Revisit nearby drops from
               // our cut sites without spending another cut or chasing unrelated items.
               if (plot && triedDrops.size >= landings.length) throw exhausted;
-              const drop = this.nearbyDrops(name, plot ? Infinity : 16, this.bot.entity.position, area).find(
+              const drop = this.nearbyDrops(name, plot ? Infinity : 16, this.bot.entity.position, area, existing).find(
                 (entity) =>
                   !triedDrops.has(entity.id) && (!plot || landings.some((p) => p.distanceTo(entity.position) <= 3)),
               );
@@ -1319,20 +1327,27 @@ export class MineflayerDriver {
                   1 &&
                 !held.enchants?.some((enchant) => enchant.name === 'unbreaking') &&
                 !held.componentMap?.has('unbreakable');
+              // Mineflayer normally awaits lookAt inside dig, before stopDigging
+              // can cancel it. Finish the look first and recheck the lease.
+              if (plot) await this.abortable(() => this.bot.lookAt(position.offset(0.5, 0.5, 0.5)), step);
               await this.abortable(() => {
+                step.throwIfAborted();
                 if (
                   plot &&
                   (this.bot.blockAt(position)?.type !== blockId ||
                     count() >= target ||
+                    !hasRoom() ||
                     position.equals(this.bot.entity.position.floored().offset(0, -1, 0)))
                 )
                   throw new Error('The selected block or quota changed.');
-                if (plot) landings.push(landing);
-                return this.bot.dig(block);
+                if (!plot) return this.bot.dig(block);
+                if (!landings.length) rememberLooseLogs();
+                landings.push(landing);
+                return this.bot.dig(block, 'ignore');
               }, step);
               if (lastUse) spent = { slot: held.slot, type: held.type, durabilityUsed: held.durabilityUsed };
               // A drop the inventory cannot take is not worth walking to; the next pass reports the full inventory.
-              if (hasRoom()) await this.pickUpDrop(position, () => count() > before, step, name, area);
+              if (hasRoom()) await this.pickUpDrop(position, () => count() > before, step, name, area, existing);
               onProgress(`Inventory: ${count()}/${target}`);
             } catch (error) {
               miningSignal.throwIfAborted();
@@ -1376,6 +1391,15 @@ export class MineflayerDriver {
           throw new Error(
             `Collected requested items (inventory: ${count()}/${target}), but ${returnFailure[0].toLowerCase()}${returnFailure.slice(1)}`,
           );
+        if (plot) {
+          let ambiguous = 0;
+          for (const [id, amount] of existing) {
+            const stack = this.bot.entities[id]?.getDroppedItem?.();
+            ambiguous += Math.max(0, amount - (stack?.name === name ? (stack.count ?? 1) : 0));
+          }
+          if (landings.length < action.count || count() - ambiguous < target)
+            throw new Error('Loose logs may have counted toward the harvest. Check the plot and inventory.');
+        }
         return moved ? 'Collected requested items and returned to the starting point.' : 'Collected requested items.';
       }
     }

@@ -15,6 +15,8 @@ function corners(a, b) {
 export function readDraft(draft) {
   const { goal, plotStart, plotEnd, protectStart, protectEnd, storage, station, radius, at } = draft;
   const exclude = corners(protectStart, protectEnd);
+  if (radius && (!/^\d+$/.test(radius) || Number(radius) < 6 || Number(radius) > 64))
+    throw new Error('Enter a radius from 6 to 64 using digits only, or leave it blank for 24.');
   return {
     goal,
     options: {

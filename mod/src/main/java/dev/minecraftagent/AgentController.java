@@ -915,6 +915,10 @@ public final class AgentController {
     private void finishCollectionReturn(boolean returned, String message) {
         int have = inventoryCount(COLLECT_DROPS.get(string(action, "block")));
         CollectionReturn.Outcome outcome = collectionReturn.finish(returned, have, targetCount, message);
+        if (outcome.success() && harvest != null && !harvest.confirmed(have - targetCount)) {
+            finish("failed", "Loose logs may have counted toward the harvest. Check the plot and inventory.");
+            return;
+        }
         finish(outcome.success() ? "completed" : "failed", outcome.message());
     }
 
