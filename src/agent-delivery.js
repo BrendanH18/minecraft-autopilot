@@ -4,6 +4,23 @@ import { normalizeAction } from './protocol.js';
 
 const oak = 'minecraft:oak_log';
 
+// A flat schema with only "type" required also admits {"type":"collect"}.
+// Ask for complete alternatives. The agent still validates the reply and
+// checks current permissions and the live world before dispatching it.
+export function deliveryFormat(types, batch, reason) {
+  return {
+    anyOf: types.map((type) => {
+      const properties = { type: { enum: [type] } };
+      if (type === 'done') properties.reason = reason;
+      if (type === batch?.type) {
+        properties[type === 'collect' ? 'block' : 'item'] = { enum: [oak] };
+        properties.count = { enum: [batch.count] };
+      }
+      return { type: 'object', properties, required: Object.keys(properties), additionalProperties: false };
+    }),
+  };
+}
+
 // The same restricted lease that backs the player's gathering task. A model
 // can decline work or go home. It cannot choose another plot, container,
 // batch size or retry count. The bridge enforces the batches independently.

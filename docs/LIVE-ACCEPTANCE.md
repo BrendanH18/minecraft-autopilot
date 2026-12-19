@@ -1065,7 +1065,8 @@ session and run the printed commands only after `Fixture ready`.
    and record the installed Ollama model name and version. Capture the initial
    chest and player inventory reads, then use the printed `mc-agent agent`
    command with that model. It asks for four cobblestone so one remains in
-   inventory after crafting, satisfying `--verify-withdraw cobblestone:1`
+   inventory after crafting. The printed command sets `--withdraw-limit 4`
+   across all decisions and still checks `--verify-withdraw cobblestone:1`
    alongside `--verify-craft stone_pickaxe:1`. Record `criteria_met`, the final
    chest contents (20 oak logs and one cobblestone), the final player inventory
    (one stone pickaxe and one cobblestone), the server position, and manual

@@ -343,6 +343,7 @@ test('the model fixture stocks enough cobblestone for crafting and a retained wi
   assert.match(plan.fixture.join('\n'), /setblock .* minecraft:crafting_table/);
   assert.ok(plan.prepare.includes('give FixtureUser minecraft:stick 2'));
   assert.match(plan.actions[1], /Withdraw exactly four cobblestone.*--verify-withdraw cobblestone:1/);
+  assert.match(plan.actions[1], /--withdraw-limit 4/);
   assert.match(plan.actions[1], /--verify-craft stone_pickaxe:1/);
   assert.ok(plan.verify.includes('data get entity FixtureUser Inventory'));
   assert.ok(plan.verify.some((command) => /^data get block .* Items$/.test(command)));

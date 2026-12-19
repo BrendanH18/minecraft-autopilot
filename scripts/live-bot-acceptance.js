@@ -503,6 +503,7 @@ export function createContext({ record, options, serverConsole, bridge, deps, si
       plot,
       storage,
       replaceLostLogs,
+      withdrawLimit,
     }) {
       await ctx.bridge.release();
       const adapter = given ?? (await deps.connect(bridge));
@@ -514,6 +515,7 @@ export function createContext({ record, options, serverConsole, bridge, deps, si
           criteria,
           ...(allowActions && { allowActions }),
           ...(plot && { plot, storage, replaceLostLogs }),
+          ...(withdrawLimit !== undefined && { withdrawLimit }),
           maxSteps,
           minutes: 10,
           modelTimeout: options.modelTimeout ?? 120,

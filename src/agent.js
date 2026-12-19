@@ -3,7 +3,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { open } from 'node:fs/promises';
 import { constants } from 'node:fs';
 import { createObjective } from './objective.js';
-import { planDelivery } from './agent-delivery.js';
+import { deliveryFormat, planDelivery } from './agent-delivery.js';
 import { selectedStorage } from './task-area.js';
 import { MAX_INSPECT_CONTAINERS, normalizeAction } from './protocol.js';
 import { CRAFTABLE_ITEMS, MAX_CRAFT_COUNT } from './recipes.js';
@@ -398,6 +398,7 @@ export async function runAgent(
     protect,
     storage,
     replaceLostLogs,
+    withdrawLimit,
     temperature = 0,
     seed,
     retryInvalid = 0,
@@ -462,6 +463,19 @@ export async function runAgent(
   if (transcript !== undefined && (typeof transcript !== 'string' || !transcript.trim() || transcript.length > 4096))
     throw new Error('The transcript path must contain 1 to 4096 characters.');
   const allowed = allowActions === undefined ? null : new Set(parseAllowedActions(allowActions));
+  if (
+    withdrawLimit !== undefined &&
+    (!Number.isInteger(withdrawLimit) ||
+      withdrawLimit < 1 ||
+      withdrawLimit > 2304 ||
+      !criteria.withdraw ||
+      withdrawLimit < criteria.withdraw.count ||
+      recovery ||
+      (allowed && !allowed.has('withdraw')))
+  )
+    throw new Error(
+      'Use --withdraw-limit with --verify-withdraw, without collection recovery. Permit withdrawal and set a limit from the requested gain to 2304.',
+    );
   // Recovery runs deposit, withdraw, and craft steps inside a collect, so an action allowlist must permit them.
   const recoveryActions = [
     ...(recovery?.storeWhenFull ? ['deposit'] : []),
@@ -474,6 +488,8 @@ export async function runAgent(
     );
   const prompt = [
     systemPrompt,
+    withdrawLimit &&
+      'withdrawal.remaining is the total number of items you may still take from storage, including ingredients for crafting. Use an explicit count. A completed withdrawal already includes any items to keep after crafting.',
     plot &&
       'This is a bounded oak delivery. Only the marked plot and selected storage are available. A met inventory check means the logs were gathered, not delivered. Deposit the exact approved batch before done, including after replacement. Choose done to verify storage after delivery. Only a verified loss can unlock an approved replacement batch.',
     recovery && recoveryPrompt(recovery),
@@ -510,6 +526,14 @@ export async function runAgent(
     // the task's first deposit there; an unrecognized backend refreshes and counts every previously opened container.
     const scopedStorage = !!criteria.deposit && SCOPED_STORAGE_BACKENDS.has(initialState.backend);
     let objective = createObjective(criteria, initialState, { scopedStorage, startedAt: started });
+    const withdrawal =
+      withdrawLimit === undefined
+        ? undefined
+        : {
+            item: objective.description.withdraw.item,
+            limit: withdrawLimit,
+            remaining: withdrawLimit,
+          };
     const delivery = planDelivery(initialState, objective, {
       plot,
       protect,
@@ -543,6 +567,7 @@ export async function runAgent(
       ...(start && { fence: { ...start, radius: fence } }),
       ...(recovery && { recovery }),
       ...(delivery && { delivery: delivery.area }),
+      ...(withdrawal && { withdrawal }),
       criteria: objective?.description ?? null,
     });
     // The one builder for what the model sees, so --show-prompt cannot drift from real requests.
@@ -556,15 +581,16 @@ export async function runAgent(
       const retry = receipt?.nextForCriteria && stalledAt && footprint(state) === stalledAt;
       const batch = delivery?.next(progress);
       if (delivery && receipt) receipt.nextForCriteria = batch ?? (receipt.homeRequired ? { type: 'home' } : undefined);
-      const types = delivery
-        ? choices.filter(
-            (type) => type === 'done' || type === batch?.type || (type === 'home' && receipt?.homeRequired),
-          )
-        : retry
-          ? choices.filter((type) => type !== 'goto')
-          : choices;
-      const format = { ...decisionJsonSchema, properties: { ...decisionJsonSchema.properties, type: { enum: types } } };
-      if (batch) format.properties.count = { enum: [batch.count] };
+      let types = choices;
+      if (delivery)
+        types = choices.filter(
+          (type) => type === 'done' || type === batch?.type || (type === 'home' && receipt?.homeRequired),
+        );
+      else if (retry) types = choices.filter((type) => type !== 'goto');
+      if (withdrawal?.remaining === 0) types = types.filter((type) => type !== 'withdraw');
+      const format = delivery
+        ? deliveryFormat(types, batch, decisionJsonSchema.properties.reason)
+        : { ...decisionJsonSchema, properties: { ...decisionJsonSchema.properties, type: { enum: types } } };
       const message = {
         role: 'user',
         content: JSON.stringify({
@@ -577,15 +603,17 @@ export async function runAgent(
           ...((allowed || types.length !== choices.length) && { allowedActions: types }),
           ...(start && { fence: { ...start, radius: fence } }),
           gatherReceipt: receipt,
+          withdrawal,
         }),
       };
-      return { format, message };
+      return { format, message, offered: types };
     };
     if (dryRun)
       return {
         status: 'dry_run',
         ...(recovery && { recovery }),
         ...(delivery && { delivery: delivery.area }),
+        ...(withdrawal && { withdrawal }),
         criteria: objective?.description ?? null,
         progress: objective?.check(initialState) ?? null,
         ...(showPrompt && { systemPrompt: prompt, firstMessage: turn(initialState, []).message }),
@@ -661,6 +689,12 @@ export async function runAgent(
       if (!['collect', 'withdraw', 'craft', 'smelt'].includes(decision.type)) return null;
       const action = normalizeAction(decision);
       const item = action.block ?? action.item;
+      if (
+        withdrawal &&
+        action.type === 'withdraw' &&
+        (item !== withdrawal.item || !action.count || action.count > withdrawal.remaining)
+      )
+        return `Only ${withdrawal.remaining} ${withdrawal.item} may still be withdrawn. Give an exact count.`;
       const source = sources.get(item);
       if (source && source !== decision.type)
         return `The ${source} criterion counts held ${item}, so ${decision.type} of it is refused; use ${source}.`;
@@ -721,7 +755,7 @@ export async function runAgent(
         const remaining = objective?.budgetRemainingMs() ?? Number.POSITIVE_INFINITY;
         const budgetTimeout = Number.isFinite(remaining) ? AbortSignal.timeout(Math.ceil(remaining) + 1) : null;
         let output;
-        const { format, message } = turn(state, history, stalledAt);
+        const { format, message, offered } = turn(state, history, stalledAt);
         stalledAt = undefined;
         try {
           const response = await fetchImpl(endpoint, {
@@ -965,7 +999,6 @@ export async function runAgent(
             ...(verification && { verification }),
           };
         }
-        const offered = format.properties.type.enum;
         if (!offered.includes(decision.type)) {
           await reject(
             step + 1,
@@ -1052,6 +1085,9 @@ export async function runAgent(
             );
           }
           actionCounts[decision.type] = (actionCounts[decision.type] ?? 0) + 1;
+          // A failed or interrupted transfer can still have moved items. Spend
+          // the full request on dispatch, even if later observations show less.
+          if (withdrawal && decision.type === 'withdraw') withdrawal.remaining -= decision.count;
           let result;
           if (recovery && decision.type === 'collect') {
             // Deposits made while collecting count toward scoped storage like the planner's own deposits.

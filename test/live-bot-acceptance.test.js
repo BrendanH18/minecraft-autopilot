@@ -1111,6 +1111,7 @@ test('withdraw-craft-model requires both criteria, matching server reads, and ma
     const deps = fakeDeps(world, {
       runAgent: async (_adapter, goal, options) => {
         assert.match(goal, /Withdraw exactly four cobblestone.*Craft one stone pickaxe/);
+        assert.equal(options.withdrawLimit, 4);
         assert.equal(options.model, model);
         assert.equal(options.modelTimeout, 120);
         assert.equal(options.fetchImpl, undefined);

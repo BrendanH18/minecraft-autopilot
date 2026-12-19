@@ -1018,6 +1018,11 @@ program
     parseWithdrawCriterion,
   )
   .option(
+    '--withdraw-limit <n>',
+    'cap total attempted withdrawals of the --verify-withdraw item and forbid others',
+    numberIn(1, 2304, true),
+  )
+  .option(
     '--verify-craft <item:count>',
     'verify additional crafted items held at completion, for example stone_pickaxe:1',
     parseCraftCriterion,
@@ -1180,6 +1185,7 @@ program
         protect: options.protect,
         storage: options.storage,
         replaceLostLogs: options.replaceLostLogs,
+        withdrawLimit: options.withdrawLimit,
         stopBelowHealth: options.stopBelowHealth,
         retryInvalid: options.retryInvalid,
         temperature: options.temperature,

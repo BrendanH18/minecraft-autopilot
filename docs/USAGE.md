@@ -138,6 +138,18 @@ node src/cli.js agent "Collect eight additional oak logs and return home" \
 
 In live testing, `qwen3.5:4b-mlx` completed this task and `granite4.2:3b` did not (see [validation](DEVELOPMENT.md#validation)). Small models can repeat an action that changed nothing; the planner refuses an exact repeat until the model chooses a different action. Automated tests use mocked model responses; a successful simulation is not a real Ollama gameplay validation.
 
+### Limit what the planner can withdraw
+
+Use `--verify-withdraw cobblestone:1 --withdraw-limit 4` with
+`--verify-craft stone_pickaxe:1` when you want to take four cobblestone,
+craft with three and keep one. The limit applies across the entire run.
+It restricts withdrawals to that item and requires an explicit amount
+for each request. A failed action can move part of a stack, so even
+failed attempts spend the full requested amount. Crafting does not
+replenish it. Set the limit between the verified gain and 2,304.
+Omit collection recovery flags. The limit controls quantity only.
+Use a player task when you need to select a specific supply chest.
+
 ### Restrict a model's oak delivery
 
 For a routine job, the [player task](PLAYER-TASKS.md) works without a model.

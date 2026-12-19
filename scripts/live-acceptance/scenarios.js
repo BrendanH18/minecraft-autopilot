@@ -1215,6 +1215,7 @@ async function runWithdrawCraftModel(ctx, { points: { chest }, stock }) {
   const result = await ctx.step(`agent with real model ${model}`, () =>
     ctx.agent({
       goal: 'Withdraw exactly four cobblestone from the nearby chest. Craft one stone pickaxe with three of them and your two sticks at the nearby crafting table. Keep the fourth cobblestone and report done.',
+      withdrawLimit: 4,
       criteria,
       model,
     }),
@@ -2698,7 +2699,9 @@ export const scenarios = [
     release: [RELEASE.withdraw, RELEASE.craft],
     plan: withdrawCraftPlan,
     run: runWithdrawCraftModel,
-    actions: ['agent with the --model given (real Ollama): withdraw 4 cobblestone → craft 1 stone_pickaxe → done'],
+    actions: [
+      'agent with the --model given (real Ollama) and --withdraw-limit 4: withdraw 4 cobblestone → craft 1 stone_pickaxe → done',
+    ],
     expect: [
       'agent reports criteria_met for withdraw cobblestone:1 and craft stone_pickaxe:1',
       'server chest loses exactly 4 cobblestone and retains every oak log',

@@ -849,6 +849,76 @@ function scopedStorageAdapter({ backend = 'mineflayer' } = {}) {
   return adapter;
 }
 
+test('a withdrawal limit caps cumulative requests even when a model ignores the offered actions', async () => {
+  const adapter = verifiableAdapter();
+  const item = 'minecraft:cobblestone';
+  const take = { type: 'withdraw', item, count: 1 };
+  const decisions = [
+    { ...take, count: 5 },
+    { type: 'withdraw', item },
+    { ...take, item: 'dirt' },
+    { ...take, count: 3 },
+    { ...take, count: 2 },
+    { ...take, item: 'cobblestone' },
+    take,
+    { type: 'done', reason: 'Finished.' },
+  ];
+  adapter.execute = async function (action) {
+    this.actions.push(action);
+    this.state.inventory.push({ name: item, count: action.count });
+    return { status: 'completed' };
+  };
+  const remaining = [];
+  const result = await runAgent(adapter, 'Take four cobblestone', {
+    model: 'test',
+    log() {},
+    withdrawLimit: 4,
+    criteria: { withdraw: { item, count: 1 } },
+    fetchImpl: async (_url, request) => {
+      const { format, messages } = JSON.parse(request.body);
+      const { withdrawal } = JSON.parse(messages[1].content);
+      remaining.push(withdrawal.remaining);
+      assert.equal(format.properties.type.enum.includes('withdraw'), withdrawal.remaining > 0);
+      return reply(decisions.shift());
+    },
+  });
+  assert.equal(result.status, 'criteria_met');
+  assert.deepEqual(remaining, [4, 4, 4, 4, 1, 1, 0, 0]);
+  assert.deepEqual(
+    adapter.actions.map(({ count }) => count),
+    [3, 1],
+  );
+});
+
+test('an interrupted transfer cannot reopen the withdrawal limit or permit a recovery withdrawal', async () => {
+  const adapter = verifiableAdapter();
+  const item = 'cobblestone';
+  const take = { type: 'withdraw', item, count: 4 };
+  const options = { model: 'test', log() {}, withdrawLimit: 4, criteria: { withdraw: { item, count: 1 } } };
+  for (const extra of [
+    { withdrawLimit: 0 },
+    { withdrawLimit: 3.5 },
+    { withdrawLimit: 2305 },
+    { criteria: {} },
+    { criteria: { withdraw: { item, count: 5 } } },
+    { ensurePickaxe: true },
+    { allowActions: 'craft' },
+  ])
+    await assert.rejects(runAgent(adapter, 'Take four', { ...options, ...extra }), /withdraw-limit/);
+  const decisions = [take, take];
+  adapter.execute = async function (action) {
+    this.actions.push(action);
+    throw new Error('Lost the window after moving some items.');
+  };
+  const result = await runAgent(adapter, 'Take four', {
+    ...options,
+    fetchImpl: () => reply(decisions.shift() ?? { type: 'done', reason: 'Stopped.' }),
+  });
+  assert.equal(result.status, 'criteria_unmet');
+  assert.deepEqual(adapter.actions, [take]);
+  assert.equal(adapter.releases, 1);
+});
+
 function deliveryFixture() {
   const adapter = scopedStorageAdapter();
   adapter.state.controlEpoch = 'original';
@@ -916,9 +986,14 @@ test('an exact batch and a single verified replacement share one restricted leas
     adapter.request.task.batches,
     [8, 11].flatMap((n) => [`collect:minecraft:oak_log:${n}`, `deposit:minecraft:oak_log:${n}`]),
   );
-  assert.deepEqual(turns[0].format.properties.count.enum, [8]);
+  const option = (step, type) => turns[step].format.anyOf.find((s) => s.properties.type.enum.includes(type));
+  assert.deepEqual(option(0, 'collect').required, ['type', 'block', 'count']);
+  assert.deepEqual(option(0, 'collect').properties.count.enum, [8]);
+  assert.deepEqual(option(0, 'done').required, ['type', 'reason']);
   assert.deepEqual(turns[5].allowedActions, ['done']);
-  assert.deepEqual(turns[7].format.properties.count.enum, [11]);
+  assert.deepEqual(option(7, 'collect').properties.count.enum, [11]);
+  assert.deepEqual(option(8, 'deposit').required, ['type', 'item', 'count']);
+  assert.deepEqual(option(8, 'deposit').properties.count.enum, [11]);
   assert.equal(turns[7].gatherReceipt.nextForCriteria.count, 11);
   assert.equal(turns[8].gatherReceipt.nextForCriteria.type, 'deposit');
   assert.equal(adapter.inspections.length, 6);
