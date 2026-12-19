@@ -118,7 +118,7 @@ the [release checklist](RELEASE.md).
 
 ## What a run does
 
-1. Creates a private `.runtime/live-acceptance/run-<id>/` directory, copies the jar into its `server/` subdirectory, and writes `eula.txt` and `server.properties` (offline mode, `127.0.0.1`, fixed seed, superflat world, spawn protection 0, peaceful, the tick watchdog off so a slow or swapping host cannot kill the server mid-run, and `sync-chunk-writes=false` so a disk with slow synchronous writes cannot stall chunk loads behind world saves). The server creates a fresh world in that directory.
+1. Creates a private `.runtime/live-acceptance/run-<id>/` directory, copies the jar into its `server/` subdirectory, and writes `eula.txt` and `server.properties` (offline mode, `127.0.0.1`, fixed seed, superflat by default, spawn protection 0, peaceful, the tick watchdog off so a slow or swapping host cannot kill the server mid-run, and `sync-chunk-writes=false` so a disk with slow synchronous writes cannot stall chunk loads behind world saves). The server creates a fresh world in that directory. The [generated forest trials](#generated-forest-trials) each use their own normal world.
 2. Starts `java -jar server.jar nogui` with stdin as the console and mirrors all output to `server.out`. Readiness is the `Done (…s)! For help` line; the reported version must be 1.21.1.
 3. Applies world rules: peaceful, no daylight/weather cycle, no mob spawning, random tick speed 0, time 1000, clear weather.
 4. For each scenario, in its own 64-block lane (beyond the bot's 48-block collection search): force-loads the lane, builds the fixture, starts a **fresh bot session** with `node src/cli.js --bridge <run-dir>/bridge.json server --host 127.0.0.1 --port N --account LiveBot --auth offline --version 1.21.1` and sets `MC_AGENT_HOME` to `<run-dir>/agent-home`. Then it resets the player, teleports it, and waits until the bridge and server agree on its position and inventory.
@@ -465,6 +465,33 @@ a separate run if you want them reviewed.
 `qwen3:4b` follow the action format but don't plan the task: they answer
 `done` with the goal as the reason, or repeat `collect` past the quota. A
 failure with one of them says little about the code.
+
+### Generated forest trials
+
+Run one of `delivery-forest-20261219-model`, `delivery-forest-20261220-model`,
+`delivery-forest-20261222-model` or `delivery-forest-20261223-model` by
+itself. Each needs a fresh normal world with the indicated seed. They are
+excluded from shared-world suites, including `--all --experimental`.
+Preview a site without launching the game.
+
+```sh
+npm run acceptance:bot -- --dry-run --scenario delivery-forest-20261220-model
+```
+
+For a live run, supply `--accept-eula`, `--model NAME` and
+`--no-thinking` in place of `--dry-run`. Both clients use a preselected
+home and plot. The fixture places a chest and a decoy barrel in empty
+space, clearing only short grass at those two positions. The server
+checks for the protected log and a log above the plot, then records the
+editable oak coordinates before starting the agent. The same seed can
+produce different trees. Record a failed survey as a setup failure. The
+model never took control in that case.
+
+After a delivery the server must see exactly eight of those coordinates
+changed to air, no loose oak drops, both checked logs intact, the original
+inventory and eight additional logs in the chest. The player must be
+back home in manual control. The [trial report](RUNPOD-TRIALS.md) includes
+the setup failures and the gameplay results.
 
 ### GPU pre-checks with RunPod
 

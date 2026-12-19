@@ -24,8 +24,11 @@ takeover and recovery reports to the same commit and ZIP. Save the bundle,
 SHA-256, server logs and combined review before the workflow artifacts expire.
 Follow the [release checklist](RELEASE.md) and [candidate procedure](LIVE-ACCEPTANCE.md#prechecking-a-release-candidate).
 
-At the start of this plan, 13 open checks needed 15 records. Two checks have
-separate Fabric and bot records. Several records can come from one play session.
+The 12 open boxes in the release checklist correspond to **13 acceptance
+checks and 15 records**. The packaged Fabric model and MCP agent share a
+box but need separate checks. Both clients need a pit recovery record and
+a record covering cobblestone, hostile mobs and dimension changes.
+Several records can come from one play session.
 
 | Session | What to demonstrate | Who verifies it |
 | --- | --- | --- |
@@ -199,6 +202,12 @@ This example uses the general planner. Its `--fence` limits only explicit
 `goto` targets. Mining can alter terrain. Use a test world even with the
 action list restricted. A waypoint alone does not make a shelter safe.
 
+For the same eight-log job with enforced boundaries, use a
+[restricted oak delivery](USAGE.md#restrict-a-models-oak-delivery).
+It needs a marked plot, a single destination and matching verification
+counts. Leave `--replace-lost-logs` out unless you approve a second
+harvest after a verified loss.
+
 ## 4. Continue on a dedicated server
 
 Use the experimental `handoff` command when you can see the server log and
@@ -263,6 +272,10 @@ This procedure still needs the [account owner's authenticated session](LIVE-ACCE
 The offline trials use a disposable loopback server.
 
 ## How to judge progress
+
+The [December trial report](RUNPOD-TRIALS.md) covers repeated tasks,
+four generated forests, storage losses, F8 and two hour-long shelter
+watches. It separates completed chores from safe stops and setup failures.
 
 Record the commit, Minecraft version, model, backend, starting conditions,
 elapsed time, outcome, unexpected changes and whether manual control returned.
