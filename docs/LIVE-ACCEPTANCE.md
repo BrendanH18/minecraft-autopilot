@@ -193,6 +193,7 @@ in the release checklist still apply.
 | `inspect-preserves-home` | Home on a two-high platform with one step; empty chest 9 blocks away (out of reach, within 16). Agent: deposit 8 → home → done. | `criteria_met`; the home check is met after the final inspection walked to the chest and back; agent home distance matches server `Pos` (±0.5); chest +8. | "Verify final inspection preserves return-home criteria…" |
 | `inspect-return-blocked` | Same platform; while the agent awaits `done`, the step is removed so the platform becomes a one-way drop. | Not `criteria_met`; an inspection error or unmet home is reported; agent home distance matches server `Pos`. | "…or reports failure." |
 | `stale-removal-model` | Store fixture with a **real local model** (`--model`). The first model request after a completed deposit also empties the chest, concurrently with the inference. | `criteria_met` only if the refreshed server chest really holds +8; otherwise any non-success; stored counts agree with the server. Skipped without `--model`. | "Remove stored items during inference…" with an actual model |
+| `restore-delivery-model` | An experimental trial with 24 oak logs, an axe and explicit permission to replace a lost delivery once. The server removes only the chest logs during inference. | Check the first eight delivered, then all eleven replaced. The server must find four still held, five uncut, five cobblestone still stored and the player home in manual control. | Supplemental only. Requires `--model`. |
 | `withdraw` | Chest two blocks from the start, seeded with 20 oak logs and 5 cobblestone. `withdraw oak_log 8`. | Job completes and names the chest. The server shows eight logs moved to inventory and cobblestone preserved. The job's container baseline and bridge observations agree with server reads. | Bot withdraw and craft, exact count. |
 | `withdraw-omitted` | Chest holds 84 logs in two stacks and 5 cobblestone. `withdraw oak_log`. | Job completes. The server shows all 84 logs moved to inventory and cobblestone preserved. | Bot withdraw and craft, omitted count. |
 | `withdraw-no-candidate` | Seeded chest outside 16 blocks. The bot sees a nearby oak-log marker in the chest's chunk before `withdraw oak_log 8`. | Job fails without a candidate. The server shows the player's position, inventory, and chest contents stayed the same. | Bot withdraw and craft, no candidate. |
@@ -457,6 +458,38 @@ a separate run if you want them reviewed.
 `done` with the goal as the reason, or repeat `collect` past the quota. A
 failure with one of them says little about the code.
 
+### GPU pre-checks with RunPod
+
+The two storage tests answer different questions. The original safety test
+starts with three logs in storage. After eight more arrive, removing all eleven
+leaves ten uncut logs in its 18-log patch. It checks that stale data can never
+justify success. Use `restore-delivery-model` to test recovery. Its larger patch
+can supply all nineteen cuts. The replacement goal explicitly permits a
+second trip. It limits the model's actions to collection, deposit and home.
+
+For an approved GPU experiment, run Ollama on a temporary RunPod GPU with
+only SSH exposed. Set a provider stop time when creating the Pod. Keep the
+operator key on the control machine. Bind Ollama to `127.0.0.1:11434` on
+the Pod and use SSH local forwarding to a dedicated `127.0.0.1:21434` on
+the control machine. Confirm the model name, digest and GPU use with
+`ollama ps` and `/api/ps` on the Pod. Use only offline fixtures. The model
+receives the task, test player observations and action history.
+
+```sh
+scripts/boat-check.sh --runpod --fetch .runtime/live-acceptance -- \
+  npm run acceptance:bot -- --accept-eula --scenario stale-removal-model \
+  --scenario restore-delivery-model --scenario withdraw-craft-model \
+  --model qwen3.5:4b --no-thinking
+```
+
+The wrapper forwards port 21434 to loopback inside the credential-free Boat
+sandbox for that check. It skips the CPU model setup and refuses a missing
+tunnel. The operator provides the Pod and SSH tunnel and must close them
+afterwards. Save the reports, terminate the Pod and verify the bill.
+The runner records `modelPrecheck.host` as `runpod`. The review tool rejects
+the whole file, including any offline scenarios. Run the normal Mac
+acceptance sessions separately.
+
 ## Results file
 
 ```text
@@ -472,7 +505,7 @@ timings: { serverStartMs, worldSetupMs, scenariosMs, serverStopMs, totalMs }
 summary: { pass, fail, skipped, error }, error
 backend, client: { log, logSha256, gameDirectory }   # Fabric runs only
 packaged: { archive, archiveSha256, build, modsDirectory, jars[], warnings[], smoke }   # --packaged only
-modelPrecheck: { host: 'boat', note }      # --model inside a Boat check only; never evidence
+modelPrecheck: { host: 'boat' | 'runpod', note }  # cloud model pre-checks are never evidence
 ```
 
 `steps` record every console command, bridge/CLI action, and read with timing and outcome. Each cleanup step the scenario runner runs also has a `durationMs`, and `timings` gives the wall time of each run phase (`null` for a phase the run never reached; a phase that failed records how long it ran), so a slow run shows where its time went. `observations` hold baselines, final server state, job progress, agent verification, and position samples. `checks` list each pass/fail criterion with expected and actual values. `jarSha256` hashes the copied jar used to start the server. Candidate evidence requires the same clean source commit at the start and finish.

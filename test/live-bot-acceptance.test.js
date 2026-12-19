@@ -1157,6 +1157,26 @@ test('a --model run inside a Boat check is recorded as a pre-check, never as rea
   assert.deepEqual(mac.scenarios[0].release, byId('withdraw-craft-model').release);
 });
 
+test('RunPod model trials use a dedicated loopback tunnel and are always pre-checks', async () => {
+  const argv = ['--scenario', 'withdraw-craft-model', '--accept-eula', '--model', 'qwen3.5:9b'];
+  const env = { MCA_BOAT_CHECK: '1', MCA_RUNPOD_CHECK: '1' };
+  const options = parseOptions(argv, env);
+  assert.equal(options.ollama, 'http://127.0.0.1:21434');
+  assert.equal(options.modelPrecheck, true);
+  assert.throws(() => parseOptions(argv.slice(0, 3), env), /require --model/);
+  assert.throws(() => parseOptions([...argv, '--ollama', 'http://localhost:11434'], env), /Omit --ollama/);
+  const [planned] = buildPlan(options).scenarios;
+  assert.ok(planned.release.every((text) => text.startsWith('pre-check only (RunPod): ')));
+  const results = await runAcceptance(options, fakeDeps(fakeWorld(), { runAgent: async () => ({ status: 'failed' }) }));
+  assert.equal(results.modelPrecheck.host, 'runpod');
+  assert.match(results.review.note, /RunPod/);
+  assert.deepEqual(results.scenarios[0].release, planned.release);
+  const direct = parseOptions(['--fast'], { RUNPOD_POD_ID: 'example' });
+  assert.equal(direct.modelPrecheck, true);
+  assert.equal(direct.ollama, 'http://127.0.0.1:11434');
+  assert.ok(buildPlan(direct).scenarios.every((entry) => entry.release.every((text) => text.includes('RunPod'))));
+});
+
 const SURVIVAL = ['eat-timeout', 'low-health-retreat', 'eat-retreat-timeout', 'collect-full-inventory'];
 
 test('survival scenarios: the dry run lists them, --fast keeps the short two, --all runs all four on both backends', () => {
@@ -2377,6 +2397,48 @@ test('low-health-retreat passes when the server confirms the retreat home and fa
   const away = await run({ arrive: false });
   assert.equal(away.record.status, 'fail');
   assert.match(away.record.reason, /server Pos is within 2 blocks of home/);
+});
+
+test('recovering a delivery needs actual replacements, preserved stock, a bounded cut and manual control', async () => {
+  const scenario = byId('restore-delivery-model');
+  const plan = scenario.plan({ bot: BOT, lane: scenario.lane });
+  assert.equal(plan.patch.length, 24);
+  assert.match(plan.hooks.removeStored, /Items\[\{id:"minecraft:oak_log"\}\]$/);
+  assert.ok(!parseOptions(['--all']).scenarios.includes(scenario));
+  for (const { status = 'criteria_met', stored = 11, held = 4, left = 5, mode = 'manual', pass = false } of [
+    { pass: true },
+    { status: 'step_limit' },
+    { stored: 10 },
+    { held: 3 },
+    { left: 4 },
+    { mode: 'agent' },
+  ]) {
+    const world = fakeWorld();
+    const deps = fakeDeps(world, {
+      runAgent: async (_adapter, goal, { fetchImpl, allowActions }) => {
+        assert.match(goal, /eleven replacements/);
+        assert.equal(allowActions, 'collect,deposit,home');
+        world.chest.find((item) => item.id === 'minecraft:oak_log').count = 11;
+        const content = JSON.stringify({ history: [{ action: { type: 'deposit' }, result: {} }] });
+        await fetchImpl('data:,response', { method: 'POST', body: JSON.stringify({ messages: [{ content }] }) });
+        world.chest = [
+          { id: 'minecraft:oak_log', count: stored },
+          { id: 'minecraft:cobblestone', count: 5 },
+        ];
+        world.inventory.find((item) => item.id === 'minecraft:oak_log').count = held;
+        for (const { x, y, z } of plan.patch.slice(0, left)) world.blocks[`${x} ${y} ${z}`] = 'minecraft:oak_log';
+        world.mode = mode;
+        return {
+          status,
+          model: { requests: 6 },
+          verification: { checks: { deposit: { evidence: 'refreshed', storedAdditional: stored - 3 } } },
+        };
+      },
+    });
+    const record = await runScenario(scenario, env(world, deps, { model: 'test' }));
+    assert.equal(record.observations.modelUsage?.requests, 6, record.reason);
+    assert.equal(record.status, pass ? 'pass' : 'fail', record.reason);
+  }
 });
 
 test('model-only scenarios are skipped without --model and never faked', async () => {

@@ -13,8 +13,8 @@
  * refmap, nested-jar and dependency-set problems the development client cannot, but it is still Loom's launcher on
  * Xvfb, not a normal launcher, so these results are pre-checks too.
  *
- * A `--model` run inside a Boat check (scripts/boat-check.sh exports MCA_BOAT_CHECK=1) uses a small model on the
- * sandbox's CPU. It finds prompt, parsing and tool-call bugs before the owner's session; its results are marked
+ * A `--model` run inside a Boat check uses the sandbox CPU or the explicitly selected RunPod tunnel.
+ * Both find prompt, parsing and tool-call bugs before the owner's session. Their results are marked
  * `modelPrecheck`, and `acceptance review-bot` rejects them as real-model evidence.
  */
 import { parseArgs } from 'node:util';
@@ -93,6 +93,8 @@ const REVIEW_NOTE =
   'Machine-checked observations only. These results become acceptance evidence for RELEASE.md only after a person reviews them, including server.out.';
 const MODEL_PRECHECK_NOTE =
   'Real-model pre-check: a small model on the CPU of a Boat sandbox. It finds prompt, parsing and tool-call bugs before the owner runs the real-model scenarios on the Mac; it is never evidence for a RELEASE.md box or a real-model gate.';
+const RUNPOD_PRECHECK_NOTE =
+  'RunPod model pre-check. These offline trials cannot satisfy a release gate. Repeat with the owner’s model on the Mac.';
 const FABRIC_REVIEW_NOTE =
   'Fabric development-client pre-check. These results find bugs before the keyboard sessions; they are never evidence for a RELEASE.md box, which needs the packaged jars in a normal launcher.';
 
@@ -198,6 +200,10 @@ export function parseOptions(argv, env = process.env) {
   const java = values.java ?? 'java';
   const model = values.model?.trim();
   if (values.model !== undefined && !model) throw new Error('--model must name an installed Ollama model.');
+  const tunnel = env.MCA_RUNPOD_CHECK === '1';
+  if (tunnel && (!model || values.ollama !== undefined))
+    throw new Error('RunPod pre-checks require --model and use the dedicated tunnel. Omit --ollama.');
+  const runpod = tunnel || !!env.RUNPOD_POD_ID;
   const modelTimeout = values['model-timeout'] === undefined ? 120 : Number(values['model-timeout']);
   if (!Number.isInteger(modelTimeout) || modelTimeout < 1 || modelTimeout > 3600)
     throw new Error('--model-timeout must be a whole number of seconds from 1 to 3600.');
@@ -247,11 +253,12 @@ export function parseOptions(argv, env = process.env) {
     jar: resolve(values['server-jar'] ?? DEFAULT_JAR),
     java: basename(java) === java ? java : resolve(java),
     model: model ?? null,
-    ollama: values.ollama ?? 'http://127.0.0.1:11434',
+    ollama: tunnel ? 'http://127.0.0.1:21434' : (values.ollama ?? 'http://127.0.0.1:11434'),
     noThinking: !!values['no-thinking'],
     modelTimeout,
-    // A model run inside a Boat check is a CPU pre-check, whatever model it names.
-    modelPrecheck: !!model && env.MCA_BOAT_CHECK === '1',
+    // Keep the entire report ineligible, including offline scenarios in a mixed run.
+    runpod,
+    modelPrecheck: runpod || (!!model && env.MCA_BOAT_CHECK === '1'),
     out: values.out ? resolve(values.out) : null,
     scenarios: selected,
   };
@@ -319,10 +326,11 @@ export function buildPlan(options) {
   };
 }
 
-/** Fabric runs and Boat model runs only pre-check a release box; the text says so wherever it appears. */
+/** Mark cloud and Fabric pre-checks anywhere the release checklist appears. */
 function releaseFor(options, scenario) {
   let release = scenario.release;
-  if (options.modelPrecheck && scenario.requiresModel)
+  if (options.runpod) release = release.map((text) => `pre-check only (RunPod): ${text}`);
+  else if (options.modelPrecheck && scenario.requiresModel)
     release = release.map((text) => `pre-check only (small model on a Boat CPU): ${text}`);
   if (options.backend !== 'fabric') return release;
   return release.map((text) => `${backendOf(options).releasePrefix}: ${text}`);
@@ -488,7 +496,7 @@ export function createContext({ record, options, serverConsole, bridge, deps, si
       await ctx.bridge.release();
       const adapter = given ?? (await deps.connect(bridge));
       try {
-        return await deps.runAgent(adapter, goal, {
+        const result = await deps.runAgent(adapter, goal, {
           model: model ?? 'scripted-acceptance-planner',
           ollamaUrl: options.ollama,
           fetchImpl,
@@ -504,6 +512,8 @@ export function createContext({ record, options, serverConsole, bridge, deps, si
             ctx.note('agentLog', agentLog.slice(-60));
           },
         });
+        if (model && result.model) ctx.note('modelUsage', result.model);
+        return result;
       } finally {
         if (!given) await adapter.close();
       }
@@ -847,6 +857,9 @@ export async function runAcceptance(options, deps = defaultDeps, signal = new Ab
   const where = paths(options, await deps.createRunDirectory());
   const backend = backendOf(options);
   const fabric = options.backend === 'fabric';
+  const precheck = options.runpod
+    ? { host: 'runpod', note: RUNPOD_PRECHECK_NOTE }
+    : { host: 'boat', note: MODEL_PRECHECK_NOTE };
   const results = {
     schema: backend.schema,
     ...(fabric && { backend: 'fabric' }),
@@ -864,9 +877,9 @@ export async function runAcceptance(options, deps = defaultDeps, signal = new Ab
     }),
     startedAt: new Date(deps.now()).toISOString(),
     finishedAt: null,
-    review: { reviewed: false, note: options.modelPrecheck ? MODEL_PRECHECK_NOTE : backend.reviewNote },
+    review: { reviewed: false, note: options.modelPrecheck ? precheck.note : backend.reviewNote },
     // Never real-model evidence: acceptance review-bot rejects any file that carries it.
-    ...(options.modelPrecheck && { modelPrecheck: { host: 'boat', note: MODEL_PRECHECK_NOTE } }),
+    ...(options.modelPrecheck && { modelPrecheck: precheck }),
     scope: backend.scope,
     environment: { ...deps.environment({ java: options.java }), javaPreflight: javaInfo?.banner ?? null },
     minecraft: {

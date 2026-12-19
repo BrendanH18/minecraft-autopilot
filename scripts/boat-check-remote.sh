@@ -2,7 +2,7 @@
 # Runs inside the Boat sandbox for scripts/boat-check.sh; don't run it directly.
 #
 #   boat-check-remote.sh <checkout> <check directories to keep> <base64 command>
-#                        <base64 NUL-separated tracked paths that are executable, or ->
+#                        <base64 NUL-separated tracked paths that are executable, or -> [runpod]
 #
 # Prepares the freshly pushed checkout and runs the command in it. Everything that
 # outlives one check lives in /home/user/mca-cache, which the warm snapshot keeps:
@@ -10,7 +10,7 @@
 # server jar), the pinned Baritone and Fabric API jars, the npm cache, and
 # node_modules for the current package-lock.json. The checkout links to them.
 set -euo pipefail
-dir=$1 keep=$2 encoded=$3 modes=${4:--}
+dir=$1 keep=$2 encoded=$3 modes=${4:--} runpod=${5:-0}
 
 # Lead a process group of our own, so an interrupted scripts/boat-check.sh can stop
 # the whole check (test server, bot, Gradle) the way Ctrl+C would.
@@ -168,7 +168,16 @@ while IFS= read -r segment; do
     candidate=${BASH_REMATCH[1]}
     [[ $segment =~ --dry-run ]] || { model=$candidate; break; }
 done <<<"$segments"
-if [ -n "$model" ]; then
+if [ "$runpod" = 1 ]; then
+    # Never fall back to the CPU, the default Ollama port or a public address.
+    export MCA_RUNPOD_CHECK=1
+    curl --noproxy '*' -fsS --retry 5 --retry-connrefused --retry-delay 2 --max-time 10 \
+        http://127.0.0.1:21434/api/version >/dev/null || {
+        say "the private RunPod Ollama tunnel isn't ready"
+        exit 2
+    }
+    say "using the private RunPod Ollama tunnel for offline model pre-checks"
+elif [ -n "$model" ]; then
     ollama_version=0.40.21
     case "$(uname -m)" in
         x86_64) ollama_arch=amd64 ollama_sha256=cd138f8e33433ad7d5c227859e7dc04f6333e69fb1ad1729da5d972602064d7b ;;

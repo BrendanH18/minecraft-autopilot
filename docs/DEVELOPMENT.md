@@ -130,7 +130,11 @@ authenticated handoff and Ollama evidence runs stay on the Mac. The script
 refuses `dev:mod`, `runClient` and `--ollama`, and allows `--model` only on
 the acceptance runner, as a [real-model pre-check](LIVE-ACCEPTANCE.md#real-model-pre-checks-on-boat).
 
-For a live acceptance run with `--model NAME` (not a dry run on its own), the remote
+For [approved RunPod GPU trials](LIVE-ACCEPTANCE.md#gpu-pre-checks-with-runpod),
+add `--runpod` to use a private Ollama tunnel. This option does not provision
+or pay for a Pod. Minecraft and the runner stay in Boat.
+
+By default, for a live acceptance run with `--model NAME` (not a dry run on its own), the remote
 script installs a pinned Ollama (0.40.21, checked against its SHA-256, without
 the GPU libraries) into `~/ollama`, starts `ollama serve` on
 `127.0.0.1:11434`, the runner's default, and pulls the model. The install and

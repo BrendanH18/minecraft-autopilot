@@ -2,6 +2,17 @@
 
 ## Cloud sandboxes (Boat)
 
+**RunPod exception (owner, 2026-12-19).** RunPod is approved for supervised
+GPU experiments with Ollama, offline Minecraft servers, bots and headless
+Fabric clients. Keep routine development checks on Boat. Provider control
+and file transfers can run locally. Use the approved budget for the current
+experiment only. Check live credit and prices first, set a provider-side
+stop deadline at creation, use temporary storage, and terminate and verify
+cleanup as soon as results are safe. Leave the operator key on the control
+machine. Use disposable worlds and offline identities. Never send Microsoft
+credentials or player data to RunPod. Mark these runs as pre-checks and
+exclude them from release evidence. The Mac-only checks below still apply.
+
 Use Boat as the compute for your task (owner, 2026-11-25). Anything that runs
 a program to do work happens in a Boat sandbox, never on the machine the agent
 runs on: builds, tests, Gradle and the Java toolchain, the Minecraft server

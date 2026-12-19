@@ -660,6 +660,22 @@ async function runRecovery(ctx, plan, mode) {
   );
 }
 
+// The safety fixture has 18 logs. After the server removes the initial 3 plus
+// the first 8 delivered, 10 remain and restoring a net gain of 8 requires 11.
+// Give the optional recovery trial six more, leaving five we can check for overcutting.
+function replacementPlan(input) {
+  const plan = storePlan(input);
+  const o = plan.origin;
+  plan.fixture.push(`fill ${at(o, -7, STAND, -1)} ${at(o, -7, STAND + 1, 1)} oak_log`);
+  plan.prepare.push(`give ${input.bot} minecraft:iron_axe 1`);
+  plan.hooks.removeStored += `[{id:"${LOG}"}]`;
+  plan.patch = [];
+  for (let x = -7; x <= -4; x++)
+    for (let y = STAND; y <= STAND + 1; y++) for (let z = -1; z <= 1; z++) plan.patch.push(point(o, x, y, z));
+  plan.reads = plan.patch.map(({ x, y, z }) => `execute if block ${x} ${y} ${z} ${LOG}`);
+  return plan;
+}
+
 /** Shared by the gather-and-store, stale-removal, blocked-lid, and model scenarios. */
 async function runStore(ctx, plan, variant) {
   const { chest, start } = plan.points;
@@ -671,7 +687,10 @@ async function runStore(ctx, plan, variant) {
     deposit: { item: 'oak_log', count: 8 },
     returnHome: true,
   };
-  const goal = 'Collect eight additional oak logs, store them in the nearby chest, then return home.';
+  const replace = variant === 'replace';
+  const goal = replace
+    ? 'Gather and store eight new oak logs, then return home. If all eleven chest logs disappear after delivery, gather and deposit eleven replacements once. Keep your four starting logs. Cut at most nineteen logs in total.'
+    : 'Collect eight additional oak logs, store them in the nearby chest, then return home.';
   let storedBeforeRemoval = null;
   const removeStored = async () => {
     storedBeforeRemoval = await ctx.step('independent chest read before removal', async () =>
@@ -690,10 +709,16 @@ async function runStore(ctx, plan, variant) {
     { type: 'done', reason: 'Scripted acceptance run finished.' },
   ];
   let result;
-  if (variant === 'model') {
+  if (variant === 'model' || replace) {
     const fetchImpl = interceptInference(depositCompleted, removeStored);
     result = await ctx.step(`agent with real model ${ctx.options.model}`, () =>
-      ctx.agent({ goal, criteria, model: ctx.options.model, fetchImpl }),
+      ctx.agent({
+        goal,
+        criteria,
+        model: ctx.options.model,
+        fetchImpl,
+        ...(replace && { allowActions: 'collect,deposit,home' }),
+      }),
     );
     ctx.note('removalDuringInference', fetchImpl.fired());
     ctx.check('items were removed during a model inference after a completed deposit', fetchImpl.fired(), {});
@@ -778,13 +803,33 @@ async function runStore(ctx, plan, variant) {
       direct.settled === 'rejected' && /did not open/.test(direct.message),
       direct,
     );
-  } else if (variant === 'model') {
+  } else if (variant === 'model' || replace) {
     const success = result.status === 'criteria_met';
     ctx.check(
       'success only with fresh server evidence',
       !success || (serverStored >= 8 && deposit?.evidence === 'refreshed'),
       { status: result.status, serverStored },
     );
+    if (replace) {
+      const state = await ctx.bridge.observe();
+      let remaining = 0;
+      for (const cell of plan.patch) if (await ctx.server.testBlock(cell, LOG)) remaining++;
+      ctx.check('exactly eight new logs were delivered before removal', storedBeforeRemoval?.[LOG] === 11);
+      ctx.check(
+        'replaced the lost logs without spending starting stock or overcutting',
+        success &&
+          serverStored === 8 &&
+          after.held === 4 &&
+          after.chest[COBBLESTONE] === 5 &&
+          remaining === 5 &&
+          distance(after.position, start) <= 2,
+        { remaining, after },
+      );
+      ctx.check(
+        'manual control after replacement',
+        state.mode === 'manual' && !state.stopping && state.job?.status !== 'running',
+      );
+    }
   }
 }
 
@@ -2499,6 +2544,22 @@ export const scenarios = [
       'status is not criteria_met; inspection error or unmet home reported',
       'agent home distance agrees with server Pos',
     ],
+  },
+  {
+    id: 'restore-delivery-model',
+    lane: 175,
+    requiresModel: true,
+    experimental: true,
+    title: 'Real model replaces a lost delivery with enough wood and explicit permission',
+    release: ['Supplemental recovery trial. No v0.1 release gate.'],
+    plan: replacementPlan,
+    run: (ctx, plan) => runStore(ctx, plan, 'replace'),
+    during: (plan) => [plan.hooks.removeStored],
+    actions: [
+      'bridge: set_home',
+      'agent: collect, deposit and go home. After the first deposit the server removes all chest logs once.',
+    ],
+    expect: ['19 of 24 logs cut, four held, eleven stored with the cobblestone intact, manual control at home'],
   },
   {
     id: 'stale-removal-model',
