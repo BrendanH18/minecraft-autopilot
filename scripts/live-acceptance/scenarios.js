@@ -1,3 +1,4 @@
+import { lowerFood, serverValue } from './vitals.js';
 import {
   bridgeItemTotals,
   distance,
@@ -10,6 +11,7 @@ import {
 import { recoveryScenarios } from './recovery-scenarios.js';
 import { smeltScenarios } from './smelt-scenarios.js';
 import { buildScenarios } from './build-scenarios.js';
+import { taskScenarios } from './task-scenarios.js';
 import { ESCAPE_MS, STALL_MS } from '../../src/stuck-watch.js';
 
 // Superflat 1.21.1: bedrock -64, dirt -63..-62, grass -61; players stand at y = -60.
@@ -1817,8 +1819,6 @@ function toolLossPlan({ bot, lane }) {
   };
 }
 
-const serverValue = async (ctx, command) => parseDataReply(await ctx.server.command(command))?.value;
-
 /** Server reads of the player's bread, vitals, and position. */
 async function vitals(ctx) {
   const inventory = await ctx.server.inventory();
@@ -1828,22 +1828,6 @@ async function vitals(ctx) {
     health: await serverValue(ctx, `data get entity ${ctx.bot} Health`),
     position: await ctx.server.position(),
   };
-}
-
-/** Hunger effect until the server's foodLevel is at most `target`, then clear it; returns the level after clearing. */
-async function lowerFood(ctx, plan, target) {
-  const food = () => serverValue(ctx, `data get entity ${ctx.bot} foodLevel`);
-  await ctx.server.command(plan.hooks.hunger);
-  try {
-    const deadline = ctx.now() + 60_000;
-    for (let level = await food(); !(level <= target); level = await food()) {
-      if (ctx.now() >= deadline) throw new Error(`foodLevel did not fall to ${target}: ${level}.`);
-      await ctx.sleep(100);
-    }
-  } finally {
-    await ctx.server.command(plan.hooks.sated);
-  }
-  return food();
 }
 
 /** Observes the bridge until `test` passes or the time runs out; returns the passing state or null. */
@@ -3021,6 +3005,7 @@ export const scenarios = [
       'mode manual',
     ],
   },
+  ...taskScenarios,
   ...smeltScenarios,
   ...buildScenarios,
 ];

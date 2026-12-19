@@ -27,7 +27,8 @@ import { FabricAdapter } from '../src/fabric-adapter.js';
 import { runAgent } from '../src/agent.js';
 import { bridgeItemTotals, distance, itemTotals, sameTotals, toPosition } from './live-acceptance/nbt-parse.js';
 import { fabricMcpScenario } from './live-acceptance/fabric-mcp-scenario.js';
-import { fabricModelScenario } from './live-acceptance/fabric-model-scenario.js';
+import { fabricModelScenario, storeModelScenarios } from './live-acceptance/fabric-model-scenario.js';
+import { bankScenario, panelScenarios } from './live-acceptance/task-scenarios.js';
 import { handoffScenario } from './live-acceptance/handoff-scenario.js';
 import { scenarios as sharedScenarios, scenarioPlan } from './live-acceptance/scenarios.js';
 import { takeoverIds, takeoverScenarios } from './live-acceptance/takeover-scenarios.js';
@@ -75,8 +76,15 @@ import {
 } from './live-acceptance/processes.js';
 
 export { SEED, WORLD_SETUP };
-const fabricAgentScenarios = [fabricModelScenario, fabricMcpScenario];
-const scenarios = [...sharedScenarios, ...fabricAgentScenarios, ...takeoverScenarios, handoffScenario];
+const fabricAgentScenarios = [fabricModelScenario, fabricMcpScenario, ...storeModelScenarios];
+const scenarios = [
+  ...sharedScenarios,
+  ...fabricAgentScenarios,
+  ...panelScenarios,
+  bankScenario,
+  ...takeoverScenarios,
+  handoffScenario,
+];
 const scenarioIds = scenarios.map((scenario) => scenario.id);
 const recoveryIds = ['recovery-timeout', 'recovery-cancel', 'recovery-stop', 'eat-timeout', 'eat-retreat-timeout'];
 const runsOn = (scenario, backend) => !scenario.backends || scenario.backends.includes(backend);
@@ -132,7 +140,7 @@ const USAGE = `Usage: node scripts/live-bot-acceptance.js (--scenario <id> ... |
 --fast runs offline scenarios without the long-running ones (pit recovery, eat-timeout, eat-retreat-timeout)
   or the takeover scenarios.
 --recovery runs the three pit recovery scenarios, the eating timeout and the retreat timeout.
---experimental adds a suite's scenarios for experimental actions (smelt, build). Without it a suite leaves them out, as the
+--experimental adds a suite's scenarios for experimental actions (smelt, build, task). Without it a suite leaves them out, as the
   release candidate workflow and its reviews do; --scenario runs any of them by name.
 --backend fabric starts a fresh Fabric development client per scenario instead of the bot (npm run acceptance:fabric);
   it needs a display (xvfb-run on a headless host) and the cached Minecraft assets, and is a pre-check, not release evidence.
@@ -472,7 +480,7 @@ export function createContext({ record, options, serverConsole, bridge, deps, si
     // The pausable forwarder between the client and the server, for scenarios that join through it; else null.
     proxy,
     fakeModel: (decisions) => deps.startFakeModel(decisions),
-    async agent({ goal, criteria, fetchImpl, model, adapter: given, maxSteps = 20 }) {
+    async agent({ goal, criteria, fetchImpl, model, adapter: given, maxSteps = 20, allowActions }) {
       await ctx.bridge.release();
       const adapter = given ?? (await deps.connect(bridge));
       try {
@@ -481,6 +489,7 @@ export function createContext({ record, options, serverConsole, bridge, deps, si
           ollamaUrl: options.ollama,
           fetchImpl,
           criteria,
+          ...(allowActions && { allowActions }),
           maxSteps,
           minutes: 10,
           modelTimeout: options.modelTimeout ?? 120,

@@ -10,6 +10,8 @@ Every request uses `Authorization: Bearer TOKEN`. POST requests also use `Conten
 | POST | `/v1/control` | `{ "action": "acquire", "leaseId": "UUID" }` | `{ "ok": true }` |
 | POST | `/v1/control` | `{ "action": "heartbeat", "leaseId": "UUID" }` | `{ "ok": true }` |
 | POST | `/v1/control` | `{ "action": "release", "leaseId": "UUID" }` | `{ "ok": true }` |
+| POST | `/v1/control` | `acquire_task` with `leaseId`, `controlEpoch`, `task` and an optional panel `ticket` | Acquires one restricted task session. |
+| POST | `/v1/tasks` | Fabric helper operations `poll`, `preview`, `progress` and `report` | Panel request, or acknowledgment. |
 | POST | `/v1/actions` | `{ "leaseId": "UUID", "action": { ... } }` | Started job. |
 | POST | `/v1/cancel` | `{ "leaseId": "UUID" }` | `{ "ok": true }` |
 | POST | `/v1/stop` | `{}` | `{ "ok": true }` |
@@ -17,6 +19,34 @@ Every request uses `Authorization: Bearer TOKEN`. POST requests also use `Conten
 Create a fresh canonical UUID for each control session. Acquire is exclusive, and heartbeat/release/action/cancel require the current owner. Stop requires the bridge bearer token but no lease, allowing a second process to stop the owner. An expired or released UUID cannot renew control. After manual takeover, only a new explicit acquire starts another session.
 
 Heartbeat every two seconds. After eight seconds without a heartbeat, movement, digging, and item use are cancelled. Fabric checks the monotonic lease clock each client tick; Node uses a 250 ms watchdog. A paused/frozen game cannot execute ticks; lease expiry is enforced when its event loop resumes. Minecraft requests are dispatched on the client thread, with queued requests discarded if they time out before execution.
+
+The [player task](PLAYER-TASKS.md) clients obtain `controlEpoch` from the
+preview observation and send it back at acquisition. Release or stop
+invalidates the value. The preview code binds the plan to the player,
+dimension and epoch. It is a user confirmation, never a bridge credential.
+Older bridges reject the separate `acquire_task` operation.
+
+The `task` object records a saved home, walking radius, optional plot,
+exclusions, storage, station, build cells, fuel and an ordered list of
+material-changing batches. Each such action consumes one authorized batch.
+It cannot repeat after a failed action. Read-only inspections, eating, waiting
+and returning home are allowed without a batch. Storage targets must be the
+selected single chest or barrel. During a task, a fresh container read
+includes `oakLogRoom`, the number of plain oak logs that fit in the open
+window. Each `inspect_blocks` result also has a `solid` flag for full,
+non-interactive support blocks. The boundaries apply to the scoped lease.
+Any other holder of the bearer token can still request ordinary control when
+the lease is free. Keep that token and the helper private.
+
+In Fabric, the player creates the draft and starts the task in game. The
+helper polls the same authenticated bridge. It can submit a preview but
+cannot turn a pending preview into a start request. The ticket and previewed
+work area must match the local start. Fabric checks the radius, protected
+box and each requested target against the form, including every shed cell.
+Closing an unstarted preview, F8, a
+player or world change, or expiry invalidates the ticket. The helper has
+12 seconds to preview and 8 seconds to claim a queued start. The player has
+90 seconds to approve. The normal heartbeat and release rules then apply.
 
 Actions:
 

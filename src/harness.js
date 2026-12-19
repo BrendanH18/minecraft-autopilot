@@ -2,9 +2,11 @@ import { randomUUID } from 'node:crypto';
 import { assertPlayable, normalizeAction } from './protocol.js';
 import { SMELT_BUDGET_MS } from './smelting.js';
 import { BUILD_BUDGET_MS } from './building.js';
+import { insideWalk, requireTaskAction, taskArea } from './task-area.js';
 
 const COLLECT_RETURN_MS = 60_000;
 const COLLECT_MARGIN_MS = 15_000;
+const TASK_LOG_MS = 5_000;
 
 // A deposit or withdrawal names the container it used and that container's contents just before the transfer, so a planner can scope verification to it.
 function reportContainer(job, container) {
@@ -17,7 +19,14 @@ function reportContainer(job, container) {
 // those cells; inspect_blocks returns what each listed cell holds (name null when it is not loaded).
 function reportBuild(job, outcome) {
   if (Array.isArray(outcome?.placed)) job.placed = outcome.placed.map(({ x, y, z }) => ({ x, y, z }));
-  if (Array.isArray(outcome?.blocks)) job.blocks = outcome.blocks.map(({ x, y, z, name }) => ({ x, y, z, name }));
+  if (Array.isArray(outcome?.blocks))
+    job.blocks = outcome.blocks.map(({ x, y, z, name, solid }) => ({
+      x,
+      y,
+      z,
+      name,
+      ...(typeof solid === 'boolean' && { solid }),
+    }));
 }
 
 /** Shared bridge lifecycle for the server bot and deterministic demo. */
@@ -25,10 +34,12 @@ export class Harness {
   constructor(driver, { now = Date.now, leaseMs = 8000, jobTimeoutMs = 180_000 } = {}) {
     this.driver = driver;
     this.now = now;
+    this.controlEpoch = randomUUID();
     this.leaseMs = leaseMs;
     this.jobTimeoutMs = jobTimeoutMs;
     this.owner = null;
     this.identity = null;
+    this.area = null;
     this.renewedAt = 0;
     this.job = null;
     this.abortController = null;
@@ -45,6 +56,7 @@ export class Harness {
       if (!state.connected || state.player?.health <= 0) this.release('Disconnected or player died.');
       else if (this.identity !== null && this.driver.identity() !== this.identity)
         this.release('World, player, or dimension changed. Start a new session explicitly.');
+      else if (this.area && !insideWalk(this.area, state.player.position)) this.release('Reached the task boundary.');
     }
   }
 
@@ -56,6 +68,7 @@ export class Harness {
     );
     return {
       protocol: 1,
+      controlEpoch: this.controlEpoch,
       ...this.driver.observe(),
       mode: this.owner ? 'agent' : 'manual',
       stopping,
@@ -69,7 +82,7 @@ export class Harness {
       throw new Error('Control was released or expired. Explicitly start a new session.');
   }
 
-  acquire(leaseId) {
+  acquire(leaseId, area = null) {
     this.tick();
     if (!/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/.test(leaseId))
       throw new Error('leaseId must be a canonical UUID.');
@@ -77,10 +90,11 @@ export class Harness {
     if (this.owner) throw new Error('Another agent owns control. Stop it first.');
     if (this.task || this.driver.isBusy?.())
       throw new Error('Previous activity is still stopping. Wait for it to settle before taking control.');
+    this.area = area;
     this.owner = leaseId;
     this.renewedAt = this.now();
     this.identity = this.driver.identity?.() ?? null;
-    this.driver.setControlled?.(true);
+    this.driver.setControlled?.(true, area);
     return { ok: true };
   }
 
@@ -95,6 +109,7 @@ export class Harness {
     assertPlayable(this.driver.observe());
     if (this.task || this.driver.isBusy?.()) throw new Error('An action is already running or stopping.');
     const parsed = normalizeAction(action);
+    if (this.area) requireTaskAction(this.area, parsed);
     const job = { id: randomUUID(), type: parsed.type, status: 'running', message: `Started ${parsed.type}` };
     this.job = job;
     const controller = new AbortController();
@@ -102,9 +117,11 @@ export class Harness {
     // Collection mines until jobTimeoutMs, then drivers allow up to 60 s to return; the margin keeps the job
     // deadline from cutting off a full-length return and its inventory progress report.
     // A furnace takes 10 s for each item, so a smelt gets a budget for every item it was asked for.
+    const collectionTimeoutMs =
+      this.jobTimeoutMs + (this.area && parsed.type === 'collect' ? TASK_LOG_MS * parsed.count : 0);
     let timeoutMs = this.jobTimeoutMs;
     if (parsed.type === 'wait') timeoutMs = parsed.seconds * 1000 + 5000;
-    else if (parsed.type === 'collect') timeoutMs += COLLECT_RETURN_MS + COLLECT_MARGIN_MS;
+    else if (parsed.type === 'collect') timeoutMs = collectionTimeoutMs + COLLECT_RETURN_MS + COLLECT_MARGIN_MS;
     else if (parsed.type === 'smelt') timeoutMs += parsed.count * SMELT_BUDGET_MS;
     else if (parsed.type === 'build') timeoutMs += parsed.cells.length * BUILD_BUDGET_MS;
     const deadline = setTimeout(() => controller.abort(new Error('Action timed out.')), timeoutMs);
@@ -115,7 +132,8 @@ export class Harness {
         this.requireLease(leaseId);
         return this.driver.execute(parsed, {
           signal: controller.signal,
-          collectionTimeoutMs: this.jobTimeoutMs,
+          area: this.area,
+          collectionTimeoutMs,
           onProgress: (message) => {
             if (job.status === 'running') job.message = message;
           },
@@ -167,8 +185,10 @@ export class Harness {
   }
 
   release(message = 'Agent session ended.') {
+    this.controlEpoch = randomUUID();
     this.cancel(message);
     this.driver.setControlled?.(false);
+    this.area = null;
     this.owner = null;
     this.identity = null;
     return { ok: true };
@@ -186,6 +206,10 @@ export class Harness {
       case '/v1/actions':
         return this.start(body.leaseId, body.action);
       case '/v1/control':
+        if (body.action === 'acquire_task') {
+          if (body.controlEpoch !== this.controlEpoch) throw new Error('Control changed. Preview again.');
+          return this.acquire(body.leaseId, taskArea(body.task, this.driver.observe()));
+        }
         if (body.action === 'acquire') return this.acquire(body.leaseId);
         if (body.action === 'heartbeat') return this.heartbeat(body.leaseId);
         if (body.action === 'release') {

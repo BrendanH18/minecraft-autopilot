@@ -112,6 +112,23 @@ final class FabricStorage {
      */
     private JsonObject transferContainer;
 
+    private TaskArea area;
+
+    void restrict(TaskArea area) {
+        this.area = area;
+    }
+
+    private BlockPos selectedStorage() {
+        var p = area.storage();
+        BlockPos pos = new BlockPos(p.x(), p.y(), p.z());
+        if (!isContainer(pos)
+                || client.world.getBlockState(pos).isOf(Blocks.TRAPPED_CHEST)
+                || members(pos).size() != 1
+                || !pos.isWithinDistance(client.player.getPos(), 16))
+            throw new IllegalStateException("Task needs the selected single chest or barrel within 16 blocks.");
+        return pos;
+    }
+
     FabricStorage(MinecraftClient client) {
         this.client = client;
         StoragePackets.attach(this);
@@ -170,7 +187,7 @@ final class FabricStorage {
         String id = Registries.ITEM.getId(item).toString();
         if (held == 0) throw new IllegalStateException(JobMessages.noneToDeposit(id));
         if (requested > held) throw new IllegalStateException(JobMessages.depositShort(held, id, requested));
-        List<BlockPos> nearby = nearby();
+        List<BlockPos> nearby = area != null ? List.of(selectedStorage()) : nearby();
         if (nearby.isEmpty())
             throw new IllegalStateException("No chest or barrel within 16 blocks. Move near storage first.");
         targets = new ArrayDeque<>(List.of(nearby.getFirst()));
@@ -181,6 +198,11 @@ final class FabricStorage {
     void beginInspect(String identity, List<BlockPos> requested) {
         reset(identity, Mode.INSPECT, null, 0);
         scoped = requested != null;
+        if (area != null) {
+            targets = new ArrayDeque<>(List.of(selectedStorage()));
+            nextTarget();
+            return;
+        }
         targets = new ArrayDeque<>(
                 scoped
                         ? requestedTargets(identity, requested)
@@ -208,7 +230,7 @@ final class FabricStorage {
                     count += stack.getAsJsonObject().get("count").getAsInt();
             observed.put(entry.getKey(), count);
         }
-        BlockPos chosen = WithdrawTargets.choose(nearby(), observed);
+        BlockPos chosen = area != null ? selectedStorage() : WithdrawTargets.choose(nearby(), observed);
         if (chosen == null) throw new IllegalStateException(JobMessages.noCandidate(name));
         // A full inventory is reported after reading the container, so the count and its contents are live.
         targets = new ArrayDeque<>(List.of(chosen));
@@ -244,7 +266,7 @@ final class FabricStorage {
      */
     void beginSmelt(String identity, SmeltingRecipes.Recipe recipe, int count) {
         reset(identity, Mode.SMELT, null, count);
-        smelting = new FabricSmelting(client, recipe, count);
+        smelting = new FabricSmelting(client, recipe, count, area == null ? null : area.fuel());
         BlockPos furnace = nearest(Blocks.FURNACE);
         if (furnace == null) {
             placeHeld(Items.FURNACE, SmeltingRecipes.noFurnace(recipe.output()));
@@ -377,6 +399,17 @@ final class FabricStorage {
 
     private Result step(long now) {
         try {
+            if (area != null
+                    && target != null
+                    && mode != Mode.CRAFT
+                    && mode != Mode.SMELT
+                    && !target.equals(selectedStorage()))
+                throw new IllegalStateException("Selected task storage changed.");
+            if (area != null
+                    && target != null
+                    && (mode == Mode.CRAFT || mode == Mode.SMELT)
+                    && !isBlock(target, station()))
+                throw new IllegalStateException("The selected workstation is gone.");
             if (phase == Phase.PLACING) {
                 switch (opening.placement(isBlock(target, station()))) {
                     case WAITING -> {
@@ -485,6 +518,8 @@ final class FabricStorage {
             }
             List<ItemStack> stacks = StoragePackets.contents();
             int size = ((GenericContainerScreenHandler) owned).getRows() * 9;
+            if (area != null && size != 27)
+                throw new IllegalStateException("The selected container is no longer single.");
             record(stacks, size);
             if (mode == Mode.INSPECT) {
                 closeOwned();
@@ -736,6 +771,13 @@ final class FabricStorage {
 
     /** The nearest block of exactly this type within 16 blocks; a lit furnace is the same block as an unlit one. */
     private BlockPos nearest(Block block) {
+        if (area != null) {
+            var p = area.station();
+            BlockPos target = new BlockPos(p.x(), p.y(), p.z());
+            if (!isBlock(target, block) || !target.isWithinDistance(client.player.getPos(), 16))
+                throw new IllegalStateException("The selected workstation is missing or more than 16 blocks away.");
+            return target;
+        }
         BlockPos nearest = null;
         for (BlockPos pos : BlockPos.iterate(
                 client.player.getBlockPos().add(-16, -16, -16),
@@ -962,6 +1004,16 @@ final class FabricStorage {
                         .toString());
         record.addProperty("observedAt", System.currentTimeMillis());
         record.add("items", contents);
+        if (area != null) {
+            int room = 0;
+            ItemStack log = new ItemStack(Items.OAK_LOG);
+            for (ItemStack stack : stacks.subList(0, size)) {
+                if (stack.isEmpty()) room += log.getMaxCount();
+                else if (ItemStack.areItemsAndComponentsEqual(stack, log))
+                    room += Math.max(0, stack.getMaxCount() - stack.getCount());
+            }
+            record.addProperty("oakLogRoom", room);
+        }
         record.add("members", memberJson(key));
         if (previous == null) {
             JsonObject source = new JsonObject();

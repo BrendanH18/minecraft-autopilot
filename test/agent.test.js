@@ -1060,3 +1060,229 @@ test('the output schema bounds the done reason as the validator does, so a rambl
   assert.equal((await finish('x'.repeat(1000))).status, 'model_finished');
   await assert.rejects(finish('x'.repeat(1001)), /invalid action/);
 });
+
+test('a stalled gather omits goto for one decision without widening permissions or auto-collecting', async () => {
+  const here = { type: 'goto', x: 0, y: 64, z: 0 };
+  const elsewhere = { ...here, x: 2 };
+  const item = 'minecraft:oak_log';
+  for (const direct of [true, false]) {
+    const adapter = scopedStorageAdapter();
+    const allowActions = direct ? ['goto', 'collect', 'deposit'] : ['goto', 'deposit'];
+    const decisions = [here, here, elsewhere, elsewhere];
+    const offers = [];
+    await runAgent(adapter, 'Collect eight new logs and put them in storage', {
+      model: 'test',
+      allowActions,
+      maxSteps: decisions.length,
+      log() {},
+      criteria: { collect: { block: item, count: 8 }, deposit: { item, count: 8 } },
+      fetchImpl: async (_url, opts) => {
+        const { format, messages } = JSON.parse(opts.body);
+        const types = format.properties.type.enum;
+        assert.deepEqual(JSON.parse(messages[1].content).allowedActions, types);
+        offers.push(types);
+        // A model ignoring the shorter schema still cannot run the withheld action.
+        return reply(decisions.shift());
+      },
+    });
+    const normal = [...allowActions, 'done'];
+    assert.deepEqual(offers, [normal, normal, direct ? ['collect', 'deposit', 'done'] : normal, normal]);
+    assert.deepEqual(adapter.actions, [here, elsewhere]);
+    assert.equal(adapter.releases, 1);
+  }
+});
+
+test('a model stuck on the same goto gets one retry without it unless observations change', async () => {
+  const here = { type: 'goto', x: 0, y: 64, z: 0 };
+  for (const pickup of [false, true]) {
+    const adapter = scopedStorageAdapter();
+    const observe = adapter.observe.bind(adapter);
+    let pending = false;
+    adapter.observe = async () => {
+      const state = await observe();
+      // The second goto is ineffective. The player can still pick up an item
+      // between the observation used for that refusal and the following turn.
+      if (pending) adapter.state.inventory[0].count++;
+      pending = false;
+      return state;
+    };
+    const offered = [];
+    await runAgent(adapter, 'Collect and store eight logs', {
+      model: 'test',
+      log() {},
+      maxSteps: 5,
+      criteria: { collect: { block: 'oak_log', count: 8 }, deposit: { item: 'oak_log', count: 8 } },
+      fetchImpl: async (_url, opts) => {
+        const { format, messages } = JSON.parse(opts.body);
+        offered.push(format.properties.type.enum.includes('goto'));
+        if (!pickup && offered.length === 4) {
+          const { history } = JSON.parse(messages[1].content);
+          assert.match(history.at(-1).rejected, /goto is not allowed for this decision/);
+        }
+        pending = pickup && offered.length === 2;
+        return reply(here);
+      },
+    });
+    assert.deepEqual(offered, [true, true, pickup, true, false]);
+    assert.deepEqual(adapter.actions, pickup ? [here, here] : [here]);
+  }
+});
+
+test('a full inventory can store cobblestone before collecting and delivering eight new logs', async (t) => {
+  const directory = await testDirectory(t, 'gather-room-');
+  const driver = new DemoDriver({ scenario: 'full' });
+  driver.player.hunger = 20;
+  assert.equal(driver.inventory.length, 36);
+  const path = join(directory, 'bridge.json');
+  const bridge = await startBridge(new Harness(driver), { discoveryPath: path });
+  t.after(() => bridge.close());
+  const adapter = await FabricAdapter.connect(path);
+  t.after(() => adapter.close());
+  const decisions = [
+    { type: 'deposit', item: 'cobblestone', count: 64 },
+    { type: 'collect', block: 'oak_log', count: 8 },
+    { type: 'deposit', item: 'oak_log', count: 8 },
+    { type: 'done', reason: 'Stored both.' },
+  ];
+  const result = await runAgent(adapter, 'Store one stack of cobblestone, then gather and store eight new logs', {
+    model: 'test',
+    log() {},
+    allowActions: 'collect,deposit',
+    criteria: { collect: { block: 'oak_log', count: 8 }, deposit: { item: 'oak_log', count: 8 } },
+    fetchImpl: async (_url, opts) => {
+      assert.ok(JSON.parse(opts.body).format.properties.type.enum.includes('deposit'));
+      return reply(decisions.shift());
+    },
+  });
+  assert.equal(result.status, 'criteria_met');
+  assert.deepEqual(driver.chest.items, [
+    { name: 'minecraft:cobblestone', count: 64 },
+    { name: 'minecraft:oak_log', count: 8 },
+  ]);
+  assert.equal((await adapter.observe()).mode, 'manual');
+});
+
+test('a matching delivery waits for new stock and checks the amount again after inference', async () => {
+  const adapter = scopedStorageAdapter();
+  adapter.state.inventory[0].count = 4;
+  const original = adapter.execute.bind(adapter);
+  adapter.execute = async (action) => {
+    if (action.type === 'collect') adapter.state.inventory[0].count += action.count;
+    return original(action);
+  };
+  const item = 'oak_log';
+  const four = { type: 'collect', block: item, count: 4 };
+  const deposit = { type: 'deposit', item, count: 8 };
+  const decisions = [
+    four,
+    deposit, // Still short by four, despite holding eight.
+    four,
+    { type: 'deposit', item: 'minecraft:oak_log' }, // Would empty the inventory.
+    { ...deposit, count: 9 },
+    deposit, // One log disappears during inference.
+    { ...four, count: 1 },
+    deposit,
+    { type: 'done', reason: 'Stored eight new logs.' },
+  ];
+  const limits = [];
+  const result = await runAgent(adapter, 'Gather eight new logs and store them', {
+    model: 'test',
+    log() {},
+    criteria: { collect: { block: item, count: 8 }, deposit: { item, count: 8 } },
+    fetchImpl: async (_url, opts) => {
+      const { messages } = JSON.parse(opts.body);
+      limits.push(JSON.parse(messages[1].content).gatherReceipt.maxDepositNow);
+      if (limits.length === 6) adapter.state.inventory[0].count--;
+      return reply(decisions.shift());
+    },
+  });
+  assert.deepEqual(limits, [0, 0, 0, 8, 8, 8, 0, 8, 0]);
+  assert.equal(result.status, 'criteria_met');
+  assert.deepEqual(result.actionCounts, { collect: 3, deposit: 1 });
+  assert.equal(adapter.world[1], 30);
+  assert.equal(adapter.state.inventory[0].count, 4);
+});
+
+test('unequal quotas and explicit overflow recovery still permit mid-collection deposits', async () => {
+  for (const [count, storeWhenFull] of [
+    [4, false],
+    [8, true],
+  ]) {
+    const { firstMessage } = await runAgent(scopedStorageAdapter(), 'Collect and store logs', {
+      model: 'test',
+      log() {},
+      dryRun: true,
+      showPrompt: true,
+      allowActions: 'collect,deposit',
+      storeWhenFull,
+      criteria: { collect: { block: 'oak_log', count: 8 }, deposit: { item: 'oak_log', count } },
+    });
+    const { allowedActions, gatherReceipt } = JSON.parse(firstMessage.content);
+    assert.deepEqual(allowedActions, ['collect', 'deposit', 'done']);
+    assert.equal(gatherReceipt.maxDepositNow, undefined);
+  }
+});
+
+test('gather and store shows the exact remaining work after a partial pickup, transfer and return', async () => {
+  const adapter = scopedStorageAdapter();
+  const original = adapter.execute.bind(adapter);
+  adapter.execute = async (action) => {
+    if (action.type === 'collect') adapter.state.inventory[0].count += action.count;
+    if (action.type === 'deposit') adapter.state.player.position.x = 4;
+    if (action.type === 'home') adapter.state.player.position.x = 0;
+    return original(action);
+  };
+  const item = 'minecraft:oak_log';
+  const decisions = [
+    { type: 'collect', block: item, count: 3 },
+    { type: 'collect', block: item, count: 5 },
+    { type: 'deposit', item, count: 8 },
+    { type: 'home' },
+    { type: 'done', reason: 'Back.' },
+  ];
+  const receipts = [];
+  const result = await runAgent(adapter, 'Gather eight new logs, deposit eight, and return home', {
+    model: 'test',
+    log() {},
+    allowActions: 'collect,deposit,home',
+    criteria: { collect: { block: item, count: 8 }, deposit: { item, count: 8 }, returnHome: true },
+    fetchImpl: async (_url, opts) => {
+      receipts.push(JSON.parse(JSON.parse(opts.body).messages[1].content).gatherReceipt);
+      return reply(decisions.shift());
+    },
+  });
+  assert.equal(result.status, 'criteria_met');
+  assert.deepEqual(
+    receipts.map((r) => r.gained),
+    [0, 3, 8, 8, 8],
+  );
+  assert.deepEqual(
+    receipts.map((r) => r.nextForCriteria),
+    [
+      { type: 'collect', block: item, count: 8 },
+      { type: 'collect', block: item, count: 5 },
+      { type: 'deposit', item, count: 8 },
+      { type: 'home' },
+      undefined,
+    ],
+  );
+  assert.equal(receipts[3].homeRequired, true);
+  assert.equal(receipts[4].homeRequired, false);
+  assert.equal(adapter.inspections.length, 1);
+});
+
+test('gather suggestions respect the action list and never dispatch an action themselves', async () => {
+  const adapter = scopedStorageAdapter();
+  const state = await runAgent(adapter, 'Preview', {
+    model: 'test',
+    log() {},
+    dryRun: true,
+    showPrompt: true,
+    allowActions: 'home,deposit',
+    criteria: { collect: { block: 'oak_log', count: 8 }, deposit: { item: 'oak_log', count: 8 } },
+  });
+  const { gatherReceipt } = JSON.parse(state.firstMessage.content);
+  assert.equal(gatherReceipt.collectRemaining, 8);
+  assert.equal(gatherReceipt.nextForCriteria, undefined);
+  assert.deepEqual(adapter.actions, []);
+});

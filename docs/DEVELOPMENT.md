@@ -162,6 +162,7 @@ a fifth of a core when idle on the default 4 vCPU, 8 GB sandbox.
 4. **MCP stdio server:** observe, explicit takeover, validated actions, cancel, and stop.
 5. **Local planner:** a bounded Ollama loop that chooses one structured action at a time.
 6. **Simulation:** a deterministic demo that exercises the real HTTP adapter and CLI.
+7. **Player tasks:** F7 plus a local `play` helper, or `task` with a preview and approval code. Both use the same restricted lease and [five chore plans](PLAYER-TASKS.md).
 
 **Not implemented:**
 - Combat, unrestricted construction, and recipes beyond the allowlists for [crafting](USAGE.md#craft-items), [smelting](USAGE.md#smelt-items) and [building](USAGE.md#build-blocks).
@@ -178,6 +179,116 @@ Single-player automation needs the game running, unpaused, and the computer awak
 - `npm run build:mod` compiles against the pinned Minecraft, Fabric, and Baritone APIs.
 
 **November reliability changes** have automated regression scenarios for bot mining-timeout recovery and takeover during recovery, combined gather-and-store verification without duplicate quotas, refreshed storage baselines/final contents, failure to inspect storage, and handoff during storage opening. The planner refreshes known storage before its baseline and final deposit check; ordinary observations remain cached and carry read timestamps. Full Fabric controller/game behavior and these new failure scenarios still require the current packaged candidate's live acceptance in [RELEASE.md](RELEASE.md).
+
+**Player task trials (12 December 2026).** In a Minecraft 1.21.1 development
+world on Boat, the first log trials exposed missed drops and occluded
+targets. The larger shed also exposed an unreachable return to the bot's
+last work position. After the fixes, the bot and packaged test client at
+`abe428b` each passed the seven shorter [task trials](LIVE-ACCEPTANCE.md#player-task-trials)
+through the full 64-log delivery. The development client also passed the
+two F7 and F8 trials. Both 30-minute watches at the same commit lasted
+1,800 seconds. The bot took 1,543 samples and the packaged test client
+took 1,665. Minimum health and hunger were 20 on both. This peaceful,
+roofed fixture measures time, control and observation. Survival in combat
+remains untested.
+
+On a later 30-minute run (`6073835`) the server bot stayed home at full
+health and hunger for 1,800 seconds but took only 1,304 observations.
+The trial requires at least 1,350. The watch waited a full second after
+each read. Adding 500 ms to each bridge read reproduced the problem in
+20 seconds, with 14 samples about 1,504 ms apart. Counting the read and
+shelter checks toward each one-second interval gave 21 samples about
+1,000 ms apart in the same test. A slow check still finishes before
+the next read begins. The live trial keeps its original threshold.
+
+At `65e42e8` the bot passed nine trials, including a full chest refusal and
+a hungry start. These also check the exact number of blocks left in the plot
+and preservation of other types of wood and stone. A separate lit-furnace
+run on each driver confirmed that the player can take one charcoal and keep
+the unused coal.
+
+The packaged client at `c6123d7` left one log in a low canopy in one of
+eight repeats of `task-trees`. In a smaller reproduction, the missed log
+was three blocks above a clear floor. The old approach tried to reach a
+neighbouring cell at the level of the leaves. In `task-crown` it collected
+two of eight logs. Walking into the cleared column below each log raised
+that to eight of eight on the development client. The server confirmed the
+chest received all eight and no loose oak logs remained.
+
+A log can also cover the entrance to a two-block hole. The development
+client at `04f1107` left one of eight such logs intact. Trying the lip
+when Baritone could not enter the column let it deliver all eight on four
+successive runs. The column stays the first choice so an easier path toward
+the leaves cannot displace the view from below.
+
+In `task-rise`, a log can land on the edge of a stone block with its
+centre hanging over air. The pathfinder cannot stand there. In a separate
+reproduction the server moved each of the eight drops once, placing its
+centre 1/16 of a block beyond the edge. The client picked up one log and
+reported the shortfall. Walking to the support under the item's footprint
+let the client deliver all eight without cutting extra logs.
+
+In one `criteria-total-stale` run the bot got stuck returning to the chest
+and correctly refused to count seven cached logs. The test failed because
+it needed a fresh read of the empty chest. Placing head-height logs beside
+the recorded position reproduced a stuck return in two of three layouts.
+With one extra step on clear ground the bot returned in all three without
+digging. An injected stall lasting 19.4 seconds also left time to walk back
+inside the original 60-second deadline. The separate pit, cancellation and
+emergency stop trials exercise the fallback when a walk alone cannot work.
+
+The server bot walked up a one-block terrace unassisted at `04f1107`.
+With a stall 2.10 blocks from the original position, the pathfinder
+accepted the square above the bot's feet and stopped too soon.
+An extra walk to the exact landing under the same deadline
+finished 0.63 blocks from the start, both on an ordinary collection and on
+a marked plot. Neither walk needed digging.
+
+In a six-tree plot the bot got stuck on the way to a tall oak, gathered
+five logs from another tree and returned home three logs short. Recreating
+the trunk positions and heights with vanilla trees reproduced the
+shortfall three times. A marked harvest now retries a stalled approach
+once after trying the other logs, within the original mining deadline.
+On three replays it reached the tall oak from the second tree, delivered
+eight logs and left the protected wood intact.
+
+On the first three Fabric model trials only the F8 trial passed. The planner
+could lose track of the net gain or finish before returning home. With the
+remaining delivery and distance in its observations (`cf4d0e5`), the
+development client passed all three trials, including the blocked chest.
+The bot passed both model trials for stale storage and crafting. These runs
+used `qwen3.5:4b --no-thinking` on a CPU.
+
+On a later bot run the same model spent all 20 decisions asking to walk to
+one log. The harness refused 18 ineffective repeats, but no deposit took
+place. The planner now explains that collection includes the walk. After an
+ineffective repeat it can leave `goto` out of one decision when a direct
+action is available. In the first retest, the server saw the chest go from
+3 logs to 11, then emptied it during inference. The agent rejected the
+model's completion claim and hit its step limit. Both the server and the
+agent reported a net change of −3. That passes the stale-storage check.
+Recovery after external removal is still unproven.
+
+The CPU model can also stop before the removal. In one run it collected
+four logs and then omitted a required item in an action. The agent
+rejected the action and the test failed. Repeating the same command
+reached the deposit and detected the empty chest. Keep both reports when
+assessing model reliability. The five approved chores run without a model.
+
+One repeat of the blocked Fabric trial started with four logs. The model
+collected four more and attempted a deposit too early. Nothing moved into
+the blocked chest, and control returned. The trial failed because the
+request was for eight additional logs. A simple matching delivery now
+checks the net gain and starting stock before transferring. In the retest
+the player held 12 logs, the blocked chest still held three and control
+returned to the player. All three Fabric model trials passed in that run.
+
+A separate bot trial checked that a player with all 36 slots full could
+store unrelated items to make room. With scripted decisions, the player
+stored 64 cobblestone, gathered and stored eight new logs and returned
+home. The server saw the chest go from five cobblestone and three logs
+to 69 cobblestone and 11 logs. The owner's model and launcher checks
+remain open.
 
 **Interrupted Fabric jobs (11 December 2026).** The Minecraft 1.21.1
 development client passed `expiry-deposit`, `expiry-withdraw` and
@@ -599,6 +710,7 @@ tail -f console.in | java -Xmx2G -jar server.jar nogui > server.out 2>&1   # run
 | `src/fabric-adapter.js` | HTTP client, lease heartbeats, action polling |
 | `src/harness.js`, `src/operation-gate.js` | Node lease/job lifecycle and native operation serialization |
 | `src/mineflayer-driver.js` | Server bot actions, observations, and survival |
+| `src/task-plan.js`, `src/task-area.js`, `src/tasks.js`, `src/play.js` | Chore parsing, material budgets, permissions, independent checks and the Fabric panel helper |
 | `src/agent.js`, `src/mcp.js` | Ollama planner and MCP interface |
 | `src/objective.js` | Independent inventory and home verification for explicit planner criteria |
 | `src/config.js`, `src/runtime.js`, `src/bridge-server.js` | Paths, private files, process ownership, cleanup, HTTP serving |

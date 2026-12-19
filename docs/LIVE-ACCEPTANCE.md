@@ -129,6 +129,57 @@ Independent verification uses only server console reads: `data get block X Y Z I
 
 Ctrl+C stops the current scenario, cleans up its fixture even with `--keep-server`, skips the rest, stops the server, and writes results. The interrupt sequence has unit coverage with fake processes. A second Ctrl+C exits immediately and kills the child processes. After a normal run, `--keep-server` retains fixtures, keeps the server running with every bot session stopped, and forwards console commands until Ctrl+C or end of input.
 
+## Player task trials
+
+The [five chores](PLAYER-TASKS.md) have opt-in scenarios on both backends.
+Use `--scenario` explicitly, or add `--experimental` to a suite. None of these
+trials changes release eligibility. For a full-duration watch add
+`--scenario task-guard-30m`. The short watch lasts eight seconds.
+
+```sh
+npm run acceptance:bot -- --accept-eula --scenario task-logs --scenario task-stack \
+  --scenario task-blocked --scenario task-full --scenario task-hungry --scenario task-trees \
+  --scenario task-rise --scenario task-crown --scenario task-stumps \
+  --scenario task-tools --scenario task-charcoal --scenario task-warm \
+  --scenario task-shed --scenario task-guard
+npm run acceptance:fabric -- --accept-eula --scenario task-panel --scenario task-panel-stop --scenario task-bank
+npm run acceptance:fabric -- --accept-eula --scenario fabric-store-model \
+  --scenario fabric-store-model-blocked --scenario fabric-store-model-f8 \
+  --model qwen3.5:4b --no-thinking
+```
+
+Repeat the bot command with `acceptance:fabric` to use the client. Inspect the
+server log alongside the report. Check the chest baseline, unchanged decoy
+container, protected and unmarked logs, stock spent, inventory, position and
+release. The log trials count every target block and check for leftover
+oak drops. `task-trees` puts a low canopy over the nearest trunk. Its four logs
+must stay intact while eight logs from two accessible trees reach the chest.
+`task-crown` leaves eight isolated top logs in a canopy. It checks that
+the player can gather them from below and that a leaf beside each stays intact.
+`task-rise` puts eight logs on separate one-block rises. All eight must reach
+the chest, with their supports intact and no loose logs left behind.
+`task-stumps` starts beyond reach of eight logs flush with the ground.
+Only their top faces are exposed. The grass next to each must stay intact.
+In the Fabric-only `task-bank`, the upper log of each pair blocks the view
+from above. Reach the lower eight from downhill and leave all eight caps intact.
+`task-stack` starts without an axe and needs several minutes.
+A chest full of unstackable tools must stop work before the
+first log breaks. Starting hungry with bread must allow the player to eat,
+gather beyond the chest's 16-block range, come back and finish.
+Crafting and charcoal trials also give the character other
+woods, stones and existing charcoal that should remain untouched.
+`task-warm` checks a furnace with enough heat left to return one unused coal.
+The shed trial checks each of 48 cells independently. The guard trial
+records elapsed time and samples of health and hunger under a roof in a
+controlled world. It cannot establish survival odds in a hostile world.
+
+The panel trials enter a draft with real key presses. One starts the job,
+the other suspends the helper, queues a start, presses F8 and resumes the
+helper. The separate local-model trials use the general planner, including
+a blocked chest and a real reply delivered after takeover. CPU model trials
+are pre-checks only. The keyboard, packaged client and account requirements
+in the release checklist still apply.
+
 ## Scenarios
 
 | ID | Fixture and action | Passes when | RELEASE.md box |

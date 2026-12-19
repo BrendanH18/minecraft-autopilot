@@ -21,6 +21,7 @@ final class FabricSmelting {
     private final MinecraftClient client;
     private final SmeltingRecipes.Recipe recipe;
     private final int count;
+    private final String fuel;
     private final Item output;
     private ScreenHandler handler;
     private SmeltingRecipes.At at;
@@ -30,8 +31,9 @@ final class FabricSmelting {
     private String message;
 
     /** Fails before anything moves when the held items cannot cover the smelt or its output would not fit. */
-    FabricSmelting(MinecraftClient client, SmeltingRecipes.Recipe recipe, int count) {
+    FabricSmelting(MinecraftClient client, SmeltingRecipes.Recipe recipe, int count, String fuel) {
         this.client = client;
+        this.fuel = fuel;
         this.recipe = recipe;
         this.count = count;
         output = Registries.ITEM.get(Identifier.of(recipe.output()));
@@ -41,7 +43,20 @@ final class FabricSmelting {
     }
 
     private SmeltingRecipes.Plan plan() {
-        return SmeltingRecipes.plan(recipe, count, mainStacks());
+        var stacks = mainStacks();
+        if (fuel == null) return SmeltingRecipes.plan(recipe, count, stacks);
+        // The restricted batch uses oak and only the fuel the player approved. Rechecked after walking.
+        List<SmeltingRecipes.Stack> allowed = new ArrayList<>();
+        int oakNeeded = count;
+        for (var stack : stacks) {
+            if (stack.name().equals(fuel)) allowed.add(stack);
+            else if (stack.name().equals("minecraft:oak_log") && oakNeeded > 0) {
+                int take = Math.min(oakNeeded, stack.count());
+                allowed.add(new SmeltingRecipes.Stack(stack.name(), take));
+                oakNeeded -= take;
+            }
+        }
+        return SmeltingRecipes.plan(recipe, count, allowed);
     }
 
     private boolean fits(SmeltingRecipes.Plan plan) {
