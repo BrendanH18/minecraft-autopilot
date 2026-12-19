@@ -277,20 +277,7 @@ async function checkMeals(ctx, plan, child, signal) {
   }
 }
 
-async function run(ctx, plan) {
-  const {
-    kind,
-    points: { start, chest, near, station },
-    goal,
-    args,
-  } = plan;
-  await ctx.step('save home from the original position', () => ctx.bridge.execute({ type: 'set_home' }));
-  await ctx.bridge.release();
-  if (kind === 'hungry') {
-    const food = await lowerFood(ctx, plan, 14);
-    ctx.check('player starts hungry', food >= 7 && food <= 16, { food });
-  }
-  const before = itemTotals(await ctx.server.inventory());
+async function choreCommand(ctx, { goal, args }) {
   const command = ['--json', 'task', goal, ...args];
   await ctx.step('preview with no control', async () => {
     const { stdout, stderr, code } = await ctx.cli.run(command);
@@ -300,38 +287,95 @@ async function run(ctx, plan) {
       'preview leaves the player in control',
       preview.status === 'preview' && (await ctx.bridge.observe()).mode === 'manual',
     );
-    command.push('--approve', preview.approvalCode);
+    command.push('--approve', preview.approvalCode, '--run');
     return preview.plan;
   });
+  return command;
+}
+
+function deliveryCommand({ goal, args }, { model, ollama, noThinking, modelTimeout }) {
+  return [
+    '--json',
+    'agent',
+    goal,
+    ...args,
+    '--model',
+    model,
+    '--ollama',
+    ollama,
+    '--model-timeout',
+    String(modelTimeout),
+    '--minutes',
+    '10',
+    '--steps',
+    '20',
+    '--verify-collect',
+    'oak_log:8',
+    '--verify-deposit',
+    'oak_log:8',
+    '--verify-home',
+    ...(noThinking ? ['--no-thinking'] : []),
+  ];
+}
+
+async function run(ctx, plan) {
+  const {
+    kind,
+    points: { start, chest, near, station },
+  } = plan;
+  await ctx.step('save home from the original position', () => ctx.bridge.execute({ type: 'set_home' }));
+  await ctx.bridge.release();
+  if (kind === 'hungry') {
+    const food = await lowerFood(ctx, plan, 14);
+    ctx.check('player starts hungry', food >= 7 && food <= 16, { food });
+  }
+  const before = itemTotals(await ctx.server.inventory());
+  const command = plan.model ? deliveryCommand(plan, ctx.options) : await choreCommand(ctx, plan);
   const duration = kind === 'guard-meals' ? 3600 : kind === 'guard-30m' ? 1800 : 8;
-  const result = await ctx.step('execute the previewed request once', async () => {
-    const child = ctx.cli.start([...command, '--run']);
-    const timer = new AbortController();
-    try {
-      const signal = AbortSignal.any([ctx.signal, timer.signal]);
-      const started = ctx.now();
-      if (kind === 'guard-meals') await checkMeals(ctx, plan, child, signal);
-      const timeout = Math.max(660_000, (duration + 180) * 1000);
-      const exit = await Promise.race([
-        child.exited,
-        delay(Math.max(0, started + timeout - ctx.now()), null, { signal }),
-      ]);
-      if (!exit) throw new Error('Task did not release control by its deadline.');
-      if (!exit.stdout.trim()) throw new Error(exit.stderr || 'Missing CLI report.');
-      const report = JSON.parse(exit.stdout);
-      ctx.note('result', report);
-      const normal = !['blocked', 'full'].includes(kind);
-      ctx.check(
-        'the command reports the expected outcome and confirms release',
-        report.status === (normal ? 'verified' : 'stopped') && report.manualControl && exit.code === (normal ? 0 : 1),
-        { status: report.status, code: exit.code, reason: report.reason },
-      );
-      return report;
-    } finally {
-      timer.abort();
-      await child.stop();
-    }
-  });
+  const result = await ctx.step(
+    plan.model ? 'run the bounded model CLI' : 'execute the previewed request once',
+    async () => {
+      const child = ctx.cli.start(command);
+      const timer = new AbortController();
+      try {
+        const signal = AbortSignal.any([ctx.signal, timer.signal]);
+        const started = ctx.now();
+        if (kind === 'guard-meals') await checkMeals(ctx, plan, child, signal);
+        const timeout = Math.max(660_000, (duration + 180) * 1000);
+        const exit = await Promise.race([
+          child.exited,
+          delay(Math.max(0, started + timeout - ctx.now()), null, { signal }),
+        ]);
+        if (!exit) throw new Error('Task did not release control by its deadline.');
+        if (!exit.stdout.trim()) throw new Error(exit.stderr || 'Missing CLI report.');
+        const report = JSON.parse(exit.stdout);
+        ctx.note('result', report);
+        if (plan.model) {
+          ctx.note('modelUsage', report.model);
+          ctx.check(
+            'model used exactly one batch and refreshed storage',
+            exit.code === 0 &&
+              report.status === 'criteria_met' &&
+              report.model?.requests > 0 &&
+              report.actionCounts?.collect === 1 &&
+              report.actionCounts?.deposit === 1 &&
+              report.verification?.checks?.deposit?.evidence === 'refreshed',
+          );
+          return report;
+        }
+        const normal = !['blocked', 'full'].includes(kind);
+        ctx.check(
+          'the command reports the expected outcome and confirms release',
+          report.status === (normal ? 'verified' : 'stopped') && report.manualControl && exit.code === (normal ? 0 : 1),
+          { status: report.status, code: exit.code, reason: report.reason },
+        );
+        return report;
+      } finally {
+        timer.abort();
+        await child.stop();
+      }
+    },
+  );
   const state = await ctx.bridge.observe();
   const after = itemTotals(await ctx.server.inventory());
   const position = await ctx.server.position();
@@ -449,7 +493,24 @@ const taskScenario = ([kind, goal, lane], i) => ({
   run,
 });
 
-export const taskScenarios = cases.map(taskScenario);
+// Use the same terrain, protected cells, decoy container and independent
+// server checks for the planner and the deterministic player task.
+const modelDeliveries = ['trees', 'rise', 'stumps'].map((kind, index) => {
+  const goal = 'Gather and store 8 oak logs and return home';
+  return {
+    ...taskScenario([kind, goal, 177 + index]),
+    id: `delivery-${kind}-model`,
+    title: `Real model delivers eight logs on the ${kind} fixture`,
+    requiresModel: true,
+    plan: (input) => ({ ...fixture(input, kind, goal), model: true }),
+    actions: (plan) => [
+      'set-home',
+      `agent "${goal}" ${plan.args.join(' ')} --model <model> --verify-collect oak_log:8 --verify-deposit oak_log:8 --verify-home`,
+    ],
+  };
+});
+
+export const taskScenarios = [...cases.map(taskScenario), ...modelDeliveries];
 export const bankScenario = {
   ...taskScenario(['bank', 'Gather and store 8 oak logs and return home', 174]),
   backends: ['fabric'],

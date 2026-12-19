@@ -7,8 +7,8 @@ const oak = 'minecraft:oak_log';
 // The same restricted lease that backs the player's gathering task. A model
 // can decline work or go home. It cannot choose another plot, container,
 // batch size or retry count. The bridge enforces the batches independently.
-export function planDelivery(state, objective, { plot, storage, replaceLostLogs, recovery, allowed }) {
-  if (plot === undefined && storage === undefined && replaceLostLogs === undefined) return;
+export function planDelivery(state, objective, { plot, protect, storage, replaceLostLogs, recovery, allowed }) {
+  if (plot === undefined && storage === undefined && replaceLostLogs === undefined && !protect?.length) return;
   const { inventory, deposit, home, ...other } = objective?.check(state).checks ?? {};
   const count = inventory?.requiredAdditional;
   if (
@@ -33,7 +33,7 @@ export function planDelivery(state, objective, { plot, storage, replaceLostLogs,
     (!Number.isInteger(replaceLostLogs) || replaceLostLogs < 1 || replaceLostLogs > 64)
   )
     throw new Error('Use a replacement amount of 1 to 64 oak logs.');
-  const { area } = planTask(`Gather and store ${count} oak logs`, { plot, storage }, state);
+  const { area } = planTask(`Gather and store ${count} oak logs`, { plot, storage, protect }, state);
   const pair = (amount) => [
     { type: 'collect', block: oak, count: amount },
     { type: 'deposit', item: oak, count: amount },

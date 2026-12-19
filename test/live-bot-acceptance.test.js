@@ -3855,6 +3855,21 @@ test('a failed packaged smoke check fails the scenario, and a bad archive stops 
   assert.equal(refused.packaged.archiveSha256, null);
 });
 
+test('bounded model trials use the same protected terrain as the corresponding chore', () => {
+  for (const kind of ['trees', 'rise', 'stumps']) {
+    const id = `delivery-${kind}-model`;
+    const model = byId(id);
+    const input = { bot: BOT, lane: model.lane };
+    assert.deepEqual(model.plan(input), { ...byId(`task-${kind}`).plan(input), model: true });
+    assert.equal(model.requiresModel, true);
+    assert.equal(model.experimental, true);
+    assert.ok(!parseOptions(['--fast', '--experimental']).scenarios.includes(model));
+    const [plan] = buildPlan(parseOptions(['--dry-run', '--scenario', id])).scenarios;
+    assert.match(plan.actions[1], /--storage .* --plot .* --protect .* --model /);
+    assert.ok(plan.willSkip);
+  }
+});
+
 test('the hour-long guard discloses all food interventions and resets the world', () => {
   const [watch] = buildPlan(parseOptions(['--dry-run', '--scenario', 'task-guard-meals'])).scenarios;
   assert.ok(watch.fixture.includes('difficulty easy'));

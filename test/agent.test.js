@@ -867,6 +867,7 @@ function deliveryFixture() {
   const options = {
     model: 'test',
     plot: '-7,64,-1:-4,65,1',
+    protect: ['-6,64,0:-6,65,0'],
     storage: '2,64,0',
     replaceLostLogs: 11,
     criteria: {
@@ -910,6 +911,7 @@ test('an exact batch and a single verified replacement share one restricted leas
   assert.equal(adapter.request.controlEpoch, 'original');
   assert.deepEqual(adapter.request.task.storage, { x: 2, y: 64, z: 0 });
   assert.deepEqual(adapter.request.task.plot.min, { x: -7, y: 64, z: -1 });
+  assert.deepEqual(adapter.request.task.protect[0].min, { x: -6, y: 64, z: 0 });
   assert.deepEqual(
     adapter.request.task.batches,
     [8, 11].flatMap((n) => [`collect:minecraft:oak_log:${n}`, `deposit:minecraft:oak_log:${n}`]),
@@ -924,6 +926,27 @@ test('an exact batch and a single verified replacement share one restricted leas
   assert.equal(adapter.state.inventory[0].count, 10);
   assert.equal(adapter.world[2], 11);
   assert.equal(adapter.releases, 1);
+});
+
+test('premature done attempts belong to the current batch, including after a verified loss', async () => {
+  const { adapter, options, collect, deposit, done } = deliveryFixture();
+  const decisions = [collect, done, deposit, done, { ...collect, count: 11 }, done, { ...deposit, count: 11 }, done];
+  let step = 0;
+  const result = await runAgent(adapter, 'Store eight logs and replace eleven once if lost', {
+    ...options,
+    fetchImpl: async (_url, request) => {
+      const { history } = JSON.parse(JSON.parse(request.body).messages[1].content);
+      assert.ok(history.every(({ action }) => action?.type !== 'done' || !action.reason));
+      if (++step === 4) adapter.world[2] = 0;
+      return reply(decisions.shift());
+    },
+  });
+  assert.equal(result.status, 'criteria_met');
+  assert.equal(adapter.world[2], 11);
+  const again = deliveryFixture();
+  const refused = await runAgent(again.adapter, 'Cannot continue', { ...again.options, fetchImpl: () => reply(done) });
+  assert.equal(refused.status, 'criteria_unmet');
+  assert.equal(refused.steps, 3);
 });
 
 test('no replacement for a partial loss, a second loss, a returned delivery or a missing permission', async () => {
@@ -992,6 +1015,7 @@ test('invalid or unsupported delivery restrictions fail before taking control', 
     { criteria: { ...options.criteria, minHunger: 12 } },
     { criteria: { ...options.criteria, deposit: { item: 'oak_log', count: 7 } } },
     { plot: '1,64,0:100,64,0' },
+    { protect: ['2,64,0:2,64,0'] },
   ])
     await assert.rejects(runAgent(adapter, 'Store eight logs', { ...options, ...extra }));
   delete adapter.state.controlEpoch;

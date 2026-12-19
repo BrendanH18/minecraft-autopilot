@@ -395,6 +395,7 @@ export async function runAgent(
     fence,
     allowActions,
     plot,
+    protect,
     storage,
     replaceLostLogs,
     temperature = 0,
@@ -474,7 +475,7 @@ export async function runAgent(
   const prompt = [
     systemPrompt,
     plot &&
-      'This is a bounded oak delivery. Only the marked plot and selected storage are available. Use the exact batch in gatherReceipt.nextForCriteria if safe. Choose done for a fresh storage check after delivery. Only a verified loss can unlock an approved replacement batch.',
+      'This is a bounded oak delivery. Only the marked plot and selected storage are available. A met inventory check means the logs were gathered, not delivered. Deposit the exact approved batch before done, including after replacement. Choose done to verify storage after delivery. Only a verified loss can unlock an approved replacement batch.',
     recovery && recoveryPrompt(recovery),
     criteria.collect &&
       criteria.deposit &&
@@ -511,6 +512,7 @@ export async function runAgent(
     let objective = createObjective(criteria, initialState, { scopedStorage, startedAt: started });
     const delivery = planDelivery(initialState, objective, {
       plot,
+      protect,
       storage,
       replaceLostLogs,
       recovery,
@@ -949,7 +951,7 @@ export async function runAgent(
           if (verification && !verification.met && rejectedDone++ < 2) {
             await reject(
               step + 1,
-              decision,
+              delivery ? { type: 'done' } : decision,
               verificationError || 'Explicit criteria are not met. Continue, or answer done again to stop unmet.',
               { verification },
             );
@@ -1079,6 +1081,13 @@ export async function runAgent(
           if (result?.status === 'failed' || result?.status === 'cancelled')
             throw new Error(result.message || `Action ${result.status}.`);
           delivery?.record(decision, result);
+          // A completed batch changes what remains possible. Keep the full
+          // transcript, but don't let the model copy a stale success claim or
+          // spend the next batch's attempts on a previous one.
+          if (delivery && decision.type !== 'home') {
+            rejectedDone = 0;
+            history.length = 0;
+          }
           // The pre-deposit contents and the placed cells serve verification only; the model sees where and how many.
           const shown = result?.container
             ? { ...result, container: (({ before, ...where }) => where)(result.container) }

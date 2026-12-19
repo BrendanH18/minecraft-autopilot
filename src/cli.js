@@ -1066,6 +1066,12 @@ program
   )
   .option('--allow-actions <list>', 'comma list of allowed planner actions; done is always allowed')
   .option('--plot <corners>', 'limit an oak delivery to the plot x,y,z:x,y,z and exact verified batches')
+  .option(
+    '--protect <corners>',
+    'exclude an area from the marked delivery plot, repeat up to eight times',
+    repeatValue,
+    [],
+  )
   .option('--storage <x,y,z>', 'the single destination for a bounded oak delivery with --plot')
   .option(
     '--replace-lost-logs <n>',
@@ -1171,6 +1177,7 @@ program
         fence: options.fence,
         allowActions,
         plot: options.plot,
+        protect: options.protect,
         storage: options.storage,
         replaceLostLogs: options.replaceLostLogs,
         stopBelowHealth: options.stopBelowHealth,

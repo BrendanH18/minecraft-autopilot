@@ -473,7 +473,17 @@ starts with three logs in storage. After eight more arrive, removing all eleven
 leaves ten uncut logs in its 18-log patch. It checks that stale data can never
 justify success. Use `restore-delivery-model` to test recovery. Its larger patch
 can supply all nineteen cuts. The replacement goal explicitly permits a
-second trip. It limits the model's actions to collection, deposit and home.
+second trip. A [restricted delivery](USAGE.md#restrict-a-models-oak-delivery)
+permits just the 8-log and conditional 11-log batches. Check the five
+remaining blocks, four held logs, eleven stored logs, five untouched
+cobblestone and manual control at home.
+
+Use `delivery-trees-model`, `delivery-rise-model` and
+`delivery-stumps-model` to run the public model CLI against the same
+low canopy, raised logs and ground-level stumps as the player tasks.
+These trials check the approved cuts, drops, protected blocks,
+starting stock, storage, decoy barrel and control after the run.
+Each takes an explicit `--scenario` and `--model` on either backend.
 
 For an approved GPU experiment, run Ollama on a temporary RunPod GPU with
 only SSH exposed. Set a provider stop time when creating the Pod. Keep the

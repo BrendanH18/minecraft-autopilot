@@ -801,8 +801,7 @@ export function formatSummary(results, out) {
       );
     for (const warning of warnings ?? []) lines.push(`Packaged warning: ${warning}`);
   }
-  lines.push(backend.reviewNote);
-  if (results.modelPrecheck) lines.push(results.modelPrecheck.note);
+  lines.push(results.modelPrecheck?.note ?? backend.reviewNote);
   return lines.join('\n');
 }
 
