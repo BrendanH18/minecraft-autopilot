@@ -319,7 +319,13 @@ export async function handoff(
     );
     const state = await adapter.observe();
     signal.throwIfAborted();
-    if (!state.connected || state.mode !== 'manual' || state.stopping || state.player?.uuid !== profile.uuid)
+    if (
+      !state.connected ||
+      state.mode !== 'manual' ||
+      state.stopping ||
+      state.player?.uuid !== profile.uuid ||
+      state.player.dimension !== profile.dimension
+    )
       throw new Error('Could not confirm that the player is back in control.');
     return {
       status: task?.status ?? 'verified',

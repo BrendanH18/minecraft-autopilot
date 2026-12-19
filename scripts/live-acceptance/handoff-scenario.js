@@ -116,18 +116,20 @@ async function runGuided(ctx, plan) {
   const before = await readPlayer(ctx, 'Fabric');
   const args = ['--json', 'handoff', plan.goal, ...plan.arguments, '--auth', 'offline'];
   const preview = await ctx.cli.run(args);
-  if (preview.code !== 0) throw new Error(preview.stderr || preview.stdout);
+  if (preview.code !== 0) throw new Error(`Handoff preview exited with code ${preview.code}.`);
   const { approvalCode } = JSON.parse(preview.stdout);
   const cli = ctx.cli.start([...args, '--run', '--approve', approvalCode]);
+  // The transcript contains one-time departure codes. Keep it in memory
+  // for matching only, including when a wait times out or the CLI exits.
   const waitFor = async (regex, ms = 30000) => {
     const until = ctx.now() + ms;
     while (ctx.now() < until) {
       const matched = regex.exec(cli.output().stderr);
       if (matched) return matched;
       const early = await Promise.race([cli.exited, ctx.sleep(150)]);
-      if (early) throw new Error(`Handoff exited before ${regex}: ${early.stderr.slice(-750)}`);
+      if (early) throw new Error(`Handoff exited with code ${early.code} before ${regex}.`);
     }
-    throw new Error(`Timeout waiting for ${regex}: ${cli.output().stderr.slice(-750)}`);
+    throw new Error(`Timeout waiting for ${regex}.`);
   };
   async function waitForEmptyRoster() {
     const until = ctx.now() + 5000;
@@ -192,7 +194,7 @@ async function runGuided(ctx, plan) {
             /Handoff stopped/.test(exit.stderr) &&
             !/Rejoin the same server now/.test(exit.stderr) &&
             emptyRoster.test(roster),
-          { roster, code: exit?.code, diagnostic: exit?.stderr.slice(-400) },
+          { roster, code: exit?.code },
         );
         if (!exit || !emptyRoster.test(roster))
           throw new Error('Cannot safely reconnect while bot departure is uncertain.');
@@ -220,7 +222,7 @@ async function runGuided(ctx, plan) {
         return;
       }
       const exit = await waitForExit(75000);
-      if (exit?.code !== 0) throw new Error(`Failed to return to the player. ${cli.output().stderr.slice(-850)}`);
+      if (exit?.code !== 0) throw new Error(`Failed to return to the player. Exit code ${exit?.code ?? 'unknown'}.`);
       const result = JSON.parse(exit.stdout);
       ctx.check(
         'verified task and return with bot disconnected',

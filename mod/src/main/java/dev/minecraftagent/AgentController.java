@@ -142,6 +142,7 @@ public final class AgentController {
                 boolean begin = operation.equals("begin");
                 if (begin && !controlEpoch.equals(string(body, "controlEpoch")))
                     throw new IllegalStateException("Control changed. Preview again.");
+                if (begin) requireSafeHandoff();
                 JsonObject result = handoff.start(client, controlEpoch, begin);
                 if (begin) controlEpoch = UUID.randomUUID().toString();
                 return result;
@@ -1188,6 +1189,17 @@ public final class AgentController {
         requireLivingPlayer();
         if (client.isPaused() || client.currentScreen != null)
             throw new IllegalStateException("Close the game menu and resume Minecraft first.");
+    }
+
+    // Apply the helper's safety thresholds on the tick that issues the ticket.
+    private void requireSafeHandoff() {
+        var player = client.player;
+        var threats = client.world.getEntitiesByClass(
+                HostileEntity.class,
+                player.getBoundingBox().expand(5),
+                mob -> mob.isAlive() && mob.distanceTo(player) <= 5 && player.canSee(mob));
+        if (player.getHealth() < 12 || player.getHungerManager().getFoodLevel() < 7 || !threats.isEmpty())
+            throw new IllegalStateException("Move to safety, eat and recover before handoff.");
     }
 
     private void requireLivingPlayer() {

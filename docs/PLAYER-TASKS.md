@@ -257,8 +257,9 @@ and bridge file private. Do not run a standalone bot alongside this command.
 
 Use **F8** in Minecraft, Ctrl+C in the terminal, or `npm start -- stop`
 against the same Fabric bridge to cancel. The helper notices a cancellation
-on its next poll. If the transfer stops, the terminal exits, or either
-connection is uncertain, **check the server log and player list before
+on its next poll. A stop just after the last login check can briefly let
+the bot join before that poll disconnects it. If the transfer stops, the
+terminal exits, or either connection is uncertain, **check the server log and player list before
 joining again**. An early rejoin can kick the bot before the helper detects
 the connection. Never start two clients for the same account. Inspect
 inventory, storage and partial work before retrying with a fresh preview.
