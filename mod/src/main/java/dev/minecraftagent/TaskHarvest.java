@@ -296,6 +296,11 @@ final class TaskHarvest {
         }
         if (!breaking) {
             stop();
+            // Cancelling a path releases the keys but does not cancel momentum.
+            // In a dense plot we can still land on the target. Wait for stable
+            // footing and recheck eligibility and the ray before spending a cut.
+            if (!client.player.isOnGround() || client.player.getVelocity().horizontalLengthSquared() > 0.02 * 0.02)
+                return true;
             selectAxe();
             held = have;
             breaking = true;

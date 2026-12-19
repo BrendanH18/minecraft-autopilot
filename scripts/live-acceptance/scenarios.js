@@ -676,6 +676,12 @@ function replacementPlan(input) {
   return plan;
 }
 
+async function remainingLogs(ctx, plan) {
+  let remaining = 0;
+  for (const cell of plan.patch) if (await ctx.server.testBlock(cell, LOG)) remaining++;
+  return remaining;
+}
+
 /** Shared by the gather-and-store, stale-removal, blocked-lid, and model scenarios. */
 async function runStore(ctx, plan, variant) {
   const { chest, start } = plan.points;
@@ -712,20 +718,35 @@ async function runStore(ctx, plan, variant) {
   let result;
   if (variant === 'model' || replace) {
     const fetchImpl = interceptInference(depositCompleted, removeStored);
-    result = await ctx.step(`agent with real model ${ctx.options.model}`, () =>
-      ctx.agent({
-        goal,
-        criteria,
-        model: ctx.options.model,
-        fetchImpl,
-        ...(replace && {
-          allowActions: 'collect,deposit,home',
-          plot: `${coordinates(plan.patch[0])}:${coordinates(plan.patch.at(-1))}`,
-          storage: coordinates(chest),
-          replaceLostLogs: 11,
+    result = await ctx
+      .step(`agent with real model ${ctx.options.model}`, () =>
+        ctx.agent({
+          goal,
+          criteria,
+          model: ctx.options.model,
+          fetchImpl,
+          ...(replace && {
+            allowActions: 'collect,deposit,home',
+            plot: `${coordinates(plan.patch[0])}:${coordinates(plan.patch.at(-1))}`,
+            storage: coordinates(chest),
+            replaceLostLogs: 11,
+          }),
         }),
-      }),
-    );
+      )
+      .catch(async (error) => {
+        // A failed pickup can leave either a loose drop or an uncut block.
+        // Save server evidence before fixture cleanup, preserving the failure.
+        if (replace) {
+          try {
+            ctx.note('final', await snapshot(ctx, chest));
+            ctx.note('remainingLogs', await remainingLogs(ctx, plan));
+            ctx.note('controlAfterFailure', (await ctx.bridge.observe()).mode);
+          } catch (readError) {
+            ctx.note('diagnosticError', readError.message);
+          }
+        }
+        throw error;
+      });
     ctx.note('removalDuringInference', fetchImpl.fired());
     ctx.check('items were removed during a model inference after a completed deposit', fetchImpl.fired(), {});
     ctx.check(
@@ -818,8 +839,7 @@ async function runStore(ctx, plan, variant) {
     );
     if (replace) {
       const state = await ctx.bridge.observe();
-      let remaining = 0;
-      for (const cell of plan.patch) if (await ctx.server.testBlock(cell, LOG)) remaining++;
+      const remaining = await remainingLogs(ctx, plan);
       ctx.check('exactly eight new logs were delivered before removal', storedBeforeRemoval?.[LOG] === 11);
       ctx.check(
         'replaced the lost logs without spending starting stock or overcutting',

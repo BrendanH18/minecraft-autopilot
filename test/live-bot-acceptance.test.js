@@ -2410,6 +2410,7 @@ test('recovering a delivery needs actual replacements, preserved stock, a bounde
   assert.ok(!parseOptions(['--all']).scenarios.includes(scenario));
   for (const { status = 'criteria_met', stored = 11, held = 4, left = 5, mode = 'manual', pass = false } of [
     { pass: true },
+    { status: 'pickup_failed', held: 14, left: 6 },
     { status: 'step_limit' },
     { stored: 10 },
     { held: 3 },
@@ -2434,6 +2435,7 @@ test('recovering a delivery needs actual replacements, preserved stock, a bounde
         world.inventory.find((item) => item.id === 'minecraft:oak_log').count = held;
         for (const { x, y, z } of plan.patch.slice(0, left)) world.blocks[`${x} ${y} ${z}`] = 'minecraft:oak_log';
         world.mode = mode;
+        if (status === 'pickup_failed') throw new Error('Gathered only ten logs.');
         return {
           status,
           model: { requests: 6 },
@@ -2442,7 +2444,12 @@ test('recovering a delivery needs actual replacements, preserved stock, a bounde
       },
     });
     const record = await runScenario(scenario, env(world, deps, { model: 'test' }));
-    assert.equal(record.observations.modelUsage?.requests, 6, record.reason);
+    if (status === 'pickup_failed') {
+      assert.match(record.reason, /Gathered only ten logs/);
+      assert.equal(record.observations.remainingLogs, 6);
+      assert.equal(record.observations.controlAfterFailure, 'manual');
+      assert.equal(record.observations.final.held, 14);
+    } else assert.equal(record.observations.modelUsage?.requests, 6, record.reason);
     assert.equal(record.status, pass ? 'pass' : 'fail', record.reason);
   }
 });
