@@ -2415,9 +2415,12 @@ test('recovering a delivery needs actual replacements, preserved stock, a bounde
   ]) {
     const world = fakeWorld();
     const deps = fakeDeps(world, {
-      runAgent: async (_adapter, goal, { fetchImpl, allowActions }) => {
+      runAgent: async (_adapter, goal, { fetchImpl, allowActions, plot, storage, replaceLostLogs }) => {
         assert.match(goal, /eleven replacements/);
         assert.equal(allowActions, 'collect,deposit,home');
+        assert.equal(plot, '11289,-60,-1:11292,-59,1');
+        assert.equal(storage, '11298,-60,0');
+        assert.equal(replaceLostLogs, 11);
         world.chest.find((item) => item.id === 'minecraft:oak_log').count = 11;
         const content = JSON.stringify({ history: [{ action: { type: 'deposit' }, result: {} }] });
         await fetchImpl('data:,response', { method: 'POST', body: JSON.stringify({ messages: [{ content }] }) });

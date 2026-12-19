@@ -849,6 +849,157 @@ function scopedStorageAdapter({ backend = 'mineflayer' } = {}) {
   return adapter;
 }
 
+function deliveryFixture() {
+  const adapter = scopedStorageAdapter();
+  adapter.state.controlEpoch = 'original';
+  adapter.state.containers[2].oakLogRoom = 64;
+  adapter.nextChest = 2;
+  const execute = adapter.execute.bind(adapter);
+  adapter.acquire = async function (request) {
+    this.request = request;
+    this.state.mode = 'agent';
+  };
+  adapter.execute = async function (action, options) {
+    assert.equal(options.requireLease, true);
+    if (action.type === 'collect') this.state.inventory[0].count += action.count;
+    return execute(action);
+  };
+  const options = {
+    model: 'test',
+    plot: '-7,64,-1:-4,65,1',
+    storage: '2,64,0',
+    replaceLostLogs: 11,
+    criteria: {
+      collect: { block: 'oak_log', count: 8 },
+      deposit: { item: 'oak_log', count: 8 },
+      returnHome: true,
+    },
+    log() {},
+  };
+  const collect = { type: 'collect', block: 'oak_log', count: 8 };
+  const deposit = { type: 'deposit', item: 'oak_log', count: 8 };
+  const done = { type: 'done', reason: 'Check the chest.' };
+  return { adapter, options, collect, deposit, done };
+}
+
+test('an exact batch and a single verified replacement share one restricted lease', async () => {
+  const { adapter, options, collect, deposit, done } = deliveryFixture();
+  const decisions = [
+    { ...collect, count: 4 },
+    { ...collect, block: 'birch_log' },
+    collect,
+    { ...deposit, count: 9 },
+    deposit,
+    { ...collect, count: 11 }, // Too soon. There is no evidence of loss yet.
+    done,
+    { ...collect, count: 11 },
+    { ...deposit, count: 11 },
+    done,
+  ];
+  const turns = [];
+  const result = await runAgent(adapter, 'Replace a lost delivery once', {
+    ...options,
+    fetchImpl: async (_url, opts) => {
+      const { format, messages } = JSON.parse(opts.body);
+      turns.push({ format, ...JSON.parse(messages[1].content) });
+      if (turns.length === 6) adapter.world[2] = 0;
+      return reply(decisions.shift());
+    },
+  });
+  assert.equal(result.status, 'criteria_met');
+  assert.equal(adapter.request.controlEpoch, 'original');
+  assert.deepEqual(adapter.request.task.storage, { x: 2, y: 64, z: 0 });
+  assert.deepEqual(adapter.request.task.plot.min, { x: -7, y: 64, z: -1 });
+  assert.deepEqual(
+    adapter.request.task.batches,
+    [8, 11].flatMap((n) => [`collect:minecraft:oak_log:${n}`, `deposit:minecraft:oak_log:${n}`]),
+  );
+  assert.deepEqual(turns[0].format.properties.count.enum, [8]);
+  assert.deepEqual(turns[5].allowedActions, ['done']);
+  assert.deepEqual(turns[7].format.properties.count.enum, [11]);
+  assert.equal(turns[7].gatherReceipt.nextForCriteria.count, 11);
+  assert.equal(turns[8].gatherReceipt.nextForCriteria.type, 'deposit');
+  assert.equal(adapter.inspections.length, 6);
+  assert.deepEqual(result.actionCounts, { collect: 2, deposit: 2 });
+  assert.equal(adapter.state.inventory[0].count, 10);
+  assert.equal(adapter.world[2], 11);
+  assert.equal(adapter.releases, 1);
+});
+
+test('no replacement for a partial loss, a second loss, a returned delivery or a missing permission', async () => {
+  for (const mode of ['partial', 'repeat', 'returned', 'returned-late', 'unapproved', 'blocked']) {
+    const { adapter, options, collect, deposit, done } = deliveryFixture();
+    if (mode === 'unapproved') delete options.replaceLostLogs;
+    const decisions = [
+      collect,
+      deposit,
+      done,
+      { ...collect, count: 11 },
+      { ...deposit, count: 11 },
+      done,
+      { ...collect, count: 11 },
+      done,
+    ];
+    let step = 0;
+    const result = await runAgent(adapter, 'Store eight logs', {
+      ...options,
+      fetchImpl: async () => {
+        step++;
+        if (step === 3) {
+          adapter.world[2] = mode === 'partial' ? 1 : 0;
+          adapter.blocked = mode === 'blocked';
+        }
+        if (mode === 'returned' && step === 4) adapter.world[2] = 11;
+        if (mode === 'returned-late' && step === 5) adapter.world[2] = 11;
+        if (mode === 'repeat' && step === 6) adapter.world[2] = 0;
+        return reply(decisions.shift() ?? done);
+      },
+    });
+    assert.equal(result.status, mode === 'returned' ? 'criteria_met' : 'criteria_unmet', mode);
+    assert.equal(result.actionCounts.collect, ['repeat', 'returned-late'].includes(mode) ? 2 : 1, mode);
+    assert.equal(result.actionCounts.deposit, mode === 'repeat' ? 2 : 1, mode);
+    assert.equal(adapter.releases, 1);
+  }
+});
+
+test('an inaccessible, full or unverified chest prevents the first cut and releases control', async () => {
+  for (const mode of ['blocked', 'full', 'unverified']) {
+    const { adapter, options, collect } = deliveryFixture();
+    if (mode === 'blocked') adapter.blocked = true;
+    else adapter.state.containers[2].oakLogRoom = mode === 'full' ? 7 : undefined;
+    await assert.rejects(
+      runAgent(adapter, 'Deliver logs', { ...options, fetchImpl: () => reply(collect) }),
+      /open|room/,
+    );
+    assert.deepEqual(
+      adapter.actions.map(({ type }) => type),
+      ['inspect_storage'],
+    );
+    assert.equal(adapter.releases, 1);
+  }
+});
+
+test('invalid or unsupported delivery restrictions fail before taking control', async () => {
+  const { adapter, options } = deliveryFixture();
+  for (const extra of [
+    { storage: undefined },
+    { plot: undefined },
+    { replaceLostLogs: 0 },
+    { replaceLostLogs: 65 },
+    { storeWhenFull: true },
+    { allowActions: 'collect,home' },
+    { criteria: {} },
+    { criteria: { ...options.criteria, minHunger: 12 } },
+    { criteria: { ...options.criteria, deposit: { item: 'oak_log', count: 7 } } },
+    { plot: '1,64,0:100,64,0' },
+  ])
+    await assert.rejects(runAgent(adapter, 'Store eight logs', { ...options, ...extra }));
+  delete adapter.state.controlEpoch;
+  await assert.rejects(runAgent(adapter, 'Store eight logs', options), /compatible/);
+  assert.equal(adapter.request, undefined);
+  assert.equal(adapter.actions.length, 0);
+});
+
 test('a distant unrelated container opened earlier no longer fails a task-scoped deposit check', async () => {
   const adapter = scopedStorageAdapter();
   const decisions = [

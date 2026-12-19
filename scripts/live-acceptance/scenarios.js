@@ -688,6 +688,7 @@ async function runStore(ctx, plan, variant) {
     returnHome: true,
   };
   const replace = variant === 'replace';
+  const coordinates = ({ x, y, z }) => `${x},${y},${z}`;
   const goal = replace
     ? 'Gather and store eight new oak logs, then return home. If all eleven chest logs disappear after delivery, gather and deposit eleven replacements once. Keep your four starting logs. Cut at most nineteen logs in total.'
     : 'Collect eight additional oak logs, store them in the nearby chest, then return home.';
@@ -717,7 +718,12 @@ async function runStore(ctx, plan, variant) {
         criteria,
         model: ctx.options.model,
         fetchImpl,
-        ...(replace && { allowActions: 'collect,deposit,home' }),
+        ...(replace && {
+          allowActions: 'collect,deposit,home',
+          plot: `${coordinates(plan.patch[0])}:${coordinates(plan.patch.at(-1))}`,
+          storage: coordinates(chest),
+          replaceLostLogs: 11,
+        }),
       }),
     );
     ctx.note('removalDuringInference', fetchImpl.fired());
@@ -2557,7 +2563,7 @@ export const scenarios = [
     during: (plan) => [plan.hooks.removeStored],
     actions: [
       'bridge: set_home',
-      'agent: collect, deposit and go home. After the first deposit the server removes all chest logs once.',
+      'agent: collect, deposit and go home with a restricted plot, single chest and --replace-lost-logs 11. After the first deposit the server removes all chest logs once.',
     ],
     expect: ['19 of 24 logs cut, four held, eleven stored with the cobblestone intact, manual control at home'],
   },

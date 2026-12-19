@@ -1,0 +1,104 @@
+import { planTask } from './task-plan.js';
+import { sameBlock, taskBatch } from './task-area.js';
+import { normalizeAction } from './protocol.js';
+
+const oak = 'minecraft:oak_log';
+
+// The same restricted lease that backs the player's gathering task. A model
+// can decline work or go home. It cannot choose another plot, container,
+// batch size or retry count. The bridge enforces the batches independently.
+export function planDelivery(state, objective, { plot, storage, replaceLostLogs, recovery, allowed }) {
+  if (plot === undefined && storage === undefined && replaceLostLogs === undefined) return;
+  const { inventory, deposit, home, ...other } = objective?.check(state).checks ?? {};
+  const count = inventory?.requiredAdditional;
+  if (
+    !plot ||
+    !storage ||
+    !home ||
+    inventory?.item !== oak ||
+    deposit?.item !== oak ||
+    count !== deposit.requiredAdditional ||
+    Object.keys(other).length ||
+    recovery
+  )
+    throw new Error(
+      'Use --plot and --storage with matching oak log --verify-collect, --verify-deposit and --verify-home only, without collection recovery.',
+    );
+  if (!['mineflayer', 'fabric'].includes(state.backend) || !state.controlEpoch || state.mode !== 'manual')
+    throw new Error('A bounded delivery requires manual control on a compatible bot or Fabric bridge.');
+  if (allowed && ['collect', 'deposit', 'home'].some((type) => !allowed.has(type)))
+    throw new Error('A bounded delivery needs collect, deposit and home in --allow-actions.');
+  if (
+    replaceLostLogs !== undefined &&
+    (!Number.isInteger(replaceLostLogs) || replaceLostLogs < 1 || replaceLostLogs > 64)
+  )
+    throw new Error('Use a replacement amount of 1 to 64 oak logs.');
+  const { area } = planTask(`Gather and store ${count} oak logs`, { plot, storage }, state);
+  const pair = (amount) => [
+    { type: 'collect', block: oak, count: amount },
+    { type: 'deposit', item: oak, count: amount },
+  ];
+  const queue = pair(count);
+  if (replaceLostLogs) area.batches.push(...pair(replaceLostLogs).map(taskBatch));
+  let delivered = false;
+  let replaced = false;
+
+  const missing = (check, collected = 0) => {
+    const { inventory, deposit } = check.checks;
+    return (
+      check.samePlayer &&
+      !deposit.error &&
+      deposit.containers?.length === 1 &&
+      sameBlock(deposit.containers[0], area.storage) &&
+      inventory.currentCount === inventory.initialCount + collected &&
+      deposit.storedAdditional === count - replaceLostLogs
+    );
+  };
+
+  return {
+    area,
+    next(check) {
+      const action = queue[0];
+      if (!action || !check.samePlayer) return;
+      const { inventory, deposit } = check.checks;
+      if (deposit.error) return;
+      if (action.type === 'collect') {
+        if (delivered ? !missing(check) : inventory.currentCount !== inventory.initialCount) return;
+      } else if (
+        !inventory.met ||
+        inventory.currentCount - inventory.initialCount !== action.count ||
+        (replaced && !missing(check, action.count))
+      )
+        return;
+      return action;
+    },
+    verify(check) {
+      if (check.met && (!delivered || (replaced && queue[0]?.type === 'deposit'))) {
+        check.met = false;
+        Object.assign(check.checks.deposit, { met: false, error: 'Cannot credit an unfinished delivery.' });
+      }
+      if (
+        delivered &&
+        !replaced &&
+        replaceLostLogs &&
+        check.checks.deposit.evidence === 'refreshed' &&
+        missing(check)
+      ) {
+        queue.push(...pair(replaceLostLogs));
+        replaced = true;
+      }
+    },
+    matches(decision, check) {
+      const action = this.next(check);
+      return !!action && taskBatch(normalizeAction(decision)) === taskBatch(action);
+    },
+    record(decision, result) {
+      if (decision.type === 'home') return;
+      if (decision.type === 'deposit') {
+        if (!sameBlock(result?.container, area.storage)) throw new Error('Could not confirm the selected container.');
+        delivered = true;
+      }
+      queue.shift();
+    },
+  };
+}

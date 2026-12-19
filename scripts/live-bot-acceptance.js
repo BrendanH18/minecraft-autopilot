@@ -492,7 +492,18 @@ export function createContext({ record, options, serverConsole, bridge, deps, si
     // The pausable forwarder between the client and the server, for scenarios that join through it; else null.
     proxy,
     fakeModel: (decisions) => deps.startFakeModel(decisions),
-    async agent({ goal, criteria, fetchImpl, model, adapter: given, maxSteps = 20, allowActions }) {
+    async agent({
+      goal,
+      criteria,
+      fetchImpl,
+      model,
+      adapter: given,
+      maxSteps = 20,
+      allowActions,
+      plot,
+      storage,
+      replaceLostLogs,
+    }) {
       await ctx.bridge.release();
       const adapter = given ?? (await deps.connect(bridge));
       try {
@@ -502,6 +513,7 @@ export function createContext({ record, options, serverConsole, bridge, deps, si
           fetchImpl,
           criteria,
           ...(allowActions && { allowActions }),
+          ...(plot && { plot, storage, replaceLostLogs }),
           maxSteps,
           minutes: 10,
           modelTimeout: options.modelTimeout ?? 120,

@@ -1065,6 +1065,13 @@ program
     numberIn(1, 10_000),
   )
   .option('--allow-actions <list>', 'comma list of allowed planner actions; done is always allowed')
+  .option('--plot <corners>', 'limit an oak delivery to the plot x,y,z:x,y,z and exact verified batches')
+  .option('--storage <x,y,z>', 'the single destination for a bounded oak delivery with --plot')
+  .option(
+    '--replace-lost-logs <n>',
+    'allow one extra batch only after exactly N logs go missing from that delivery',
+    numberIn(1, 64, true),
+  )
   .option(
     '--verify-min-free-slots <n>',
     'minimum free main inventory slots at completion, 0 to 36',
@@ -1163,6 +1170,9 @@ program
         history: options.history,
         fence: options.fence,
         allowActions,
+        plot: options.plot,
+        storage: options.storage,
+        replaceLostLogs: options.replaceLostLogs,
         stopBelowHealth: options.stopBelowHealth,
         retryInvalid: options.retryInvalid,
         temperature: options.temperature,

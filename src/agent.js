@@ -3,6 +3,8 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { open } from 'node:fs/promises';
 import { constants } from 'node:fs';
 import { createObjective } from './objective.js';
+import { planDelivery } from './agent-delivery.js';
+import { selectedStorage } from './task-area.js';
 import { MAX_INSPECT_CONTAINERS, normalizeAction } from './protocol.js';
 import { CRAFTABLE_ITEMS, MAX_CRAFT_COUNT } from './recipes.js';
 import { MAX_SMELT_COUNT, SMELTABLE_ITEMS } from './smelting.js';
@@ -392,6 +394,9 @@ export async function runAgent(
     history: historyWindow = 12,
     fence,
     allowActions,
+    plot,
+    storage,
+    replaceLostLogs,
     temperature = 0,
     seed,
     retryInvalid = 0,
@@ -468,6 +473,8 @@ export async function runAgent(
     );
   const prompt = [
     systemPrompt,
+    plot &&
+      'This is a bounded oak delivery. Only the marked plot and selected storage are available. Use the exact batch in gatherReceipt.nextForCriteria if safe. Choose done for a fresh storage check after delivery. Only a verified loss can unlock an approved replacement batch.',
     recovery && recoveryPrompt(recovery),
     criteria.collect &&
       criteria.deposit &&
@@ -502,6 +509,13 @@ export async function runAgent(
     // the task's first deposit there; an unrecognized backend refreshes and counts every previously opened container.
     const scopedStorage = !!criteria.deposit && SCOPED_STORAGE_BACKENDS.has(initialState.backend);
     let objective = createObjective(criteria, initialState, { scopedStorage, startedAt: started });
+    const delivery = planDelivery(initialState, objective, {
+      plot,
+      storage,
+      replaceLostLogs,
+      recovery,
+      allowed,
+    });
     let start = null;
     if (fence !== undefined) {
       const position = initialState.player?.position;
@@ -526,6 +540,7 @@ export async function runAgent(
       ...(allowed && { allowedActions: [...allowed] }),
       ...(start && { fence: { ...start, radius: fence } }),
       ...(recovery && { recovery }),
+      ...(delivery && { delivery: delivery.area }),
       criteria: objective?.description ?? null,
     });
     // The one builder for what the model sees, so --show-prompt cannot drift from real requests.
@@ -537,8 +552,17 @@ export async function runAgent(
       // after its rejection. Give it one turn without goto when a direct action
       // is available. Never choose or submit an action on the model's behalf.
       const retry = receipt?.nextForCriteria && stalledAt && footprint(state) === stalledAt;
-      const types = retry ? choices.filter((type) => type !== 'goto') : choices;
+      const batch = delivery?.next(progress);
+      if (delivery && receipt) receipt.nextForCriteria = batch ?? (receipt.homeRequired ? { type: 'home' } : undefined);
+      const types = delivery
+        ? choices.filter(
+            (type) => type === 'done' || type === batch?.type || (type === 'home' && receipt?.homeRequired),
+          )
+        : retry
+          ? choices.filter((type) => type !== 'goto')
+          : choices;
       const format = { ...decisionJsonSchema, properties: { ...decisionJsonSchema.properties, type: { enum: types } } };
+      if (batch) format.properties.count = { enum: [batch.count] };
       const message = {
         role: 'user',
         content: JSON.stringify({
@@ -559,12 +583,15 @@ export async function runAgent(
       return {
         status: 'dry_run',
         ...(recovery && { recovery }),
+        ...(delivery && { delivery: delivery.area }),
         criteria: objective?.description ?? null,
         progress: objective?.check(initialState) ?? null,
         ...(showPrompt && { systemPrompt: prompt, firstMessage: turn(initialState, []).message }),
       };
     bounded.throwIfAborted();
-    await adapter.acquire();
+    if (delivery)
+      await adapter.acquire({ task: delivery.area, controlEpoch: initialState.controlEpoch, signal: bounded });
+    else await adapter.acquire();
     const history = [];
     let failures = 0;
     let rejectedDone = 0;
@@ -831,7 +858,7 @@ export async function runAgent(
                     throw new Error('The time budget ran out before task storage was reopened.');
                   await adapter.execute(
                     { type: 'inspect_storage', containers: targets.slice(index, index + MAX_INSPECT_CONTAINERS) },
-                    { signal: bounded, onProgress: (job) => log(job.message) },
+                    { signal: bounded, requireLease: !!delivery, onProgress: (job) => log(job.message) },
                   );
                 }
                 inspected = new Set(targets.map(({ x, y, z }) => `${x},${y},${z}`));
@@ -905,6 +932,7 @@ export async function runAgent(
           }
           // Without a fresh read only held items count, which check() already applied; the error says why.
           if (totalError) verification.checks.total.error = totalError;
+          delivery?.verify(verification);
           // A budget spent during the final inspection ends the task with the verification that ran (one clock reading).
           if (verification?.checks.timeBudget?.met === false)
             return {
@@ -944,6 +972,29 @@ export async function runAgent(
           );
           log(`Refused disallowed action ${decision.type}.`);
           continue;
+        }
+        if (delivery && decision.type !== 'home') {
+          if (!delivery.matches(decision, objective.check(currentState))) {
+            await reject(step + 1, decision, 'Only the current exact oak batch is approved. Recheck progress.');
+            continue;
+          }
+          // Check capacity before cutting and again before transferring. A
+          // player may have returned the missing stock during inference.
+          const inspected = await adapter.execute(
+            { type: 'inspect_storage', containers: [delivery.area.storage] },
+            { signal: bounded, requireLease: true, onProgress: (job) => log(job.message) },
+          );
+          currentState = await observe();
+          bounded.throwIfAborted();
+          if (inspected?.status !== 'completed' || currentState.mode !== 'agent' || adapter.leaseError)
+            throw new Error('Could not confirm the storage under the original lease.');
+          const stop = healthStop(currentState, step + 1);
+          if (stop) return stop;
+          if (!delivery.matches(decision, objective.check(currentState))) {
+            await reject(step + 1, decision, 'The storage or inventory changed. Check progress before continuing.');
+            continue;
+          }
+          selectedStorage(currentState, delivery.area, decision.count);
         }
         if (decision.type === 'deposit' && criteria.collect && criteria.deposit) {
           // Inventory can change while the model is thinking. Even after a
@@ -1016,12 +1067,18 @@ export async function runAgent(
               await trackRecovery(error.recovery);
               throw error;
             }
-          } else result = await adapter.execute(decision, { signal: bounded, onProgress: (job) => log(job.message) });
+          } else
+            result = await adapter.execute(decision, {
+              signal: bounded,
+              requireLease: !!delivery,
+              onProgress: (job) => log(job.message),
+            });
           trackBuild(decision, result);
           if (decision.type === 'deposit')
             await trackDeposit(result?.container, result?.status !== 'failed' && result?.status !== 'cancelled');
           if (result?.status === 'failed' || result?.status === 'cancelled')
             throw new Error(result.message || `Action ${result.status}.`);
+          delivery?.record(decision, result);
           // The pre-deposit contents and the placed cells serve verification only; the model sees where and how many.
           const shown = result?.container
             ? { ...result, container: (({ before, ...where }) => where)(result.container) }
@@ -1047,6 +1104,8 @@ export async function runAgent(
           history.push({ action: decision, error: error.message });
           await note('error', { step: step + 1, action: decision, error: error.message });
           log(`Action failed: ${error.message}`);
+          // A failed restricted batch may already have consumed its permission.
+          if (delivery) throw error;
           if (++failures >= maxFailures) {
             const spent = objective?.budgetExpired() && budgetStop(await observe(), step + 1);
             if (spent) return spent;
