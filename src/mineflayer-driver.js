@@ -280,20 +280,23 @@ export class MineflayerDriver {
 
   static async connect(
     options,
-    { log = console.error, timeoutMs = 120_000, storageDirectory = dataDirectory, signal } = {},
+    { log = console.error, timeoutMs = 120_000, storageDirectory = dataDirectory, signal, connect } = {},
   ) {
     signal?.throwIfAborted();
     const profilesFolder = join(storageDirectory, 'auth');
     await mkdir(profilesFolder, { recursive: true, mode: 0o700 });
+    signal?.throwIfAborted();
     const bot = mineflayer.createBot({
       host: options.host,
       port: options.port,
       username: options.account,
       auth: options.auth,
       version: options.version,
+      ...(connect && { connect }),
       profilesFolder,
       respawn: false,
       logErrors: false, // Logged below to stderr; mineflayer would print raw errors to stdout.
+      hideErrors: true, // Also keep minecraft-protocol's partial-packet dumps out of CLI JSON.
       onMsaCode: (code) => log(`Microsoft sign-in: open ${code.verification_uri} and enter ${code.user_code}`),
     });
     bot.loadPlugin(pathfinder);

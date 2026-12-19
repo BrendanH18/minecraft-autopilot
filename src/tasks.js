@@ -184,6 +184,11 @@ async function guardHome(plan, { read, execute, signal, progress, report }) {
   }
 }
 
+export function requireSafeStart(state) {
+  if (state.player.health < 12 || state.player.hunger < 7 || dangerNearby(state))
+    throw new Error('Move to safety, eat and recover before continuing.');
+}
+
 // One task gets exactly one lease. After a stop, even an in-flight observation cannot lead to another acquisition.
 export async function runTask(
   adapter,
@@ -249,8 +254,7 @@ export async function runTask(
     const start = await read();
     if (!isDeepStrictEqual(plan, planTask(goal, options, start)) || changes(initial.inventory, start.inventory).length)
       throw new Error('Player or inventory changed during takeover. Preview again.');
-    if (start.player.health < 12 || start.player.hunger < 7 || dangerNearby(start))
-      throw new Error('Move to safety, eat and recover before starting a task.');
+    requireSafeStart(start);
     await feed(start);
     if (plan.area.build) await checkShed(execute, plan, false);
     if (plan.area.station) {

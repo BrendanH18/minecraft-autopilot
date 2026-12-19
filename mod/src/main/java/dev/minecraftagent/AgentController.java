@@ -81,6 +81,7 @@ public final class AgentController {
     private TaskArea taskArea;
     private TaskHarvest harvest;
     final TaskInbox inbox = new TaskInbox(System::nanoTime);
+    private final ClientHandoff handoff = new ClientHandoff();
     private ClientWorld taskWorld;
     private ClientPlayerEntity taskPlayer;
     private String controlEpoch = UUID.randomUUID().toString();
@@ -130,6 +131,22 @@ public final class AgentController {
         switch (path) {
             case "/v1/state":
                 return snapshot();
+            case "/v1/handoff": {
+                String operation = string(body, "action");
+                if (!operation.equals("preview") && !operation.equals("begin"))
+                    return handoff.request(client, string(body, "ticket"), operation);
+                if (!focusPaused()) requirePlayable();
+                else requireLivingPlayer();
+                if (canTakeBack() || storage.pendingOpen() || building.stopping())
+                    throw new IllegalStateException("Wait for all activity to stop before handoff.");
+                boolean begin = operation.equals("begin");
+                if (begin && !controlEpoch.equals(string(body, "controlEpoch")))
+                    throw new IllegalStateException("Control changed. Preview again.");
+                requireSafeHandoff();
+                JsonObject result = handoff.start(client, controlEpoch, begin);
+                if (begin) controlEpoch = UUID.randomUUID().toString();
+                return result;
+            }
             case "/v1/tasks": {
                 JsonObject response = inbox.handle(body);
                 if ("report".equals(string(body, "action")) && client.player != null)
@@ -146,6 +163,7 @@ public final class AgentController {
                 switch (operation) {
                     case "acquire":
                     case "acquire_task": {
+                        if (handoff.active()) throw new IllegalStateException("A server handoff is in progress.");
                         // Switching to a terminal to start the agent unfocuses the game, which opens the pause menu.
                         boolean focusPaused = focusPaused();
                         if (!focusPaused) requirePlayable();
@@ -417,6 +435,7 @@ public final class AgentController {
 
     /** Check on requests as well as ticks, before an old lease can submit more work. */
     private void checkControl() {
+        handoff.tick(client);
         if (client.world != taskWorld || client.player != taskPlayer) {
             taskWorld = client.world;
             taskPlayer = client.player;
@@ -979,7 +998,7 @@ public final class AgentController {
     }
 
     boolean canTakeBack() {
-        return hasControl() || inbox.pending();
+        return hasControl() || inbox.pending() || handoff.active();
     }
 
     String taskHome(boolean save) {
@@ -998,6 +1017,7 @@ public final class AgentController {
     }
 
     String taskStatus() {
+        if (handoff.active()) return "Server handoff in progress. Follow the terminal instructions.";
         if (inbox.phase() == TaskInbox.Phase.QUEUED) return inbox.status();
         if (!taskActive()) return "";
         if (eating || recovering) return survivalMessage;
@@ -1037,6 +1057,7 @@ public final class AgentController {
     }
 
     public void release(String message) {
+        handoff.cancel();
         controlEpoch = UUID.randomUUID().toString();
         if (inbox.pending()) inbox.cancel(message);
         else inbox.released(message);
@@ -1173,6 +1194,17 @@ public final class AgentController {
         requireLivingPlayer();
         if (client.isPaused() || client.currentScreen != null)
             throw new IllegalStateException("Close the game menu and resume Minecraft first.");
+    }
+
+    // The helper sees at most 16 threats. Check the whole area at preview and again on the ticket tick.
+    private void requireSafeHandoff() {
+        var player = client.player;
+        var threats = client.world.getEntitiesByClass(
+                HostileEntity.class,
+                player.getBoundingBox().expand(5),
+                mob -> mob.isAlive() && mob.distanceTo(player) <= 5 && player.canSee(mob));
+        if (player.getHealth() < 12 || player.getHungerManager().getFoodLevel() < 7 || !threats.isEmpty())
+            throw new IllegalStateException("Move to safety, eat and recover before handoff.");
     }
 
     private void requireLivingPlayer() {

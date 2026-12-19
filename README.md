@@ -109,7 +109,9 @@ The [player task guide](docs/PLAYER-TASKS.md#run-a-chore-in-minecraft) also cove
 
 ### Use the server bot
 
-The [server bot guide](docs/USAGE.md#use-the-server-bot) covers connecting with your account. Never connect the bot and your regular client as the same account at the same time.
+For one chore on a dedicated server, the experimental [guided handoff](docs/PLAYER-TASKS.md#4-continue-on-a-dedicated-server) checks the same character and inventory on the way out and back. Keep Minecraft open at the menu and confirm each departure on the server console. Microsoft-authenticated handoff still needs live acceptance.
+
+The [server bot guide](docs/USAGE.md#use-the-server-bot) covers independent sessions. Never connect the bot and your regular client as the same account at the same time.
 
 ## Give an agent a task
 

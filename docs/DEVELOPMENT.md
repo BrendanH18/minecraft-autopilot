@@ -163,10 +163,11 @@ a fifth of a core when idle on the default 4 vCPU, 8 GB sandbox.
 5. **Local planner:** a bounded Ollama loop that chooses one structured action at a time.
 6. **Simulation:** a deterministic demo that exercises the real HTTP adapter and CLI.
 7. **Player tasks:** F7 plus a local `play` helper, or `task` with a preview and approval code. Both use the same restricted lease and [five chore plans](PLAYER-TASKS.md).
+8. **Guided server handoff:** a player can check the round trip or approve one chore. The helper verifies the connected server, identity and inventory across the two joins. A person confirms each departure. See [the handoff procedure](PLAYER-TASKS.md#4-continue-on-a-dedicated-server).
 
 **Not implemented:**
 - Combat, unrestricted construction, and recipes beyond the allowlists for [crafting](USAGE.md#craft-items), [smelting](USAGE.md#smelt-items) and [building](USAGE.md#build-blocks).
-- Seamless reconnect or account transfer between the client and the bot.
+- Automatic disconnect and reconnect, or unattended transfer between accounts.
 - Automatic takeover from ordinary mouse or movement input.
 
 Single-player automation needs the game running, unpaused, and the computer awake. A standalone bot cannot keep a closed single-player world running.
@@ -179,6 +180,16 @@ Single-player automation needs the game running, unpaused, and the computer awak
 - `npm run build:mod` compiles against the pinned Minecraft, Fabric, and Baritone APIs.
 
 **November reliability changes** have automated regression scenarios for bot mining-timeout recovery and takeover during recovery, combined gather-and-store verification without duplicate quotas, refreshed storage baselines/final contents, failure to inspect storage, and handoff during storage opening. The planner refreshes known storage before its baseline and final deposit check; ordinary observations remain cached and carry read timestamps. Full Fabric controller/game behavior and these new failure scenarios still require the current packaged candidate's live acceptance in [RELEASE.md](RELEASE.md).
+
+**Frozen baseline (12 December 2026).** Before adding player chores, a clean
+build of `e9793a5a8e02ed93d8bb922fec092a77edb4333e` passed
+`acceptance review-candidate` with no warnings. The bot passed all 50
+offline cases. The packaged test client passed 46 fast, 39 takeover and
+5 recovery cases on ZIP SHA-256
+`b4c0a5cfdfcb26dd754aafe90e2245b58968b8bb1ee65327ff6271658ef9c622`.
+The two real-model bot cases are separate. These results apply only to
+that baseline. The [live release checks](RELEASE.md#live-checks-required-before-shipping)
+still require human review or a player at the keyboard.
 
 **Player task trials (12 December 2026).** In a Minecraft 1.21.1 development
 world on Boat, the first log trials exposed missed drops and occluded
@@ -289,6 +300,24 @@ stored 64 cobblestone, gathered and stored eight new logs and returned
 home. The server saw the chest go from five cobblestone and three logs
 to 69 cobblestone and 11 logs. The owner's model and launcher checks
 remain open.
+
+**Guided handoff trials (12 December 2026).** The first offline runs found
+that a packet diagnostic could break JSON output and the test misread the
+server's empty roster after F8. After those fixes, all three guided trials
+passed on a loopback 1.21.1 server. The same Fabric client disconnected
+and returned after a short watch, an F8 interruption from the menu and a
+stone tool crafting job. Independent server reads checked the UUID,
+ingredients and output, including unchanged worn equipment and offhand.
+
+Adding a custom name and an enchantment to the damaged axe exposed a
+false mismatch in all three trials. The two clients could encode identical
+item components in a different order. Ordering by component type ID
+before fingerprinting let all three trials pass. A changed name or
+removed component still changes the fingerprint. An offline sign-in
+fixture using the installed protocol library also checked that only a
+matching profile and fresh handoff ticket reached the connection step.
+These trials use an offline identity. An authenticated session still
+needs the account owner on an online-mode server.
 
 **Interrupted Fabric jobs (11 December 2026).** The Minecraft 1.21.1
 development client passed `expiry-deposit`, `expiry-withdraw` and

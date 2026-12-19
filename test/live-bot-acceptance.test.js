@@ -43,6 +43,7 @@ import {
 import {
   parseOptions,
   buildPlan,
+  createContext,
   formatPlan,
   runAcceptance,
   runScenario,
@@ -57,6 +58,30 @@ import { buildMessages } from '../src/building.js';
 
 const LOG_PREFIX = '[12:34:56] [Server thread/INFO]: ';
 const BOT = 'LiveBot';
+
+test('takeover handles stay usable but their credentials never enter the saved scenario details', async () => {
+  const record = { steps: [], observations: {}, checks: [] };
+  const ctx = createContext({ record, options: { account: BOT }, deps: { now: () => 0 } });
+  const handle = {
+    adapter: { config: { token: 'private-token' }, leaseId: 'private-lease' },
+    child: { spawnargs: ['private-argument'] },
+    job: { status: 'running' },
+  };
+  const active = await ctx.step('start', () => handle);
+  assert.equal(active, handle);
+  assert.equal(active.adapter.config.token, 'private-token');
+  assert.deepEqual(record.steps[0].detail, { job: { status: 'running' } });
+  ctx.note('ticket', 'private-ticket');
+  ctx.note('large', { config: active.adapter.config, lease: 'private-lease', message: 'x'.repeat(5000) });
+  ctx.check('stopped', true, {
+    next: { leaseId: 'private-lease', status: 'manual' },
+    approvalCode: 'private-code',
+    startWith: '--run --approve private-code',
+  });
+  assert.match(record.observations.large, /x+…$/);
+  assert.equal(record.checks[0].next.status, 'manual');
+  assert.doesNotMatch(JSON.stringify(record), /private-/);
+});
 
 test('SNBT parser reads realistic 1.21.1 data get values', () => {
   assert.deepEqual(
@@ -3798,12 +3823,21 @@ test('player chores, panel and model trials stay opt-in and bound to their backe
     'task-panel',
     'task-panel-stop',
     'task-bank',
+    'handoff-task',
+    'handoff-stop',
+    'handoff-craft',
     'fabric-store-model',
     'fabric-store-model-f8',
     'fabric-store-model-blocked',
   ]) {
     assert.ok(optIn.includes(id));
     assert.throws(() => parseOptions(['--scenario', id]), /only with --backend fabric/);
+  }
+  for (const id of ['handoff-task', 'handoff-stop', 'handoff-craft']) {
+    assert.ok(!ids(all).includes(id));
+    assert.ok(!ids(['--backend', 'fabric', '--fast', '--experimental']).includes(id));
+    const plan = buildPlan(parseOptions(['--backend', 'fabric', '--scenario', id])).scenarios[0];
+    assert.match(plan.actions.join(' '), /--auth offline/);
   }
   const model = buildPlan(parseOptions(['--backend', 'fabric', '--scenario', 'fabric-store-model'])).scenarios[0];
   assert.ok(model.willSkip);

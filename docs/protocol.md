@@ -12,6 +12,7 @@ Every request uses `Authorization: Bearer TOKEN`. POST requests also use `Conten
 | POST | `/v1/control` | `{ "action": "release", "leaseId": "UUID" }` | `{ "ok": true }` |
 | POST | `/v1/control` | `acquire_task` with `leaseId`, `controlEpoch`, `task` and an optional panel `ticket` | Acquires one restricted task session. |
 | POST | `/v1/tasks` | Fabric helper operations `poll`, `preview`, `progress` and `report` | Panel request, or acknowledgment. |
+| POST | `/v1/handoff` | Fabric operations `preview`, `begin`, `poll`, `bot`, `return`, `finish` | Local handoff ticket, phase or profile. |
 | POST | `/v1/actions` | `{ "leaseId": "UUID", "action": { ... } }` | Started job. |
 | POST | `/v1/cancel` | `{ "leaseId": "UUID" }` | `{ "ok": true }` |
 | POST | `/v1/stop` | `{}` | `{ "ok": true }` |
@@ -47,6 +48,32 @@ Closing an unstarted preview, F8, a
 player or world change, or expiry invalidates the ticket. The helper has
 12 seconds to preview and 8 seconds to claim a queued start. The player has
 90 seconds to approve. The normal heartbeat and release rules then apply.
+
+The guided handoff is separate from a gameplay lease. `preview` reads the
+dedicated server, profile and control epoch. `begin` requires the same epoch
+and returns a fresh ticket and profile. Each occupied player inventory slot
+has an index (0–40) and a SHA-256 digest of its encoded 1.21.1 Slot, including
+components. Both sides order added and removed components by numeric type
+ID before encoding. Component values and lists inside them retain their
+wire representation. The profile also includes the connected server's numeric
+address and port. The helper uses that destination for the temporary bot,
+keeping the original host for the handshake. Before opening a socket it
+checks that the signed-in Microsoft profile matches the original player
+and makes a fresh `poll` for the `BOT` phase after sign-in. A failed poll
+or a local stop during that check prevents the connection.
+Clients must keep these data private.
+Further operations require the ticket, which blocks other control
+acquisitions while active.
+
+The helper polls every 750 ms. Fabric waits in `LEAVING` until the original
+connection is closed and the world and player are gone. Only then does
+`OFFLINE` allow `bot`. The operator confirms each server departure in the CLI.
+The helper closes its private bot before sending `return` from `BOT`.
+`RETURNING` exposes the new client profile after the world loads. The CLI
+checks that the original host and connected endpoint match, and verifies
+the player and inventory before reporting success. `finish`, F8, stop, an early world
+join or eight seconds without a heartbeat invalidates the ticket. The mod
+does not sign in or initiate connections.
 
 Actions:
 
