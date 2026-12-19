@@ -486,6 +486,28 @@ test('each surveyed forest has a separate normal world, never the flat suite or 
   }
 });
 
+test('a forest with too little editable oak stops at the independent survey, before handing over control', async () => {
+  const [scenario] = parseOptions(['--scenario', 'delivery-forest-20261220-model']).scenarios;
+  const site = scenario.plan({ bot: BOT });
+  const editable = new Set(site.plot);
+  let inspected = 0;
+  const ctx = {
+    step: (_name, fn) => fn(),
+    server: {
+      testBlock: async (p, block) => {
+        if (!editable.has(p)) return true;
+        assert.equal(block, 'minecraft:oak_log');
+        return ++inspected <= 7;
+      },
+    },
+  };
+  await assert.rejects(scenario.run(ctx, site), /Only 7 editable oak logs/);
+  assert.equal(inspected, site.plot.length);
+  assert.equal(inspected, 10 * 5 * 5 - 1);
+  ctx.server.testBlock = async () => false;
+  await assert.rejects(scenario.run(ctx, site), /Generated oak missing/);
+});
+
 test('the test server saves chunks without synchronous writes, so slow fsync cannot stall console commands', () => {
   const properties = serverProperties({ port: 25570, seed: 's' });
   assert.match(properties, /^sync-chunk-writes=false$/m);

@@ -515,51 +515,56 @@ function modelDelivery(kind, index) {
   };
 }
 
-// Vanilla generates the trees and ground. Only place two containers in
-// empty space. Protect the last surveyed log inside the plot and check
-// the log above it too. Verify the survey again before giving control.
+// Vanilla generates the trees and ground. Keep the plots small so the
+// server can survey every block. Protect an oak on the upper boundary
+// and check the log immediately above it too.
 const at = (x, y, z) => ({ x, y, z });
-const trunk = (x, y, z, height) => Array.from({ length: height }, (_, dy) => at(x, y + dy, z));
 const forests = [
   {
     seed: '20261219',
     home: at(-307, 73, -65),
     chest: at(-306, 73, -65),
     near: at(-307, 73, -64),
-    logs: [...trunk(-310, 71, -62, 6), ...trunk(-310, 74, -68, 4), ...trunk(-311, 73, -65, 5)],
+    min: at(-311, 71, -68),
+    max: at(-310, 77, -62),
+    top: at(-311, 77, -65),
   },
   {
     seed: '20261220',
-    // The tree at 25,64,51 differed between generations of this seed.
-    // These three trunks were present in both surveys and both bot worlds.
-    home: at(20, 66, 75),
-    chest: at(21, 66, 75),
-    near: at(19, 66, 75),
-    logs: [...trunk(18, 66, 79, 4), ...trunk(24, 67, 79, 4), ...trunk(21, 66, 78, 5)],
+    home: at(20, 66, 76),
+    chest: at(21, 66, 76),
+    near: at(19, 66, 76),
+    min: at(15, 66, 75),
+    max: at(24, 70, 79),
+    top: at(24, 70, 79),
   },
   {
     seed: '20261222',
     home: at(119, 63, 192),
     chest: at(120, 63, 192),
     near: at(118, 63, 192),
-    logs: [...trunk(122, 63, 191, 5), ...trunk(114, 64, 191, 4), ...trunk(119, 63, 189, 5)],
+    min: at(114, 63, 189),
+    max: at(122, 67, 191),
+    top: at(119, 67, 189),
   },
   {
     seed: '20261223',
     home: at(609, 63, 631),
     chest: at(610, 63, 631),
     near: at(608, 63, 631),
-    logs: [...trunk(614, 63, 634, 4), ...trunk(606, 63, 632, 4), ...trunk(609, 63, 635, 4)],
+    min: at(606, 63, 632),
+    max: at(614, 66, 635),
+    top: at(609, 66, 635),
   },
 ];
 
-function forestPlan({ home, chest, near, logs }, bot, goal) {
+function forestPlan({ home, chest, near, min, max, top }, bot, goal) {
   const start = at(home.x + 0.5, home.y, home.z + 0.5);
-  const corner = (fn) => at(...['x', 'y', 'z'].map((axis) => fn(...logs.map((p) => p[axis]))));
-  const min = corner(Math.min),
-    max = corner(Math.max);
   const line = `${home.x - 16} ${home.z - 16} ${home.x + 16} ${home.z + 16}`;
-  const top = logs.at(-1);
+  const plot = [];
+  for (let x = min.x; x <= max.x; x++)
+    for (let y = min.y; y <= max.y; y++)
+      for (let z = min.z; z <= max.z; z++) if (x !== top.x || y !== top.y || z !== top.z) plot.push(at(x, y, z));
   const cells = [top, at(top.x, top.y + 1, top.z)].map((point) => ({ point, expected: log }));
   return {
     kind: 'trees',
@@ -567,7 +572,7 @@ function forestPlan({ home, chest, near, logs }, bot, goal) {
     model: true,
     points: { start, chest, near },
     args: ['--storage', key(chest), '--plot', `${key(min)}:${key(max)}`, '--protect', `${key(top)}:${key(top)}`],
-    plot: logs.slice(0, -1),
+    plot,
     cells,
     fixture: [`forceload add ${line}`],
     prepare: [
@@ -583,7 +588,7 @@ function forestPlan({ home, chest, near, logs }, bot, goal) {
       `execute if block ${pos(chest)} minecraft:chest`,
       `execute if block ${pos(near)} minecraft:barrel`,
       `data get block ${pos(near)} Items`,
-      ...[...logs, cells[1].point].map((p) => `execute if block ${pos(p)} ${log}`),
+      ...[...plot, ...cells.map((c) => c.point)].map((p) => `execute if block ${pos(p)} ${log}`),
     ],
   };
 }
@@ -592,18 +597,25 @@ export const forestScenarios = forests.map((site, index) => ({
   ...modelDelivery('trees', index),
   id: `delivery-forest-${site.seed}-model`,
   title: `Eight logs from naturally generated trees on seed ${site.seed}`,
-  lane: 180 + index,
+  lane: 181 + index,
   world: { seed: site.seed, levelType: 'minecraft:normal' },
   plan: ({ bot }) => forestPlan(site, bot, 'Gather and store 8 oak logs and return home'),
-  async run(ctx, plan) {
-    await ctx.step('confirm the original trunks, protected oak and containers', async () => {
-      for (const p of [...plan.plot, ...plan.cells.map((c) => c.point)])
-        if (!(await ctx.server.testBlock(p, log))) throw new Error(`Generated oak missing at ${key(p)}.`);
-      const { chest, near } = plan.points;
+  async run(ctx, site) {
+    // Even with a fixed seed we have seen different trees in a given
+    // square. Count what is actually present before handing over control.
+    const plot = await ctx.step('survey generated oak and confirm the protected logs and containers', async () => {
+      for (const { point, expected } of site.cells)
+        if (!(await ctx.server.testBlock(point, expected))) throw new Error(`Generated oak missing at ${key(point)}.`);
+      const { chest, near } = site.points;
       const storage = await ctx.server.testBlock(chest, 'minecraft:chest');
       const decoy = await ctx.server.testBlock(near, 'minecraft:barrel');
       if (!storage || !decoy) throw new Error('Generated terrain occupied one of the storage positions.');
+      const logs = [];
+      for (const p of site.plot) if (await ctx.server.testBlock(p, log)) logs.push(p);
+      if (logs.length < 8) throw new Error(`Only ${logs.length} editable oak logs in the generated plot.`);
+      return logs;
     });
+    const plan = { ...site, plot };
     try {
       await run(ctx, plan);
     } catch (error) {
