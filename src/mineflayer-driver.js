@@ -748,8 +748,32 @@ export class MineflayerDriver {
       escaping: (position) => onProgress?.(escapingMessage(position)),
       resumed: () => onProgress?.(lastProgress),
     };
+    // Mineflayer's playerCollect event omits the count. The server packet
+    // disambiguates a partial pickup by someone else, even on the return trip.
+    const packets = action.type === 'collect' && this.area ? this.bot._client : null;
+    const existing = packets ? new Map() : undefined;
+    const pickup = ({ collectedEntityId, collectorEntityId, pickupItemCount }) => {
+      const drop = existing.get(collectedEntityId);
+      if (
+        !drop ||
+        !Number.isInteger(collectorEntityId) ||
+        !Number.isInteger(this.bot.entity?.id) ||
+        !Number.isInteger(pickupItemCount) ||
+        pickupItemCount <= 0
+      )
+        return;
+      const amount = Math.min(drop.remaining, pickupItemCount);
+      drop.remaining -= amount;
+      if (collectorEntityId === this.bot.entity.id) drop.received += amount;
+    };
     try {
-      const outcome = await this.perform(action, { signal: combined, onProgress: report, collectionTimeoutMs });
+      packets?.on('collect', pickup);
+      const outcome = await this.perform(action, {
+        signal: combined,
+        onProgress: report,
+        collectionTimeoutMs,
+        existing,
+      });
       return typeof outcome === 'object' && outcome ? outcome : { message: outcome || 'Completed.' };
     } catch (error) {
       // A smelt or build interrupted here says what it had done in the failure itself; only an abort of the whole
@@ -799,6 +823,7 @@ export class MineflayerDriver {
         ? withProgress(withContainer(scopedSignal.reason, error?.container), error?.progress, placed)
         : error;
     } finally {
+      packets?.off('collect', pickup);
       clearInterval(guard);
       this.navigationNotice = null;
       if (!eatingTask) this.stop();
@@ -1130,7 +1155,7 @@ export class MineflayerDriver {
     }
   }
 
-  async perform(action, { signal, onProgress, collectionTimeoutMs = 180_000 }) {
+  async perform(action, { signal, onProgress, collectionTimeoutMs = 180_000, existing = new Map() }) {
     switch (action.type) {
       case 'set_home': {
         // Take the identity and position before reading, and stop if a dimension change cancelled the save meanwhile.
@@ -1237,10 +1262,13 @@ export class MineflayerDriver {
         const landings = [];
         // A nearby loose stack may have been there before we broke any wood.
         // Don't walk to it or count a possible pickup toward a marked harvest.
-        const existing = new Map();
         const rememberLooseLogs = () => {
-          for (const drop of this.nearbyDrops(name, Infinity, start))
-            if (insideWalk(area, drop.position)) existing.set(drop.id, drop.getDroppedItem().count ?? 1);
+          for (const drop of this.nearbyDrops(name, Infinity, start)) {
+            if (!insideWalk(area, drop.position)) continue;
+            const old = existing.get(drop.id) ?? { remaining: 0, received: 0 };
+            old.remaining = Math.max(old.remaining, drop.getDroppedItem().count ?? 1);
+            existing.set(drop.id, old);
+          }
         };
         if (plot) rememberLooseLogs();
         const exhausted = new Error('No reachable matching blocks remain in loaded chunks.');
@@ -1332,18 +1360,23 @@ export class MineflayerDriver {
               if (plot) await this.abortable(() => this.bot.lookAt(position.offset(0.5, 0.5, 0.5)), step);
               await this.abortable(() => {
                 step.throwIfAborted();
+                if (!plot) return this.bot.dig(block);
+                const current = this.bot.blockAt(position);
                 if (
-                  plot &&
-                  (this.bot.blockAt(position)?.type !== blockId ||
-                    count() >= target ||
-                    !hasRoom() ||
-                    position.equals(this.bot.entity.position.floored().offset(0, -1, 0)))
+                  current?.type !== blockId ||
+                  !this.bot.canDigBlock(current) ||
+                  count() >= target ||
+                  !hasRoom() ||
+                  position.equals(this.bot.entity.position.floored().offset(0, -1, 0))
                 )
                   throw new Error('The selected block or quota changed.');
-                if (!plot) return this.bot.dig(block);
+                // A new landing needs a new approach. The failed-site filter
+                // reconsiders this log when its support height has changed.
+                const actual = this.dropLanding(position);
+                if (!actual.equals(landing)) throw new Error('The log landing changed.');
                 if (!landings.length) rememberLooseLogs();
-                landings.push(landing);
-                return this.bot.dig(block, 'ignore');
+                landings.push(actual);
+                return this.bot.dig(current, 'ignore');
               }, step);
               if (lastUse) spent = { slot: held.slot, type: held.type, durabilityUsed: held.durabilityUsed };
               // A drop the inventory cannot take is not worth walking to; the next pass reports the full inventory.
@@ -1393,12 +1426,12 @@ export class MineflayerDriver {
           );
         if (plot) {
           let ambiguous = 0;
-          for (const [id, amount] of existing) {
+          for (const [id, { remaining, received }] of existing) {
             const stack = this.bot.entities[id]?.getDroppedItem?.();
-            ambiguous += Math.max(0, amount - (stack?.name === name ? (stack.count ?? 1) : 0));
+            ambiguous += received + Math.max(0, remaining - (stack?.name === name ? (stack.count ?? 1) : 0));
           }
           if (landings.length < action.count || count() - ambiguous < target)
-            throw new Error('Loose logs may have counted toward the harvest. Check the plot and inventory.');
+            throw new Error('Harvest inconclusive. Loose logs may have counted. Check the plot and inventory.');
         }
         return moved ? 'Collected requested items and returned to the starting point.' : 'Collected requested items.';
       }

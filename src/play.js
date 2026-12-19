@@ -73,8 +73,20 @@ function reportLines(report) {
 export async function play(adapter, { signal, log = () => {} } = {}) {
   const send = (body) => adapter.request(taskEndpoint, body, signal);
   let cached;
+  let pollFailures = 0;
   while (!signal?.aborted) {
-    const { request, ticket, draft } = await send({ action: 'poll' });
+    // Polling only reads the current ticket. Never retry a start, a job or its report.
+    let polled;
+    try {
+      polled = await send({ action: 'poll' });
+      pollFailures = 0;
+    } catch (error) {
+      if (signal?.aborted || ++pollFailures >= 3) throw error;
+      log('Could not reach the task panel. Retrying.');
+      await delay(350, undefined, { signal });
+      continue;
+    }
+    const { request, ticket, draft } = polled;
     if (!request) {
       await delay(350, undefined, { signal });
       continue;
