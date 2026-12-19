@@ -9,6 +9,7 @@ const pos = (p) => key(p).replaceAll(',', ' ');
 const log = 'minecraft:oak_log';
 const cobble = 'minecraft:cobblestone';
 const coal = 'minecraft:coal';
+const chestItems = `{Slot:0b,id:"${cobble}",count:64},{Slot:1b,id:"${log}",count:16},{Slot:2b,id:"${coal}",count:2}`;
 const deliveries = new Set(['logs', 'stack', 'hungry', 'trees', 'rise', 'crown', 'stumps', 'bank']);
 const decoys = [
   'minecraft:spruce_planks',
@@ -78,7 +79,7 @@ function fixture({ bot, lane }, kind, goal) {
     const items =
       kind === 'full'
         ? Array.from({ length: 27 }, (_, i) => `{Slot:${i}b,id:"minecraft:wooden_shovel",count:1}`).join(',')
-        : `{Slot:0b,id:"${cobble}",count:64},{Slot:1b,id:"${log}",count:16},{Slot:2b,id:"${coal}",count:2}`;
+        : chestItems;
     commands.push(
       `setblock ${pos(chest)} minecraft:chest[facing=west]{Items:[${items}]}`,
       `setblock ${pos(near)} minecraft:barrel`,
@@ -466,6 +467,10 @@ async function run(ctx, plan) {
     );
   }
   await verifyPlot(ctx, plan, ['blocked', 'full'].includes(kind) ? 0 : kind === 'stack' ? 64 : 8);
+  await verifyCells(ctx, plan);
+}
+
+async function verifyCells(ctx, plan) {
   for (const { point, expected } of plan.cells)
     ctx.check(`${key(point)} is ${expected}`, await ctx.server.testBlock(point, expected));
 }
@@ -495,7 +500,7 @@ const taskScenario = ([kind, goal, lane], i) => ({
 
 // Use the same terrain, protected cells, decoy container and independent
 // server checks for the planner and the deterministic player task.
-const modelDeliveries = ['trees', 'rise', 'stumps'].map((kind, index) => {
+function modelDelivery(kind, index) {
   const goal = 'Gather and store 8 oak logs and return home';
   return {
     ...taskScenario([kind, goal, 177 + index]),
@@ -508,9 +513,112 @@ const modelDeliveries = ['trees', 'rise', 'stumps'].map((kind, index) => {
       `agent "${goal}" ${plan.args.join(' ')} --model <model> --verify-collect oak_log:8 --verify-deposit oak_log:8 --verify-home`,
     ],
   };
-});
+}
 
-export const taskScenarios = [...cases.map(taskScenario), ...modelDeliveries];
+// Each plot is a survey of existing oak, including branches. Vanilla builds
+// the trees, leaves and ground. Only the two containers are placed by the
+// fixture. The last log inside the box is protected and the one above it
+// witnesses the upper boundary. Verify the survey again before giving control.
+const at = (x, y, z) => ({ x, y, z });
+const trunk = (x, y, z, height) => Array.from({ length: height }, (_, dy) => at(x, y + dy, z));
+const forests = [
+  {
+    seed: '20261219',
+    home: at(-307, 73, -65),
+    chest: at(-306, 73, -65),
+    near: at(-307, 73, -64),
+    logs: [...trunk(-310, 71, -62, 6), ...trunk(-310, 74, -68, 4), ...trunk(-311, 73, -65, 5)],
+  },
+  {
+    seed: '20261220',
+    home: at(25, 64, 54),
+    chest: at(26, 64, 54),
+    near: at(24, 64, 54),
+    logs: [...trunk(25, 64, 51, 4), ...trunk(31, 65, 48, 4), at(27, 67, 53), at(26, 67, 52), ...trunk(28, 64, 53, 5)],
+  },
+  {
+    seed: '20261222',
+    home: at(119, 63, 192),
+    chest: at(120, 63, 192),
+    near: at(118, 63, 192),
+    logs: [...trunk(122, 63, 191, 5), ...trunk(114, 64, 191, 4), ...trunk(119, 63, 189, 5)],
+  },
+  {
+    seed: '20261223',
+    home: at(609, 63, 631),
+    chest: at(610, 63, 631),
+    near: at(608, 63, 631),
+    logs: [...trunk(614, 63, 634, 4), ...trunk(606, 63, 632, 4), ...trunk(609, 63, 635, 4)],
+  },
+];
+
+function forestPlan({ home, chest, near, logs }, bot, goal) {
+  const start = at(home.x + 0.5, home.y, home.z + 0.5);
+  const corner = (fn) => at(...['x', 'y', 'z'].map((axis) => fn(...logs.map((p) => p[axis]))));
+  const min = corner(Math.min),
+    max = corner(Math.max);
+  const line = `${home.x - 16} ${home.z - 16} ${home.x + 16} ${home.z + 16}`;
+  const top = logs.at(-1);
+  const cells = [top, at(top.x, top.y + 1, top.z)].map((point) => ({ point, expected: log }));
+  return {
+    kind: 'trees',
+    goal,
+    model: true,
+    points: { start, chest, near },
+    args: ['--storage', key(chest), '--plot', `${key(min)}:${key(max)}`, '--protect', `${key(top)}:${key(top)}`],
+    plot: logs.slice(0, -1),
+    cells,
+    fixture: [`forceload add ${line}`],
+    prepare: [
+      `clear ${bot}`,
+      `tp ${bot} ${pos(start)}`,
+      `setblock ${pos(chest)} minecraft:chest{Items:[${chestItems}]}`,
+      `setblock ${pos(near)} minecraft:barrel`,
+      `give ${bot} minecraft:iron_axe 1`,
+      `give ${bot} ${log} 4`,
+    ],
+    cleanup: [`clear ${bot}`, `forceload remove ${line}`],
+    reads: [
+      `data get block ${pos(near)} Items`,
+      ...[...logs, cells[1].point].map((p) => `execute if block ${pos(p)} ${log}`),
+    ],
+  };
+}
+
+export const forestScenarios = forests.map((site, index) => ({
+  ...modelDelivery('trees', index),
+  id: `delivery-forest-${site.seed}-model`,
+  title: `Eight logs from naturally generated trees on seed ${site.seed}`,
+  lane: 180 + index,
+  world: { seed: site.seed, levelType: 'minecraft:normal' },
+  plan: ({ bot }) => forestPlan(site, bot, 'Gather and store 8 oak logs and return home'),
+  async run(ctx, plan) {
+    await ctx.step('confirm the original trunks, branches and protected oak', async () => {
+      for (const p of [...plan.plot, ...plan.cells.map((c) => c.point)])
+        if (!(await ctx.server.testBlock(p, log))) throw new Error(`Generated oak missing at ${key(p)}.`);
+    });
+    try {
+      await run(ctx, plan);
+    } catch (error) {
+      // Preserve the failed pickup or navigation state before stopping the client.
+      try {
+        ctx.note('final', {
+          mode: (await ctx.bridge.observe()).mode,
+          position: await ctx.server.position(),
+          after: itemTotals(await ctx.server.inventory()),
+          chest: itemTotals(await ctx.server.items(plan.points.chest)),
+        });
+        await verifyPlot(ctx, plan, 8);
+        await verifyCells(ctx, plan);
+      } catch (readError) {
+        ctx.note('diagnosticError', readError.message);
+      }
+      throw error;
+    }
+  },
+}));
+
+export const taskScenarios = [...cases.map(taskScenario), ...['trees', 'rise', 'stumps'].map(modelDelivery)];
 export const bankScenario = {
   ...taskScenario(['bank', 'Gather and store 8 oak logs and return home', 174]),
   backends: ['fabric'],

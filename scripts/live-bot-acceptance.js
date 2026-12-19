@@ -28,7 +28,7 @@ import { runAgent } from '../src/agent.js';
 import { bridgeItemTotals, distance, itemTotals, sameTotals, toPosition } from './live-acceptance/nbt-parse.js';
 import { fabricMcpScenario } from './live-acceptance/fabric-mcp-scenario.js';
 import { fabricModelScenario, storeModelScenarios } from './live-acceptance/fabric-model-scenario.js';
-import { bankScenario, panelScenarios } from './live-acceptance/task-scenarios.js';
+import { bankScenario, forestScenarios, panelScenarios } from './live-acceptance/task-scenarios.js';
 import { handoffScenario, guidedHandoffScenarios } from './live-acceptance/handoff-scenario.js';
 import { scenarios as sharedScenarios, scenarioPlan } from './live-acceptance/scenarios.js';
 import { takeoverIds, takeoverScenarios } from './live-acceptance/takeover-scenarios.js';
@@ -79,6 +79,7 @@ export { SEED, WORLD_SETUP };
 const fabricAgentScenarios = [fabricModelScenario, fabricMcpScenario, ...storeModelScenarios];
 const scenarios = [
   ...sharedScenarios,
+  ...forestScenarios,
   ...fabricAgentScenarios,
   ...panelScenarios,
   bankScenario,
@@ -155,6 +156,7 @@ const USAGE = `Usage: node scripts/live-bot-acceptance.js (--scenario <id> ... |
 --takeover (Fabric only) runs the scripted Fabric checklist items: F8, menus, stop, cancel, expiry, death, dimension
   change and full inventory. They press keys with xdotool on the X display, so run them under Xvfb (Boat).
 Scenarios: ${sharedScenarios.map(({ id }) => id).join(', ')}
+Generated forests (one per server, explicit --scenario only): ${forestScenarios.map(({ id }) => id).join(', ')}
 Fabric agent scenarios: ${fabricAgentScenarios.map(({ id }) => id).join(', ')}
 Fabric takeover scenarios: ${takeoverIds.join(', ')}
 Packaged-only scenario: ${handoffScenario.id}`;
@@ -232,6 +234,8 @@ export function parseOptions(argv, env = process.env) {
   if (!values.help && !selections.length && !values['dry-run'])
     throw new Error(`Choose --scenario <id> (repeatable), --all, --fast, --takeover, or --recovery.\n${USAGE}`);
   const selected = scenarios.filter((scenario) => {
+    // Suites share one flat world. Each surveyed forest needs its own seed and terrain.
+    if (scenario.world && !values.scenario) return false;
     if (!runsOn(scenario, backend) || (scenario.packagedOnly && !values.packaged)) return false;
     if (suite && scenario.experimental && !values.experimental) return false;
     if (values.fast) return !scenario.longRunning && !scenario.requiresModel && !scenario.takeover;
@@ -239,6 +243,8 @@ export function parseOptions(argv, env = process.env) {
     if (values.recovery) return recoveryIds.includes(scenario.id);
     return !values.scenario || values.scenario.includes(scenario.id);
   });
+  if (selected.length > 1 && selected.some((scenario) => scenario.world))
+    throw new Error('Run each generated forest on its own server with a single --scenario.');
   return {
     help: !!values.help,
     dryRun: !!values['dry-run'],
@@ -279,6 +285,8 @@ const paths = (options, directory) => ({
 const isPackaged = (options) => options.backend === 'fabric' && !!options.packaged;
 const backendOf = (options) => (isPackaged(options) ? PACKAGED_FABRIC : BACKENDS[options.backend ?? 'bot']);
 
+const worldFor = (options) => options.scenarios[0]?.world ?? { seed: SEED, levelType: 'minecraft:flat' };
+
 /** Everything the run would do, without starting anything. */
 export function buildPlan(options) {
   const where = paths(options, join(RUNTIME, 'run-XXXXXX'));
@@ -289,7 +297,9 @@ export function buildPlan(options) {
     serverJar: options.jar,
     java: options.java,
     port: options.port,
-    serverProperties: serverProperties({ port: options.port, seed: SEED }).trim().split('\n'),
+    serverProperties: serverProperties({ port: options.port, ...worldFor(options) })
+      .trim()
+      .split('\n'),
     serverCommand: `${options.java} -Xmx2G -jar server.jar nogui   (cwd ${where.server}; console on stdin, readiness on "Done (")`,
     worldSetup: WORLD_SETUP,
     backend: options.backend ?? 'bot',
@@ -902,8 +912,7 @@ export async function runAcceptance(options, deps = defaultDeps, signal = new Ab
       serverLogSha256: null,
       jar: options.jar,
       jarSha256: null,
-      seed: SEED,
-      levelType: 'minecraft:flat',
+      ...worldFor(options),
     },
     options: {
       port: options.port,
@@ -940,7 +949,7 @@ export async function runAcceptance(options, deps = defaultDeps, signal = new Ab
       directory: where.server,
       jar: options.jar,
       port: options.port,
-      seed: SEED,
+      ...worldFor(options),
       acceptEula: options.acceptEula,
     });
     results.minecraft.jarSha256 = await deps.sha256File(join(where.server, 'server.jar'));

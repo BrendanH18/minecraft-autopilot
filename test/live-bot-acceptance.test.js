@@ -454,6 +454,35 @@ test('preflight refuses without --accept-eula, the cached jar, or Java 21, point
   assert.match(serverProperties({ port: 25570, seed: 's' }), /^server-port=25570$/m);
 });
 
+test('each surveyed forest has a separate normal world, never the flat suite or a second seed', () => {
+  const names = ['20261219', '20261220', '20261222', '20261223'].map((seed) => `delivery-forest-${seed}-model`);
+  const suite = buildPlan(parseOptions(['--dry-run', '--all', '--experimental']));
+  assert.ok(suite.serverProperties.includes('level-type=minecraft\\:flat'));
+  assert.ok(!suite.scenarios.some((s) => names.includes(s.id)));
+  for (const id of names) {
+    const seed = id.split('-')[2];
+    for (const backend of ['bot', 'fabric']) {
+      const plan = buildPlan(parseOptions(['--dry-run', '--backend', backend, '--scenario', id]));
+      assert.ok(plan.serverProperties.includes('level-type=minecraft\\:normal'));
+      assert.ok(plan.serverProperties.includes(`level-seed=${seed}`));
+      const [site] = plan.scenarios;
+      assert.equal(site.requiresModel, true);
+      assert.ok(site.plot.length >= 8);
+      assert.equal(site.cells.length, 2);
+      const points = [...site.plot, ...site.cells.map((c) => c.point)];
+      assert.equal(new Set(points.map((p) => JSON.stringify(p))).size, points.length);
+      assert.ok(
+        ![...site.fixture, ...site.prepare].some(
+          (c) => c.startsWith('fill ') || /^setblock \S+ \S+ \S+ minecraft:oak_/.test(c),
+        ),
+      );
+      assert.ok(site.args.includes('--protect'));
+    }
+    for (const other of ['task-logs', ...names.filter((n) => n !== id)])
+      assert.throws(() => parseOptions(['--scenario', id, '--scenario', other]), /single --scenario/);
+  }
+});
+
 test('the test server saves chunks without synchronous writes, so slow fsync cannot stall console commands', () => {
   const properties = serverProperties({ port: 25570, seed: 's' });
   assert.match(properties, /^sync-chunk-writes=false$/m);
