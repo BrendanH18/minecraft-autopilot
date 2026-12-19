@@ -42,9 +42,39 @@ final class TaskHarvest {
     private BlockPos walking;
     private boolean breaking;
     private boolean pickup;
-    private long since;
+    private long pickupStarted;
+    private CutWindow cut;
     private long approachStarted;
     private String missedPickup;
+
+    // The per-log limit covers walking and digging. Waiting for momentum to die
+    // away still counts against the controller's overall collection deadline.
+    static final class CutWindow {
+        private long started;
+        private long lastTick;
+        private boolean waiting;
+        private boolean hovering;
+
+        CutWindow(long now) {
+            started = now;
+        }
+
+        boolean advance(long now) {
+            if (waiting) started += now - lastTick;
+            lastTick = now;
+            waiting = false;
+            return now - started <= 12_000_000_000L;
+        }
+
+        boolean ready(boolean grounded, double horizontalSquared, double vertical) {
+            // Two still samples allow floating or hovering without accepting the apex of a jump.
+            boolean slow = horizontalSquared <= 0.02 * 0.02;
+            boolean still = !grounded && slow && Math.abs(vertical) <= 0.02;
+            waiting = !((grounded && slow) || (still && hovering));
+            hovering = still;
+            return !waiting;
+        }
+    }
 
     TaskHarvest(MinecraftClient client, TaskArea area, int quota) {
         this.client = client;
@@ -198,6 +228,7 @@ final class TaskHarvest {
     void resume() {
         walking = null;
         breaking = false;
+        if (cut != null) cut.hovering = false;
     }
 
     private boolean canStand(BlockPos feet) {
@@ -232,7 +263,7 @@ final class TaskHarvest {
 
     // Never mine a replacement to compensate for a lost drop. The quota caps block changes too.
     private void pickUp(long now, int have) {
-        if (have > held || now - since > 5_000_000_000L) {
+        if (have > held || now - pickupStarted > 5_000_000_000L) {
             if (have <= held) {
                 if (!client.world.isChunkLoaded(target)) missedPickup = "The last missed log went out of view.";
                 else if (client.world.getBlockState(target).isOf(Blocks.OAK_LOG))
@@ -300,18 +331,18 @@ final class TaskHarvest {
             if (target == null) return attempts > 0 && gatherRemaining(now);
             // A pickup walk can expose the log we were standing on.
             if (walking != null) stop();
-            since = now;
+            cut = new CutWindow(now);
         }
         if (!eligible(target)) {
             if (breaking) {
                 pickup = true;
-                since = now;
+                pickupStarted = now;
                 attempts++;
             } else target = null;
             stop();
             return true;
         }
-        if (now - since > 12_000_000_000L) {
+        if (!cut.advance(now)) {
             skipped.add(target);
             stop();
             target = null;
@@ -319,6 +350,7 @@ final class TaskHarvest {
         }
         BlockHitResult hit = visible(target, client.player.getEyePos());
         if (hit == null) {
+            cut.hovering = false;
             if (breaking) stop();
             if (walking == null) {
                 approach(now, below(target));
@@ -340,10 +372,9 @@ final class TaskHarvest {
         if (!breaking) {
             stop();
             // Cancelling a path releases the keys but does not cancel momentum.
-            // In a dense plot we can still land on the target. Wait for stable
-            // footing and recheck eligibility and the ray before spending a cut.
-            if (!client.player.isOnGround() || client.player.getVelocity().horizontalLengthSquared() > 0.02 * 0.02)
-                return true;
+            // We can still land on the target. Recheck eligibility and the ray each tick.
+            var velocity = client.player.getVelocity();
+            if (!cut.ready(client.player.isOnGround(), velocity.horizontalLengthSquared(), velocity.y)) return true;
             selectAxe();
             if (attempts == 0) rememberLooseLogs();
             held = have;
@@ -354,7 +385,7 @@ final class TaskHarvest {
         if (!client.world.getBlockState(target).isOf(Blocks.OAK_LOG)) {
             attempts++;
             pickup = true;
-            since = now;
+            pickupStarted = now;
             stop();
         } else {
             // During the cooldown after a break the interaction manager can
