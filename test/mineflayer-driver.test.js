@@ -418,6 +418,7 @@ function collectionFixture(
       },
     },
     findBlocks: () => (collected ? [] : [position]),
+    lookAt: async () => {},
     blockAt: () => ({ type: registry.blocksByName[material].id, name: material }),
     canDigBlock: () => true,
     dig: async () => {
@@ -2326,6 +2327,52 @@ test('cancelling a watched approach stops the plot harvest before the first dig'
   assert.deepEqual(digs, []);
 });
 
+test('a takeover while facing a plot log prevents the native dig from starting', async (t) => {
+  const { driver, bot, controller, digs } = collectionFixture(t, { material: 'oak_log' });
+  const tree = new Vec3(1, 64, 0);
+  restrictTask(driver, { plot: { min: tree, max: tree } });
+  oakPlot(bot, [tree]);
+  bot.lookAt = async (point) => {
+    assert.deepEqual(point, tree.offset(0.5, 0.5, 0.5));
+    controller.abort(new Error('Player took control.'));
+  };
+  await assert.rejects(
+    driver.execute(
+      { type: 'collect', block: 'minecraft:oak_log', count: 1 },
+      { signal: controller.signal, onProgress() {} },
+    ),
+    /Player took control/,
+  );
+  assert.deepEqual(digs, []);
+});
+
+test('an old loose stack cannot supply the only gain of a marked cut', async (t) => {
+  const { driver, bot, controller } = collectionFixture(t, { material: 'oak_log' });
+  const tree = new Vec3(1, 64, 0);
+  restrictTask(driver, { plot: { min: tree, max: tree } });
+  oakPlot(bot, [tree]);
+  bot.entities[5] = {
+    id: 5,
+    name: 'item',
+    position: tree.offset(1, 0, 0),
+    getDroppedItem: () => ({ name: 'oak_log', count: 1 }),
+  };
+  const dig = bot.dig;
+  bot.dig = async (_, look) => {
+    assert.equal(look, 'ignore');
+    delete bot.entities[5];
+    await dig();
+  };
+  driver.pickUpDrop = async () => {};
+  await assert.rejects(
+    driver.execute(
+      { type: 'collect', block: 'minecraft:oak_log', count: 1 },
+      { signal: controller.signal, onProgress() {} },
+    ),
+    /Loose logs/,
+  );
+});
+
 test('a plot harvest revisits late drops at cut sites without spending extra cuts', async (t) => {
   const { driver, bot, controller, movements } = collectionFixture(t, { material: 'oak_log' });
   const cell = (x) => new Vec3(x, 64, 0);
@@ -2351,12 +2398,14 @@ test('a plot harvest revisits late drops at cut sites without spending extra cut
     position: cell(x).offset(0.4, 0, 0.4),
     getDroppedItem: () => ({ name: 'oak_log' }),
   });
-  // A drop can bounce one block outside the box. Skip the protected log at x=2
+  bot.entities[3] = drop(3);
+  // A drop can bounce one block outside the box. Skip the old stack at x=3, the protected log at x=2
   // and the distant one at x=10, even when the player has walked to the far edge.
   driver.pickUpDrop = async () => {
     bot.entity.position = cell(-15);
     bot.entities = {
       2: drop(2),
+      3: drop(3),
       10: drop(10),
       ...(cuts === 1 && { 4: { ...drop(4), position: cell(4).offset(0.4, 0, 1.4) } }),
     };

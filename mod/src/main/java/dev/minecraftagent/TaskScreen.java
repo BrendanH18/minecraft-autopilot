@@ -8,6 +8,7 @@ import java.util.Map;
 import net.minecraft.client.gui.DrawContext;
 import net.minecraft.client.gui.screen.Screen;
 import net.minecraft.client.gui.widget.ButtonWidget;
+import net.minecraft.client.gui.widget.ClickableWidget;
 import net.minecraft.client.gui.widget.TextFieldWidget;
 import net.minecraft.text.OrderedText;
 import net.minecraft.text.Text;
@@ -85,7 +86,7 @@ final class TaskScreen extends Screen {
 
     @Override
     protected void init() {
-        if (!fields.isEmpty() && inbox.phase() == TaskInbox.Phase.EDIT) inbox.remember(draft());
+        rememberDraft();
         clearChildren();
         fields.clear();
         preview = null;
@@ -131,8 +132,17 @@ final class TaskScreen extends Screen {
         button(left + span - 91, top + 206, 91, "Close", this::close);
     }
 
+    private boolean editing() {
+        return seq == inbox.sequence() && inbox.phase() == TaskInbox.Phase.EDIT;
+    }
+
+    private void rememberDraft() {
+        // A reset for a different identity must discard the previous screen's fields.
+        if (!fields.isEmpty() && editing()) inbox.remember(draft());
+    }
+
     private void preview() {
-        if (preview != null && preview.active) inbox.preview(draft());
+        if (editing() && preview != null && preview.active) inbox.preview(draft());
     }
 
     private void start() {
@@ -153,7 +163,7 @@ final class TaskScreen extends Screen {
 
     @Override
     public void removed() {
-        if (!fields.isEmpty() && inbox.phase() == TaskInbox.Phase.EDIT) inbox.remember(draft());
+        rememberDraft();
         if (!starting && inbox.pending()) inbox.edit();
     }
 
@@ -165,12 +175,21 @@ final class TaskScreen extends Screen {
     @Override
     public boolean keyPressed(int key, int code, int mods) {
         if (key == GLFW.GLFW_KEY_ENTER || key == GLFW.GLFW_KEY_KP_ENTER) {
-            if (inbox.phase() == TaskInbox.Phase.EDIT) preview();
-            else if (hasControlDown() && seq == inbox.sequence()) start();
-            return true;
+            if (editing() && getFocused() instanceof TextFieldWidget) {
+                preview();
+                return true;
+            }
+            if (hasControlDown() && seq == inbox.sequence() && inbox.phase() == TaskInbox.Phase.READY) {
+                start();
+                return true;
+            }
         }
         if (key == GLFW.GLFW_KEY_TAB && !fields.isEmpty()) {
-            var widgets = new ArrayList<>(fields.values());
+            // Preserve the field-to-field order, then visit the enabled controls.
+            var widgets = new ArrayList<ClickableWidget>(fields.values());
+            for (var child : children()) {
+                if (child instanceof ButtonWidget button && button.active && button.visible) widgets.add(button);
+            }
             int i = Math.floorMod(widgets.indexOf(getFocused()) + (hasShiftDown() ? -1 : 1), widgets.size());
             setFocused(widgets.get(i));
             return true;

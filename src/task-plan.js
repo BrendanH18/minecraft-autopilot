@@ -201,6 +201,11 @@ export function planTask(goal, options, state) {
   function gather(n) {
     if (!options.plot)
       throw new Error('Select an oak harvest plot with --plot x,y,z:x,y,z. Only mark disposable logs.');
+    if (state.backend === 'fabric') {
+      const hotbar = state.inventory.filter((s) => s.slot >= 0 && s.slot < 9);
+      if (hotbar.length === 9 && !hotbar.some((s) => s.name.endsWith('_axe')))
+        throw new Error('Keep an axe or an empty slot on the hotbar for gathering.');
+    }
     area.plot = region(options.plot);
     add(`Gather ${n} new oak logs in the marked plot`, { type: 'collect', block: oak, count: n });
   }
@@ -289,7 +294,6 @@ export function planTask(goal, options, state) {
       action: normalizeAction(inspect),
       cost: [],
     });
-    add('Reopen storage and verify its contents', inspect);
   }
   // The drivers look for stations and storage within 16 blocks of the current player.
   // Walk home between distant sites. A completed shed may make the last work position unreachable
@@ -309,7 +313,6 @@ export function planTask(goal, options, state) {
     const site = (type) => ['craft', 'smelt', 'build'].includes(type);
     const first = steps.findIndex((step) => site(step.action.type));
     steps.splice(first, 0, homeStep());
-    steps.splice(steps.length - 1, 0, homeStep());
   }
   // A plot may be far outside the storage or workstation's interaction range.
   const lastHarvest = steps.findLastIndex((step) => step.action.type === 'collect');
@@ -318,6 +321,9 @@ export function planTask(goal, options, state) {
   add(hasTools ? 'All three tools are held. Return home without crafting.' : 'Return to the original home', {
     type: 'home',
   });
+  // Inspect from home so a change during the final walk invalidates the receipt.
+  // Both clients return to the inspection start if they need to move to open it.
+  if (area.storage) add('Reopen storage from home and verify its contents', inspect);
   if (kind === 'guard')
     steps.push({ title: `Watch health, food and shelter for ${intent.seconds} seconds`, guard: intent.seconds });
   area.batches = steps.map((step) => step.action && taskBatch(step.action)).filter(Boolean);

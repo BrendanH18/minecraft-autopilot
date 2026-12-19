@@ -360,6 +360,18 @@ test('a rejected heartbeat during a chore cancels the task, closes the bot and n
   ]);
 });
 
+test('a dimension change after the last matching profile invalidates the return', async () => {
+  const { adapter, events, run } = rig();
+  const observe = adapter.observe.bind(adapter);
+  adapter.observe = async () => {
+    const state = await observe();
+    if (events.includes('return')) state.player.dimension = 'minecraft:the_nether';
+    return state;
+  };
+  await assert.rejects(run(), /back in control/);
+  assert.equal(events.at(-1), 'finish');
+});
+
 test('a different server behind the same name cannot be verified on return', async () => {
   const { adapter, events, run, profile } = rig();
   const request = adapter.request.bind(adapter);

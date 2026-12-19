@@ -337,7 +337,6 @@ export class DemoDriver {
   /** The first block beside the player, east first, that holds no demo block. */
   freeBlockBeside() {
     const { x, y, z } = this.player.position;
-    const taken = [this.chest, OAK_LOG, this.craftingTable, ...this.furnaces].filter(Boolean);
     return [
       [1, 0],
       [-1, 0],
@@ -345,11 +344,7 @@ export class DemoDriver {
       [0, -1],
     ]
       .map(([dx, dz]) => ({ x: Math.floor(x) + dx, y: Math.floor(y), z: Math.floor(z) + dz }))
-      .find(
-        (spot) =>
-          !this.built.has(cellKey(spot)) &&
-          !taken.some((block) => block.x === spot.x && block.y === spot.y && block.z === spot.z),
-      );
+      .find((spot) => this.blockAt(spot).name === 'minecraft:air');
   }
   /**
    * The demo world, as planBuild reads it: solid ground below y 64 (the player stands at y 64), the demo's own blocks

@@ -93,7 +93,7 @@ npm start -- task "Gather and store 8 oak logs" \
 ```
 
 The preview prints the steps, quantities and an approval code. Read it, then
-repeat the same command with the `startWith` flags, replacing `CODE` below.
+repeat the same command with `--run --approve CODE`, replacing `CODE` below.
 
 ```sh
 npm start -- task "Gather and store 8 oak logs" \
@@ -129,7 +129,9 @@ fall through to a model when they cannot parse the whole request.
   excludes cells from task harvest, construction and direct storage or station
   use. It allows walking through the area. Mark one box in F7 or up to eight
   with repeated CLI flags. Keep floors, roofs, supports and builds out of the plot.
-  Start beside the wood you want cut. The server bot preserves the block
+  Start within two blocks of saved home. Leave a clear route to the trees.
+  On Fabric, put an axe on the hotbar or keep a hotbar slot empty.
+  The server bot preserves the block
   under its starting position so it can return. Choose trees with two
   blocks of headroom beside the trunk. Fabric can walk under a top log
   once the lower trunk is clear, or approach a log from downhill. Leave
@@ -167,7 +169,11 @@ opened storage. It compares net material use with the preview and requires
 the exact delivery amount. Extra oak logs and sticks picked up while gathering
 stay in inventory and appear on the receipt. Other changes to the same
 materials can make verification fail. A receipt lists completed
-steps and changes to your items.
+steps and changes to your items. The player returns home before the last
+storage inspection. Items removed on the way home can fail the delivery.
+If the chest is out of reach, the player walks to open it and comes back.
+The receipt describes the contents at that last read. Other players can
+still change them after the chest closes.
 On a stop, check the last observed contents, the furnace and any partial build.
 A transfer sent to the server can still settle. No automatic rollback or
 restart occurs. Inspect the world before approving a retry.
@@ -260,8 +266,9 @@ and bridge file private. Do not run a standalone bot alongside this command.
 
 Use **F8** in Minecraft, Ctrl+C in the terminal, or `npm start -- stop`
 against the same Fabric bridge to cancel. The helper notices a cancellation
-on its next poll. If the transfer stops, the terminal exits, or either
-connection is uncertain, **check the server log and player list before
+on its next poll. A stop just after the last login check can briefly let
+the bot join before that poll disconnects it. If the transfer stops, the
+terminal exits, or either connection is uncertain, **check the server log and player list before
 joining again**. An early rejoin can kick the bot before the helper detects
 the connection. Never start two clients for the same account. Inspect
 inventory, storage and partial work before retrying with a fresh preview.

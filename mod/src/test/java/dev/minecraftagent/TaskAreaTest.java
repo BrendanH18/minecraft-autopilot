@@ -2,6 +2,7 @@ package dev.minecraftagent;
 
 import static org.junit.jupiter.api.Assertions.*;
 
+import com.google.gson.JsonArray;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
 import dev.minecraftagent.BuildingRules.Cell;
@@ -48,6 +49,33 @@ class TaskAreaTest {
         assertThrows(IllegalArgumentException.class, () -> TaskArea.requireDraft(area, draft));
         // A matching corner alone cannot authorize an arbitrary list of walls.
         assertThrows(IllegalArgumentException.class, () -> TaskArea.requireDraft(settings(), draft));
+    }
+
+    @Test
+    void acceptsTheEntireShedButNotAChangeToOneApprovedCell() {
+        JsonObject draft = json("{\"at\":\"5,64,-3\"}");
+        JsonObject area = json("{\"radius\":24,\"protect\":[]}");
+        JsonArray cells = new JsonArray();
+        for (int y = 64; y <= 66; y++) {
+            for (int z = -3; z <= 0; z++) {
+                for (int x = 5; x <= 8; x++) {
+                    if (y < 66 && ((z == -3 && x == 6) || (x == 6 || x == 7) && (z == -2 || z == -1))) continue;
+                    JsonObject cell = new JsonObject();
+                    cell.addProperty("x", x);
+                    cell.addProperty("y", y);
+                    cell.addProperty("z", z);
+                    cells.add(cell);
+                }
+            }
+        }
+        assertEquals(38, cells.size());
+        area.add("build", cells);
+        TaskArea.requireDraft(area, draft);
+        draft.addProperty("radius", "+24");
+        assertThrows(IllegalArgumentException.class, () -> TaskArea.requireDraft(area, draft));
+        draft.addProperty("radius", "24");
+        cells.get(37).getAsJsonObject().addProperty("x", 9);
+        assertThrows(IllegalArgumentException.class, () -> TaskArea.requireDraft(area, draft));
     }
 
     @Test

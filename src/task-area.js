@@ -146,7 +146,7 @@ function checkTarget(scope, action) {
         return;
       break;
     case 'smelt':
-      if (scope.station && action.item === 'minecraft:charcoal') return;
+      if (scope.station && scope.fuel && action.item === 'minecraft:charcoal') return;
       break;
     case 'build':
       if (

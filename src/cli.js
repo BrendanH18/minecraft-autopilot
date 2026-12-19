@@ -929,7 +929,7 @@ function choreOptions(command) {
     .option('--station <x,y,z>', 'existing furnace or crafting table')
     .option('--at <x,y,z>', 'north-west bottom corner of the shed')
     .option('--keep <item:count>', 'reserve materials already in inventory, repeat for more items', repeatValue, [])
-    .option('--minutes <limit>', 'maximum run time, up to 120 minutes', positiveNumber);
+    .option('--minutes <limit>', 'maximum chore time, up to 120 minutes', positiveNumber);
 }
 
 choreOptions(
@@ -946,6 +946,8 @@ choreOptions(
         .default('microsoft'),
     ),
 ).action(async (goal, options) => {
+  if (!goal && options.minutes !== undefined)
+    throw new Error('--minutes limits a chore. Give a handoff goal or omit --minutes.');
   const { handoff } = await import('./handoff.js');
   const adapter = await connect();
   try {
