@@ -58,7 +58,7 @@ export function planDelivery(state, objective, { plot, protect, storage, replace
   const queue = pair(count);
   if (replaceLostLogs) area.batches.push(...pair(replaceLostLogs).map(taskBatch));
   let delivered = false;
-  let replaced = false;
+  let replacementQueued = false;
 
   const missing = (check, collected = 0) => {
     const { inventory, deposit } = check.checks;
@@ -84,25 +84,32 @@ export function planDelivery(state, objective, { plot, protect, storage, replace
       } else if (
         !inventory.met ||
         inventory.currentCount - inventory.initialCount !== action.count ||
-        (replaced && !missing(check, action.count))
+        (replacementQueued && !missing(check, action.count))
       )
         return;
       return action;
     },
     verify(check) {
-      if (check.met && (!delivered || (replaced && queue[0]?.type === 'deposit'))) {
+      const { inventory, deposit } = check.checks;
+      if (
+        check.met &&
+        (!delivered ||
+          queue[0]?.type === 'deposit' ||
+          inventory.currentCount !== inventory.initialCount ||
+          deposit.storedAdditional !== count)
+      ) {
         check.met = false;
-        Object.assign(check.checks.deposit, { met: false, error: 'Cannot credit an unfinished delivery.' });
+        Object.assign(deposit, { met: false, error: 'Could not confirm the exact delivery and original held stock.' });
       }
       if (
         delivered &&
-        !replaced &&
+        !replacementQueued &&
         replaceLostLogs &&
         check.checks.deposit.evidence === 'refreshed' &&
         missing(check)
       ) {
         queue.push(...pair(replaceLostLogs));
-        replaced = true;
+        replacementQueued = true;
       }
     },
     matches(decision, check) {

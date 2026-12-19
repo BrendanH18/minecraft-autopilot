@@ -1060,6 +1060,23 @@ test('no replacement for a partial loss, a second loss, a returned delivery or a
   }
 });
 
+test('a storage surplus cannot hide missing starting stock from a bounded delivery', async () => {
+  const { adapter, options, collect, deposit, done } = deliveryFixture();
+  const decisions = [collect, deposit];
+  const result = await runAgent(adapter, 'Keep my original logs', {
+    ...options,
+    fetchImpl: () => {
+      if (decisions.length) return reply(decisions.shift());
+      adapter.state.inventory[0].count = 9;
+      adapter.world[2] = 12;
+      return reply(done);
+    },
+  });
+  assert.equal(result.status, 'criteria_unmet');
+  assert.equal(result.verification.met, false);
+  assert.match(result.verification.checks.deposit.error, /held stock/);
+});
+
 test('an inaccessible, full or unverified chest prevents the first cut and releases control', async () => {
   for (const mode of ['blocked', 'full', 'unverified']) {
     const { adapter, options, collect } = deliveryFixture();

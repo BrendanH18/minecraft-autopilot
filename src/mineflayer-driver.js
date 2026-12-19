@@ -1262,8 +1262,21 @@ export class MineflayerDriver {
             // A pickup can put us on the last stump. Prefer other logs, then let
             // the bounded approach walk off it. The dig still checks our feet.
             const underfoot = plot && this.bot.entity.position.floored().offset(0, -1, 0);
-            const position =
+            let position =
               candidates.find((pos) => !sameBlock(pos, underfoot) && !slow.has(pos.toString())) || candidates[0];
+            // Cutting the bottom of a two-high stack first can leave its drop
+            // under a solid ceiling. Prefer the upper cut when it has headroom
+            // and is itself an eligible target. A blocked approach defers it
+            // as usual, so a low canopy can still be harvested bottom up.
+            if (plot && position && this.bot.blockAt(position.offset(0, 2, 0))?.boundingBox === 'empty') {
+              const upper = position.offset(0, 1, 0);
+              if (
+                !sameBlock(upper, underfoot) &&
+                !slow.has(upper.toString()) &&
+                candidates.some((p) => p.equals(upper))
+              )
+                position = upper;
+            }
             if (!position) {
               // A drop can settle after we leave a tree. Revisit nearby drops from
               // our cut sites without spending another cut or chasing unrelated items.
