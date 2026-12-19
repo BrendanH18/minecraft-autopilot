@@ -171,7 +171,9 @@ done <<<"$segments"
 if [ "$runpod" = 1 ]; then
     # Never fall back to the CPU, the default Ollama port or a public address.
     export MCA_RUNPOD_CHECK=1
-    curl --noproxy '*' -fsS --retry 5 --retry-connrefused --retry-delay 2 --max-time 10 \
+    # A forward can briefly accept connections and then reset them while
+    # starting. Retry this read-only probe, never a game action.
+    curl --noproxy '*' -fs --retry 5 --retry-all-errors --retry-delay 2 --max-time 10 \
         http://127.0.0.1:21434/api/version >/dev/null || {
         say "the private RunPod Ollama tunnel isn't ready"
         exit 2
