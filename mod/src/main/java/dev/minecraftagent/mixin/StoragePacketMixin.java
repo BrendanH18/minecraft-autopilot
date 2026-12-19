@@ -1,9 +1,11 @@
 package dev.minecraftagent.mixin;
 
+import dev.minecraftagent.AgentClient;
 import dev.minecraftagent.StoragePackets;
 import net.minecraft.client.network.ClientPlayNetworkHandler;
 import net.minecraft.network.packet.s2c.play.CloseScreenS2CPacket;
 import net.minecraft.network.packet.s2c.play.InventoryS2CPacket;
+import net.minecraft.network.packet.s2c.play.ItemPickupAnimationS2CPacket;
 import net.minecraft.network.packet.s2c.play.OpenScreenS2CPacket;
 import net.minecraft.network.packet.s2c.play.PlayerActionResponseS2CPacket;
 import net.minecraft.network.packet.s2c.play.ScreenHandlerSlotUpdateS2CPacket;
@@ -14,6 +16,11 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 
 @Mixin(ClientPlayNetworkHandler.class)
 public abstract class StoragePacketMixin {
+    @Inject(method = "onItemPickupAnimation", at = @At("TAIL"))
+    private void minecraftAgentPickup(ItemPickupAnimationS2CPacket packet, CallbackInfo ci) {
+        AgentClient.itemPickup(packet.getEntityId(), packet.getCollectorEntityId(), packet.getStackAmount());
+    }
+
     @Inject(method = "onOpenScreen", at = @At("TAIL"))
     private void minecraftAgentScreen(OpenScreenS2CPacket packet, CallbackInfo ci) {
         StoragePackets.screenOpened();

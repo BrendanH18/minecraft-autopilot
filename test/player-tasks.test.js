@@ -8,7 +8,7 @@ import { DemoDriver } from '../src/demo-driver.js';
 import { startBridge } from '../src/bridge-server.js';
 import { heldCount } from '../src/building.js';
 import { approvalCode, planTask, parseTask } from '../src/task-plan.js';
-import { readDraft, planLines } from '../src/play.js';
+import { play, readDraft, planLines } from '../src/play.js';
 import { requireTaskAction } from '../src/task-area.js';
 import { runTask } from '../src/tasks.js';
 import { testDirectory } from './helpers.js';
@@ -332,6 +332,37 @@ test('missing fuel permission refuses a charcoal batch without spending it', () 
   area.fuel = fuel;
   requireTaskAction(area, smelt);
   assert.deepEqual(area.batches, []);
+});
+
+test('the panel helper survives an interrupted poll and can still receive a ticket', async () => {
+  const stop = new AbortController();
+  const sent = [];
+  const adapter = {
+    async request(_path, { action, ticket }) {
+      sent.push(action);
+      if (sent.length === 1) throw new Error('Connection reset.');
+      if (action === 'poll') return { request: 'run', ticket: 'unknown' };
+      assert.equal(ticket, 'unknown');
+      stop.abort();
+    },
+  };
+  await play(adapter, { signal: stop.signal });
+  assert.deepEqual(sent, ['poll', 'poll', 'report']);
+});
+
+test('a guard cannot certify a different position from the one inspected for cover', async (t) => {
+  const { adapter, driver } = await fixture(t);
+  const execute = driver.execute.bind(driver);
+  let inspected = 0;
+  driver.execute = async (action, opts) => {
+    const result = await execute(action, opts);
+    if (action.type === 'inspect_blocks' && ++inspected === 2) driver.player.position.x = 1;
+    return result;
+  };
+  const report = await runTask(adapter, 'Guard for 1 second');
+  assert.equal(report.status, 'stopped');
+  assert.match(report.reason, /moved during the final shelter check/);
+  assert.equal(report.manualControl, true);
 });
 
 test('a hostile arriving during the last roof check prevents guard verification', async (t) => {

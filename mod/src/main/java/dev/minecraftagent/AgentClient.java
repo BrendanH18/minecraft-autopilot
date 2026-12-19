@@ -34,6 +34,10 @@ public final class AgentClient implements ClientModInitializer {
         return controller != null && controller.taskActive();
     }
 
+    public static void itemPickup(int item, int collector, int count) {
+        if (controller != null) controller.itemPickup(item, collector, count);
+    }
+
     /**
      * Opening any screen clears every binding's pending presses (KeyBinding.unpressAll), and the agent opens and
      * closes container screens between stacks, so a takeover press must not wait for the end of the tick.

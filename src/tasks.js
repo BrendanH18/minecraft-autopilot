@@ -171,7 +171,10 @@ async function guardHome(plan, { read, execute, signal, progress, report }) {
         lastColumn = feet;
         nextCheck = record.seconds + 15;
       }
-      if (record.seconds >= seconds) return;
+      if (record.seconds >= seconds) {
+        record.checkedPosition = lastColumn;
+        return;
+      }
     }
     if (lastNotice !== Math.floor(record.seconds / 5)) {
       progress(`Guarding at home, ${record.seconds}/${seconds}s, health ${health}, food ${hunger}`);
@@ -295,6 +298,8 @@ export async function runTask(
     const final = await read();
     if (report.guard && (final.recovering || dangerNearby(final)))
       throw new Error('Guard interrupted by danger during the final shelter check.');
+    if (report.guard && !sameBlock(report.guard.checkedPosition, blockOf(final.player.position)))
+      throw new Error('Player moved during the final shelter check. Could not verify cover.');
     const result = objective.check(final, { storageRefreshed: !!storageAfter, blocks });
     report.checks = result.checks;
     report.checks.materials = verifyMaterials(plan, initial.inventory, final.inventory, harvestExtras);
