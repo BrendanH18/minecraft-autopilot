@@ -33,7 +33,11 @@ const cases = [
   ['rise', 'Gather and store 8 oak logs and return home', 164],
   ['crown', 'Gather and store 8 oak logs and return home', 168],
   ['stumps', 'Gather and store 8 oak logs and return home', 169],
+  ['guard-meals', 'Guard for 60 minutes', 176],
 ];
+
+const mealTimes = [10, 900, 1800, 2700, 3570];
+const testsHunger = (kind) => kind === 'hungry' || kind === 'guard-meals';
 
 function fixture({ bot, lane }, kind, goal) {
   const x = 96 + 64 * lane;
@@ -52,13 +56,17 @@ function fixture({ bot, lane }, kind, goal) {
   const prepare = [...reset, `tp ${bot} ${pos(start)}`];
   const commands = [`forceload add ${line}`, clear];
   // Peaceful difficulty refills hunger before the agent has a chance to eat.
-  if (kind === 'hungry') {
+  if (testsHunger(kind)) {
     commands.push('difficulty easy', 'gamerule naturalRegeneration false');
     reset.push(
       `effect give ${bot} minecraft:saturation 1 10 true`,
       'gamerule naturalRegeneration true',
       'difficulty peaceful',
     );
+  }
+  if (kind === 'guard-meals') {
+    commands.push('gamerule doDaylightCycle true');
+    reset.push('gamerule doDaylightCycle false', 'time set 1000');
   }
   const plot = [],
     cells = [],
@@ -208,7 +216,7 @@ function fixture({ bot, lane }, kind, goal) {
     points: { start, ...(!guarding && { chest, near, station }) },
     cells,
     plot,
-    ...(kind === 'hungry' && {
+    ...(testsHunger(kind) && {
       hooks: {
         hunger: `effect give ${bot} minecraft:hunger 120 255 true`,
         sated: `effect clear ${bot} minecraft:hunger`,
@@ -240,6 +248,35 @@ async function verifyPlot(ctx, plan, quota) {
   );
 }
 
+// Keep the same lease and process running. The server, not the task's
+// progress log, must witness the hunger drop, food recovery and bread use.
+async function checkMeals(ctx, plan, child, signal) {
+  const started = ctx.now();
+  const readBread = async () => itemTotals(await ctx.server.inventory())['minecraft:bread'] ?? 0;
+  const meals = [];
+  for (const second of mealTimes) {
+    const wait = Math.max(0, started + second * 1000 - ctx.now());
+    if (await Promise.race([child.exited, delay(wait, null, { signal })]))
+      throw new Error('Guard exited before the last meal.');
+    const before = await readBread();
+    const low = await lowerFood(ctx, plan, 16);
+    const deadline = ctx.now() + 15_000;
+    let food = low;
+    while (food <= 16 && ctx.now() < deadline) {
+      await ctx.sleep(250);
+      food = await serverValue(ctx, `data get entity ${ctx.bot} foodLevel`);
+    }
+    const after = await readBread();
+    const health = await serverValue(ctx, `data get entity ${ctx.bot} Health`);
+    const meal = { second, low, food, before, after, health };
+    meals.push(meal);
+    ctx.note('meals', meals);
+    const ate = low >= 12 && low <= 16 && food > 16 && after === before - 1 && health === 20;
+    ctx.check(`guard ate one bread without damage at ${second}s`, ate, meal);
+    if (!ate) throw new Error('The server could not confirm the guard meal.');
+  }
+}
+
 async function run(ctx, plan) {
   const {
     kind,
@@ -266,14 +303,18 @@ async function run(ctx, plan) {
     command.push('--approve', preview.approvalCode);
     return preview.plan;
   });
-  const duration = kind === 'guard-30m' ? 1800 : 8;
+  const duration = kind === 'guard-meals' ? 3600 : kind === 'guard-30m' ? 1800 : 8;
   const result = await ctx.step('execute the previewed request once', async () => {
     const child = ctx.cli.start([...command, '--run']);
     const timer = new AbortController();
     try {
+      const signal = AbortSignal.any([ctx.signal, timer.signal]);
+      const started = ctx.now();
+      if (kind === 'guard-meals') await checkMeals(ctx, plan, child, signal);
+      const timeout = Math.max(660_000, (duration + 180) * 1000);
       const exit = await Promise.race([
         child.exited,
-        delay(kind === 'guard-30m' ? 1980000 : 660000, null, { signal: AbortSignal.any([ctx.signal, timer.signal]) }),
+        delay(Math.max(0, started + timeout - ctx.now()), null, { signal }),
       ]);
       if (!exit) throw new Error('Task did not release control by its deadline.');
       if (!exit.stdout.trim()) throw new Error(exit.stderr || 'Missing CLI report.');
@@ -365,7 +406,12 @@ async function run(ctx, plan) {
     }
     if (kind === 'shed') expected[cobble] -= 38;
     ctx.check('server confirms the exact storage delta', sameTotals(expected, contents), { expected, contents });
-  } else
+  } else {
+    if (kind === 'guard-meals')
+      ctx.check(
+        'only the five scheduled meals consumed bread',
+        before['minecraft:bread'] - after['minecraft:bread'] === mealTimes.length,
+      );
     ctx.check(
       'observed full guard duration with food and no damage',
       result.guard?.seconds >= duration &&
@@ -374,6 +420,7 @@ async function run(ctx, plan) {
         result.guard.samples >= duration * 0.75,
       result.guard,
     );
+  }
   await verifyPlot(ctx, plan, ['blocked', 'full'].includes(kind) ? 0 : kind === 'stack' ? 64 : 8);
   for (const { point, expected } of plan.cells)
     ctx.check(`${key(point)} is ${expected}`, await ctx.server.testBlock(point, expected));
@@ -384,10 +431,15 @@ const taskScenario = ([kind, goal, lane], i) => ({
   lane: lane ?? 150 + i,
   title: `Bounded task: ${goal}${({ blocked: ' (blocked lid)', full: ' (full chest)', hungry: ' (starting hungry)', trees: ' (low canopy)', rise: ' (one-block rises)', crown: ' (last logs under leaves)', stumps: ' (ground-level stumps)', bank: ' (downhill approach)' })[kind] ?? ''}`,
   experimental: true,
-  longRunning: ['guard-30m', 'stack', 'charcoal'].includes(kind),
+  longRunning: ['guard-30m', 'guard-meals', 'stack', 'charcoal'].includes(kind),
   release: ['Experimental player task. No v0.1 release gate.'],
   plan: (input) => fixture(input, kind, goal),
-  ...(kind === 'hungry' && { during: (plan) => [plan.hooks.hunger, plan.hooks.sated] }),
+  ...(testsHunger(kind) && {
+    during: (plan) =>
+      Array(kind === 'guard-meals' ? mealTimes.length : 1)
+        .fill([plan.hooks.hunger, plan.hooks.sated])
+        .flat(),
+  }),
   actions: (plan) => [
     'set-home',
     `task "${goal}" ${plan.args.join(' ')}`,

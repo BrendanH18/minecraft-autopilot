@@ -136,6 +136,14 @@ Use `--scenario` explicitly, or add `--experimental` to a suite. None of these
 trials changes release eligibility. For a full-duration watch add
 `--scenario task-guard-30m`. The short watch lasts eight seconds.
 
+For a one-hour watch, select `--scenario task-guard-meals`. It enables the
+daylight cycle on Easy with mob spawning and natural regeneration off.
+The server lowers hunger at 10 seconds, 15, 30, 45 and 59½ minutes.
+It must observe one bread consumed, food above 16 and full health each
+time. The guard must finish under the same roof and release control.
+This exercises sustained monitoring and eating in a prepared shelter.
+It does not test combat or prove unattended survival.
+
 ```sh
 npm run acceptance:bot -- --accept-eula --scenario task-logs --scenario task-stack \
   --scenario task-blocked --scenario task-full --scenario task-hungry --scenario task-trees \

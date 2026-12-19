@@ -3852,6 +3852,22 @@ test('a failed packaged smoke check fails the scenario, and a bad archive stops 
   assert.equal(refused.packaged.archiveSha256, null);
 });
 
+test('the hour-long guard discloses all food interventions and resets the world', () => {
+  const [watch] = buildPlan(parseOptions(['--dry-run', '--scenario', 'task-guard-meals'])).scenarios;
+  assert.ok(watch.fixture.includes('difficulty easy'));
+  assert.ok(watch.fixture.includes('gamerule naturalRegeneration false'));
+  assert.ok(watch.fixture.includes('gamerule doDaylightCycle true'));
+  assert.equal(watch.during.length, 10);
+  for (let i = 0; i < watch.during.length; i += 2) {
+    assert.match(watch.during[i], /^effect give .* minecraft:hunger /);
+    assert.match(watch.during[i + 1], /^effect clear .* minecraft:hunger$/);
+  }
+  assert.ok(watch.cleanup.includes('difficulty peaceful'));
+  assert.ok(watch.cleanup.includes('gamerule naturalRegeneration true'));
+  assert.ok(watch.cleanup.includes('gamerule doDaylightCycle false'));
+  assert.ok(watch.cleanup.includes('time set 1000'));
+});
+
 test('player chores, panel and model trials stay opt-in and bound to their backends', () => {
   const all = ['--backend', 'fabric', '--all'];
   const ids = (flags) => parseOptions(flags).scenarios.map((s) => s.id);
@@ -3877,7 +3893,7 @@ test('player chores, panel and model trials stay opt-in and bound to their backe
     assert.ok(optIn.includes(id));
     assert.ok(fast.includes(id));
   }
-  for (const id of ['task-guard-30m', 'task-stack', 'task-charcoal']) {
+  for (const id of ['task-guard-30m', 'task-guard-meals', 'task-stack', 'task-charcoal']) {
     assert.ok(optIn.includes(id));
     assert.ok(!fast.includes(id));
   }
