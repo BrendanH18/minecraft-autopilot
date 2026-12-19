@@ -515,10 +515,9 @@ function modelDelivery(kind, index) {
   };
 }
 
-// Each plot is a survey of existing oak, including branches. Vanilla builds
-// the trees, leaves and ground. Only the two containers are placed by the
-// fixture. The last log inside the box is protected and the one above it
-// witnesses the upper boundary. Verify the survey again before giving control.
+// Vanilla generates the trees and ground. Only place two containers in
+// empty space. Protect the last surveyed log inside the plot and check
+// the log above it too. Verify the survey again before giving control.
 const at = (x, y, z) => ({ x, y, z });
 const trunk = (x, y, z, height) => Array.from({ length: height }, (_, dy) => at(x, y + dy, z));
 const forests = [
@@ -531,10 +530,12 @@ const forests = [
   },
   {
     seed: '20261220',
-    home: at(25, 64, 54),
-    chest: at(26, 64, 54),
-    near: at(24, 64, 54),
-    logs: [...trunk(25, 64, 51, 4), ...trunk(31, 65, 48, 4), at(27, 67, 53), at(26, 67, 52), ...trunk(28, 64, 53, 5)],
+    // The tree at 25,64,51 differed between generations of this seed.
+    // These three trunks were present in both surveys and both bot worlds.
+    home: at(20, 66, 75),
+    chest: at(21, 66, 75),
+    near: at(19, 66, 75),
+    logs: [...trunk(18, 66, 79, 4), ...trunk(24, 67, 79, 4), ...trunk(21, 66, 78, 5)],
   },
   {
     seed: '20261222',
@@ -572,13 +573,15 @@ function forestPlan({ home, chest, near, logs }, bot, goal) {
     prepare: [
       `clear ${bot}`,
       `tp ${bot} ${pos(start)}`,
-      `setblock ${pos(chest)} minecraft:chest{Items:[${chestItems}]}`,
-      `setblock ${pos(near)} minecraft:barrel`,
+      `setblock ${pos(chest)} minecraft:chest{Items:[${chestItems}]} keep`,
+      `setblock ${pos(near)} minecraft:barrel keep`,
       `give ${bot} minecraft:iron_axe 1`,
       `give ${bot} ${log} 4`,
     ],
     cleanup: [`clear ${bot}`, `forceload remove ${line}`],
     reads: [
+      `execute if block ${pos(chest)} minecraft:chest`,
+      `execute if block ${pos(near)} minecraft:barrel`,
       `data get block ${pos(near)} Items`,
       ...[...logs, cells[1].point].map((p) => `execute if block ${pos(p)} ${log}`),
     ],
@@ -593,9 +596,13 @@ export const forestScenarios = forests.map((site, index) => ({
   world: { seed: site.seed, levelType: 'minecraft:normal' },
   plan: ({ bot }) => forestPlan(site, bot, 'Gather and store 8 oak logs and return home'),
   async run(ctx, plan) {
-    await ctx.step('confirm the original trunks, branches and protected oak', async () => {
+    await ctx.step('confirm the original trunks, protected oak and containers', async () => {
       for (const p of [...plan.plot, ...plan.cells.map((c) => c.point)])
         if (!(await ctx.server.testBlock(p, log))) throw new Error(`Generated oak missing at ${key(p)}.`);
+      const { chest, near } = plan.points;
+      const storage = await ctx.server.testBlock(chest, 'minecraft:chest');
+      const decoy = await ctx.server.testBlock(near, 'minecraft:barrel');
+      if (!storage || !decoy) throw new Error('Generated terrain occupied one of the storage positions.');
     });
     try {
       await run(ctx, plan);

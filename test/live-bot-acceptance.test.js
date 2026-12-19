@@ -469,6 +469,9 @@ test('each surveyed forest has a separate normal world, never the flat suite or 
       assert.equal(site.requiresModel, true);
       assert.ok(site.plot.length >= 8);
       assert.equal(site.cells.length, 2);
+      const placed = site.prepare.filter((c) => c.startsWith('setblock '));
+      assert.equal(placed.length, 2);
+      assert.ok(placed.every((c) => c.endsWith(' keep')));
       const points = [...site.plot, ...site.cells.map((c) => c.point)];
       assert.equal(new Set(points.map((p) => JSON.stringify(p))).size, points.length);
       assert.ok(
