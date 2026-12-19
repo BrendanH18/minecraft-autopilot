@@ -485,6 +485,12 @@ These trials check the approved cuts, drops, protected blocks,
 starting stock, storage, decoy barrel and control after the run.
 Each takes an explicit `--scenario` and `--model` on either backend.
 
+Compare `withdraw-craft-model` with `limited-craft-model`. Both ask for
+the same pickaxe, check the same server counts and verify that control
+returned. Only the supplemental trial passes `--withdraw-limit 4` and
+`--allow-actions withdraw,craft`. It cannot stand in for the original
+real-model check.
+
 For an approved GPU experiment, run Ollama on a temporary RunPod GPU with
 only SSH exposed. Set a provider stop time when creating the Pod. Keep the
 operator key on the control machine. Bind Ollama to `127.0.0.1:11434` on
@@ -1065,8 +1071,7 @@ session and run the printed commands only after `Fixture ready`.
    and record the installed Ollama model name and version. Capture the initial
    chest and player inventory reads, then use the printed `mc-agent agent`
    command with that model. It asks for four cobblestone so one remains in
-   inventory after crafting. The printed command sets `--withdraw-limit 4`
-   across all decisions and still checks `--verify-withdraw cobblestone:1`
+   inventory after crafting, satisfying `--verify-withdraw cobblestone:1`
    alongside `--verify-craft stone_pickaxe:1`. Record `criteria_met`, the final
    chest contents (20 oak logs and one cobblestone), the final player inventory
    (one stone pickaxe and one cobblestone), the server position, and manual

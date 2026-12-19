@@ -100,6 +100,7 @@ test('review-bot groups coverage and prefers the latest attempt over older attem
     report.supplemental.map(({ id }) => id),
     [
       'restore-delivery-model',
+      'limited-craft-model',
       'eat-timeout',
       'low-health-retreat',
       'eat-retreat-timeout',

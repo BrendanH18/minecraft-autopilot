@@ -77,7 +77,7 @@ test('invalid model output never executes game actions', async () => {
 });
 
 test("a flat output schema is enforced, and only the chosen action's fields are kept", async () => {
-  // Ollama's llama.cpp runner ignores top-level oneOf/anyOf.
+  // The general format also supports runners that ignore top-level alternatives.
   assert.equal(decisionJsonSchema.type, 'object');
   assert.deepEqual(decisionJsonSchema.required, ['type']);
   const adapter = fakeAdapter();
@@ -888,6 +888,74 @@ test('a withdrawal limit caps cumulative requests even when a model ignores the 
     adapter.actions.map(({ count }) => count),
     [3, 1],
   );
+});
+
+test('the craft receipt updates after a partial draw and never credits a claimed craft', async () => {
+  const adapter = verifiableAdapter();
+  const item = 'minecraft:cobblestone',
+    tool = 'minecraft:stone_pickaxe';
+  adapter.state.inventory = [
+    { name: 'minecraft:stick', count: 2 },
+    { name: item, count: 2 },
+  ];
+  const take = (count) => ({ type: 'withdraw', item, count });
+  const craft = { type: 'craft', item: tool, count: 1 };
+  const done = { type: 'done', reason: 'I already crafted it.' };
+  const decisions = [take(1), take(3), done, craft, done];
+  adapter.execute = async function (action) {
+    this.actions.push(action);
+    if (action.type === 'withdraw') this.state.inventory[1].count += action.count;
+    if (action.type === 'craft')
+      this.state.inventory = [
+        { name: item, count: 3 },
+        { name: tool, count: 1 },
+      ];
+    return { status: 'completed' };
+  };
+  const turns = [];
+  const result = await runAgent(adapter, 'Take four stones and craft a pickaxe', {
+    model: 'test',
+    log() {},
+    withdrawLimit: 4,
+    allowActions: 'withdraw,craft',
+    criteria: { withdraw: { item, count: 1 }, craft: { item: tool, count: 1 } },
+    fetchImpl: async (_url, request) => {
+      const { format, messages } = JSON.parse(request.body);
+      const { craftReceipt, history, withdrawal } = JSON.parse(messages[1].content);
+      const option = (type) => format.anyOf.find((s) => s.properties.type.enum.includes(type));
+      assert.equal(!!option('withdraw'), withdrawal.remaining > 0);
+      assert.deepEqual(option('craft').required, ['type', 'item', 'count']);
+      assert.equal(option('goto'), undefined);
+      if (turns.length === 3) assert.equal(history.at(-1).action.reason, undefined);
+      assert.equal(craftReceipt.keep, 3);
+      turns.push(craftReceipt.nextForCriteria);
+      return reply(decisions.shift());
+    },
+  });
+  assert.deepEqual(turns, [take(4), take(3), craft, craft, undefined]);
+  assert.equal(result.status, 'criteria_met');
+  assert.deepEqual(adapter.actions, [take(1), take(3), craft]);
+});
+
+test('a craft suggestion respects missing sticks, the action list and the remaining gross limit', async () => {
+  for (const [sticks, withdrawLimit, allowActions] of [
+    [0, 4, 'withdraw,craft'],
+    [2, 3, 'withdraw,craft'],
+    [2, undefined, 'craft'],
+  ]) {
+    const adapter = verifiableAdapter();
+    if (sticks) adapter.state.inventory.push({ name: 'minecraft:stick', count: sticks });
+    const result = await runAgent(adapter, 'Make a pickaxe', {
+      model: 'test',
+      dryRun: true,
+      log() {},
+      allowActions,
+      withdrawLimit,
+      criteria: { withdraw: { item: 'cobblestone', count: 1 }, craft: { item: 'stone_pickaxe', count: 1 } },
+      showPrompt: true,
+    });
+    assert.equal(JSON.parse(result.firstMessage.content).craftReceipt.nextForCriteria, undefined);
+  }
 });
 
 test('an interrupted transfer cannot reopen the withdrawal limit or permit a recovery withdrawal', async () => {

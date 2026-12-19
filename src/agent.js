@@ -6,7 +6,7 @@ import { createObjective } from './objective.js';
 import { deliveryFormat, planDelivery } from './agent-delivery.js';
 import { selectedStorage } from './task-area.js';
 import { MAX_INSPECT_CONTAINERS, normalizeAction } from './protocol.js';
-import { CRAFTABLE_ITEMS, MAX_CRAFT_COUNT } from './recipes.js';
+import { CRAFTABLE_ITEMS, MAX_CRAFT_COUNT, previewCraft } from './recipes.js';
 import { MAX_SMELT_COUNT, SMELTABLE_ITEMS } from './smelting.js';
 import { BUILD_RANGE, BUILD_SHAPES, BUILDABLE_BLOCKS, MAX_BUILD_CELLS } from './building.js';
 import { collectWithRecovery, MAX_STORE_TRIPS, recoveryOptions, recoverySummary } from './collect-recovery.js';
@@ -51,7 +51,8 @@ const decisionSchema = z.discriminatedUnion('type', [
   z.object({ type: z.literal('wait'), seconds: z.number().min(1).max(60) }).strict(),
 ]);
 
-// Ollama's llama.cpp runner ignores top-level oneOf/anyOf, so constrain a flat object and let zod check each action's fields.
+// Older Ollama runners ignore top-level alternatives. Keep the general
+// format flat. Always check the chosen action's fields with zod.
 const actionFields = {
   done: ['reason'],
   goto: ['x', 'y', 'z'],
@@ -306,6 +307,56 @@ function gatherReceipt(progress, allowed) {
   return receipt;
 }
 
+// Count ingredients separately from the verified gain the player wants
+// left over. Use the same recipe planner as the craft preview. Suggestions
+// must follow the current inventory, even after a partial withdrawal.
+function craftReceipt(inventory, progress, allowed, withdrawal) {
+  const { withdraw, craft } = progress?.checks ?? {};
+  if (!withdraw || !craft || !progress.samePlayer || !Array.isArray(inventory) || craft.storedAdditional === null)
+    return;
+  const keep = withdraw.initialCount + withdraw.requiredAdditional;
+  if (craft.met) return { crafted: true, keep, item: withdraw.item };
+  const count = Math.min(
+    MAX_CRAFT_COUNT,
+    craft.initialCount + craft.requiredAdditional - craft.currentCount - (craft.storedAdditional ?? 0),
+  );
+  const recipe = previewCraft(craft.item, count, inventory);
+  const used = recipe.ingredientsFromInventory.find((i) => i.name === withdraw.item)?.count ?? 0;
+  const need = recipe.missingIngredients
+    .filter((g) => g.items.includes(withdraw.item))
+    .reduce((n, g) => n + g.count, 0);
+  const take = Math.max(0, keep + used + need - withdraw.currentCount);
+  const receipt = { crafted: false, keep, item: withdraw.item, recipe };
+  if (recipe.missingIngredients.some((g) => !g.items.includes(withdraw.item))) return receipt;
+  if (take && take <= Math.min(64, withdrawal?.remaining ?? 64) && (!allowed || allowed.has('withdraw')))
+    receipt.nextForCriteria = { type: 'withdraw', item: withdraw.item, count: take };
+  else if (!take && !recipe.missingIngredients.length && (!allowed || allowed.has('craft')))
+    receipt.nextForCriteria = { type: 'craft', item: craft.item, count };
+  return receipt;
+}
+
+// With a narrow allowlist require the fields for each alternative, just
+// as for a delivery. Keep intermediate crafts available to the planner.
+function craftFormat(types, withdrawal) {
+  const fields = {
+    done: { reason: decisionJsonSchema.properties.reason },
+    withdraw: {
+      item: { enum: [withdrawal.item] },
+      count: { type: 'integer', minimum: 1, maximum: Math.min(64, withdrawal.remaining) },
+    },
+    craft: {
+      item: { enum: CRAFTABLE_ITEMS.map((item) => `minecraft:${item}`) },
+      count: decisionJsonSchema.properties.count,
+    },
+  };
+  return {
+    anyOf: types.map((type) => {
+      const properties = { type: { enum: [type] }, ...fields[type] };
+      return { type: 'object', properties, required: Object.keys(properties), additionalProperties: false };
+    }),
+  };
+}
+
 const numberWords = ['', 'One', 'Two', 'Three', 'Four', 'Five', 'Six', 'Seven', 'Eight', 'Nine', 'Ten'];
 const finalView = (state) =>
   state?.connected && state.player
@@ -490,6 +541,9 @@ export async function runAgent(
     systemPrompt,
     withdrawLimit &&
       'withdrawal.remaining is the total number of items you may still take from storage, including ingredients for crafting. Use an explicit count. A completed withdrawal already includes any items to keep after crafting.',
+    criteria.withdraw &&
+      criteria.craft &&
+      'Use craftReceipt.nextForCriteria when safe and consistent with the goal. The craft action walks to a nearby table automatically. Having ingredients is not a crafted item. Check the live craft result before done.',
     plot &&
       'This is a bounded oak delivery. Only the marked plot and selected storage are available. A met inventory check means the logs were gathered, not delivered. Deposit the exact approved batch before done, including after replacement. Choose done to verify storage after delivery. Only a verified loss can unlock an approved replacement batch.',
     recovery && recoveryPrompt(recovery),
@@ -590,7 +644,9 @@ export async function runAgent(
       if (withdrawal?.remaining === 0) types = types.filter((type) => type !== 'withdraw');
       const format = delivery
         ? deliveryFormat(types, batch, decisionJsonSchema.properties.reason)
-        : { ...decisionJsonSchema, properties: { ...decisionJsonSchema.properties, type: { enum: types } } };
+        : withdrawal && criteria.craft && choices.every((type) => ['withdraw', 'craft', 'done'].includes(type))
+          ? craftFormat(types, withdrawal)
+          : { ...decisionJsonSchema, properties: { ...decisionJsonSchema.properties, type: { enum: types } } };
       const message = {
         role: 'user',
         content: JSON.stringify({
@@ -603,6 +659,7 @@ export async function runAgent(
           ...((allowed || types.length !== choices.length) && { allowedActions: types }),
           ...(start && { fence: { ...start, radius: fence } }),
           gatherReceipt: receipt,
+          craftReceipt: craftReceipt(state.inventory, progress, allowed, withdrawal),
           withdrawal,
         }),
       };
@@ -985,7 +1042,7 @@ export async function runAgent(
           if (verification && !verification.met && rejectedDone++ < 2) {
             await reject(
               step + 1,
-              delivery ? { type: 'done' } : decision,
+              delivery || (criteria.craft && criteria.withdraw) ? { type: 'done' } : decision,
               verificationError || 'Explicit criteria are not met. Continue, or answer done again to stop unmet.',
               { verification },
             );

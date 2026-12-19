@@ -387,7 +387,7 @@ const fixtures = {
     botScenario: 'withdraw-craft-model',
     actions: [
       'mc-agent models',
-      'mc-agent agent "Withdraw exactly four cobblestone from the nearby chest. Craft one stone pickaxe with three of them and your two sticks at the nearby crafting table. Keep the fourth cobblestone and report done." --model YOUR_LOCAL_MODEL --verify-withdraw cobblestone:1 --withdraw-limit 4 --verify-craft stone_pickaxe:1',
+      'mc-agent agent "Withdraw exactly four cobblestone from the nearby chest. Craft one stone pickaxe with three of them and your two sticks at the nearby crafting table. Keep the fourth cobblestone and report done." --model YOUR_LOCAL_MODEL --verify-withdraw cobblestone:1 --verify-craft stone_pickaxe:1',
       'Check for criteria_met and confirm manual control with mc-agent observe. Read the chest and player inventory again. The chest should hold 20 oak logs and one cobblestone. The player should hold one stone pickaxe and one cobblestone.',
     ],
   },

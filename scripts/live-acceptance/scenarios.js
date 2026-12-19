@@ -1198,7 +1198,7 @@ function withdrawCraftPlan(args) {
   };
 }
 
-async function runWithdrawCraftModel(ctx, { points: { chest }, stock }) {
+async function runWithdrawCraftModel(ctx, { points: { chest }, stock, limited }) {
   const readState = async () => ({
     chest: itemTotals(await ctx.server.items(chest)),
     inventory: itemTotals(await ctx.server.inventory()),
@@ -1215,7 +1215,7 @@ async function runWithdrawCraftModel(ctx, { points: { chest }, stock }) {
   const result = await ctx.step(`agent with real model ${model}`, () =>
     ctx.agent({
       goal: 'Withdraw exactly four cobblestone from the nearby chest. Craft one stone pickaxe with three of them and your two sticks at the nearby crafting table. Keep the fourth cobblestone and report done.',
-      withdrawLimit: 4,
+      ...(limited && { withdrawLimit: 4, allowActions: 'withdraw,craft' }),
       criteria,
       model,
     }),
@@ -2691,16 +2691,19 @@ export const scenarios = [
     cobblestone: 35 * 64,
     message: 'Inventory full; crafted 0 of 4 oak_planks.',
   }),
-  {
-    id: 'withdraw-craft-model',
-    lane: 17,
+  ...[false, true].map((limited) => ({
+    id: limited ? 'limited-craft-model' : 'withdraw-craft-model',
+    lane: limited ? 180 : 17,
+    ...(limited && { experimental: true }),
     requiresModel: true,
-    title: 'Real local model: withdraw cobblestone and craft a stone pickaxe',
-    release: [RELEASE.withdraw, RELEASE.craft],
-    plan: withdrawCraftPlan,
+    title: `Real local model: withdraw cobblestone and craft a stone pickaxe${limited ? ' (capped)' : ''}`,
+    release: limited
+      ? ['Supplemental withdrawal limit trial. No v0.1 release gate.']
+      : [RELEASE.withdraw, RELEASE.craft],
+    plan: (input) => ({ ...withdrawCraftPlan(input), limited }),
     run: runWithdrawCraftModel,
     actions: [
-      'agent with the --model given (real Ollama) and --withdraw-limit 4: withdraw 4 cobblestone → craft 1 stone_pickaxe → done',
+      `agent with the --model given (real Ollama)${limited ? ' --withdraw-limit 4 --allow-actions withdraw,craft' : ''}: withdraw 4 cobblestone → craft 1 stone_pickaxe → done`,
     ],
     expect: [
       'agent reports criteria_met for withdraw cobblestone:1 and craft stone_pickaxe:1',
@@ -2708,7 +2711,7 @@ export const scenarios = [
       'server inventory holds 1 stone pickaxe and 1 cobblestone',
       'a separate observation shows manual control',
     ],
-  },
+  })),
   depositScenario({
     id: 'deposit-barrel-exact',
     lane: 18,

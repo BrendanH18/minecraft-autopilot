@@ -150,6 +150,12 @@ replenish it. Set the limit between the verified gain and 2,304.
 Omit collection recovery flags. The limit controls quantity only.
 Use a player task when you need to select a specific supply chest.
 
+For a job that needs only these two actions, add
+`--allow-actions withdraw,craft`. The model still chooses the actions
+and can stop early. With both verification criteria, the planner shows
+the current recipe, missing ingredients and how much to keep after
+crafting. The model's own description cannot verify a craft.
+
 ### Restrict a model's oak delivery
 
 For a routine job, the [player task](PLAYER-TASKS.md) works without a model.

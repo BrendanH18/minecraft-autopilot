@@ -1084,56 +1084,58 @@ test('craft refusal fails acceptance if ingredients disappear despite the expect
   }
 });
 
-test('withdraw-craft-model requires both criteria, matching server reads, and manual control', async () => {
-  const scenario = byId('withdraw-craft-model');
-  const start = { x: laneOrigin(scenario.lane).x + 0.5, y: -60, z: 0.5 };
-  const model = 'test-model';
-  for (const [changes, failure] of [
-    [{}, null],
-    [{ status: 'criteria_unmet' }, /agent reports criteria_met/],
-    [{ withdrawMet: false }, /agent verified withdraw independently/],
-    [{ craftMet: false }, /agent verified craft independently/],
-    [{ oakLogs: 19 }, /server chest lost exactly four cobblestone/],
-    [{ leftoverStone: 0 }, /server inventory holds the crafted pickaxe and one cobblestone/],
-    [{ mode: 'agent' }, /agent handed back manual control/],
-    [{ stopping: true }, /agent handed back manual control/],
-  ]) {
-    const {
-      status = 'criteria_met',
-      withdrawMet = true,
-      craftMet = true,
-      oakLogs = 20,
-      leftoverStone = 1,
-      mode = 'manual',
-      stopping = false,
-    } = changes;
-    const world = fakeWorld({ start });
-    const deps = fakeDeps(world, {
-      runAgent: async (_adapter, goal, options) => {
-        assert.match(goal, /Withdraw exactly four cobblestone.*Craft one stone pickaxe/);
-        assert.equal(options.withdrawLimit, 4);
-        assert.equal(options.model, model);
-        assert.equal(options.modelTimeout, 120);
-        assert.equal(options.fetchImpl, undefined);
-        assert.deepEqual(options.criteria, {
-          withdraw: { item: 'cobblestone', count: 1 },
-          craft: { item: 'stone_pickaxe', count: 1 },
-        });
-        world.chest.find((item) => item.id === 'minecraft:cobblestone').count = 1;
-        world.chest.find((item) => item.id === 'minecraft:oak_log').count = oakLogs;
-        world.inventory = [{ id: 'minecraft:stone_pickaxe', count: 1 }];
-        if (leftoverStone) world.inventory.push({ id: 'minecraft:cobblestone', count: leftoverStone });
-        world.mode = mode;
-        world.stopping = stopping;
-        world.job = { status: 'completed' };
-        return { status, verification: { checks: { withdraw: { met: withdrawMet }, craft: { met: craftMet } } } };
-      },
-    });
-    const record = await runScenario(scenario, env(world, deps, { model }));
-    assert.equal(record.status, failure ? 'fail' : 'pass', record.reason);
-    if (failure) assert.match(record.reason, failure);
-  }
-});
+for (const limited of [true, false])
+  test(`${limited ? 'limited' : 'withdraw'}-craft-model requires both criteria, matching server reads, and manual control`, async () => {
+    const scenario = byId(limited ? 'limited-craft-model' : 'withdraw-craft-model');
+    const start = { x: laneOrigin(scenario.lane).x + 0.5, y: -60, z: 0.5 };
+    const model = 'test-model';
+    for (const [changes, failure] of [
+      [{}, null],
+      [{ status: 'criteria_unmet' }, /agent reports criteria_met/],
+      [{ withdrawMet: false }, /agent verified withdraw independently/],
+      [{ craftMet: false }, /agent verified craft independently/],
+      [{ oakLogs: 19 }, /server chest lost exactly four cobblestone/],
+      [{ leftoverStone: 0 }, /server inventory holds the crafted pickaxe and one cobblestone/],
+      [{ mode: 'agent' }, /agent handed back manual control/],
+      [{ stopping: true }, /agent handed back manual control/],
+    ]) {
+      const {
+        status = 'criteria_met',
+        withdrawMet = true,
+        craftMet = true,
+        oakLogs = 20,
+        leftoverStone = 1,
+        mode = 'manual',
+        stopping = false,
+      } = changes;
+      const world = fakeWorld({ start });
+      const deps = fakeDeps(world, {
+        runAgent: async (_adapter, goal, options) => {
+          assert.match(goal, /Withdraw exactly four cobblestone.*Craft one stone pickaxe/);
+          assert.equal(options.withdrawLimit, limited ? 4 : undefined);
+          assert.equal(options.allowActions, limited ? 'withdraw,craft' : undefined);
+          assert.equal(options.model, model);
+          assert.equal(options.modelTimeout, 120);
+          assert.equal(options.fetchImpl, undefined);
+          assert.deepEqual(options.criteria, {
+            withdraw: { item: 'cobblestone', count: 1 },
+            craft: { item: 'stone_pickaxe', count: 1 },
+          });
+          world.chest.find((item) => item.id === 'minecraft:cobblestone').count = 1;
+          world.chest.find((item) => item.id === 'minecraft:oak_log').count = oakLogs;
+          world.inventory = [{ id: 'minecraft:stone_pickaxe', count: 1 }];
+          if (leftoverStone) world.inventory.push({ id: 'minecraft:cobblestone', count: leftoverStone });
+          world.mode = mode;
+          world.stopping = stopping;
+          world.job = { status: 'completed' };
+          return { status, verification: { checks: { withdraw: { met: withdrawMet }, craft: { met: craftMet } } } };
+        },
+      });
+      const record = await runScenario(scenario, env(world, deps, { model }));
+      assert.equal(record.status, failure ? 'fail' : 'pass', record.reason);
+      if (failure) assert.match(record.reason, failure);
+    }
+  });
 
 test('a --model run inside a Boat check is recorded as a pre-check, never as real-model evidence', async () => {
   const argv = ['--scenario', 'withdraw-craft-model', '--accept-eula', '--model', 'qwen3:1.7b'];
