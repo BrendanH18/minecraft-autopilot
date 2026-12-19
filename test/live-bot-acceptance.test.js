@@ -474,11 +474,14 @@ test('each surveyed forest has a separate normal world, never the flat suite or 
       assert.ok(placed.every((c) => c.endsWith(' keep')));
       const points = [...site.plot, ...site.cells.map((c) => c.point)];
       assert.equal(new Set(points.map((p) => JSON.stringify(p))).size, points.length);
-      assert.ok(
-        ![...site.fixture, ...site.prepare].some(
-          (c) => c.startsWith('fill ') || /^setblock \S+ \S+ \S+ minecraft:oak_/.test(c),
-        ),
+      assert.deepEqual(
+        [...site.fixture, ...site.prepare].filter((c) => c.startsWith('fill ')),
+        [site.points.chest, site.points.near].map(({ x, y, z }) => {
+          const position = `${x} ${y} ${z}`;
+          return `fill ${position} ${position} air replace minecraft:short_grass`;
+        }),
       );
+      assert.ok(placed.every((c) => / minecraft:(chest|barrel)/.test(c)));
       assert.ok(site.args.includes('--protect'));
     }
     for (const other of ['task-logs', ...names.filter((n) => n !== id)])

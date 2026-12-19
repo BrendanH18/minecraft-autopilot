@@ -578,6 +578,9 @@ function forestPlan({ home, chest, near, min, max, top }, bot, goal) {
     prepare: [
       `clear ${bot}`,
       `tp ${bot} ${pos(start)}`,
+      // Player placement can replace short grass. setblock keep needs air.
+      // Only clear that vegetation on the two storage cells, never the trees.
+      ...[chest, near].map((p) => `fill ${pos(p)} ${pos(p)} air replace minecraft:short_grass`),
       `setblock ${pos(chest)} minecraft:chest{Items:[${chestItems}]} keep`,
       `setblock ${pos(near)} minecraft:barrel keep`,
       `give ${bot} minecraft:iron_axe 1`,
