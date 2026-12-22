@@ -34,10 +34,12 @@ on:
           - release-candidate
   # Pull requests that change the mod, the CLI (the runner's agent and bridge
   # client reach nearly all of src/), the scenario runner, the server jar setup
-  # or this workflow run the --fast scenarios.
+  # or this workflow run the development client's fast, takeover and recovery suites.
   pull_request:
     paths:
       - '.github/workflows/fabric-acceptance.yml'
+      - '.github/actions/setup-ci/**'
+      - '.npmrc'
       - 'mod/**'
       - 'src/**'
       - 'scripts/live-bot-acceptance.js'
@@ -57,7 +59,7 @@ concurrency:
 
 jobs:
   fabric-acceptance:
-    name: fabric-acceptance (${{ matrix.suite }})
+    name: fabric-acceptance (${{ matrix.suite }}${{ matrix.part && format(' {0}/{1}', matrix.part, matrix.total) || '' }})
     runs-on: ubuntu-24.04
     outputs:
       evidence-artifact-id: ${{ steps.evidence.outputs.artifact-id }}
@@ -68,16 +70,23 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # Pull requests run fast, explicit suites run alone, and the weekly run runs all three.
-        suite: ${{ fromJSON(github.event_name == 'pull_request' && '["fast"]' || inputs.suite && format('[{0}]', toJSON(inputs.suite)) || '["fast","takeover","packaged"]') }}
+        # Split only PRs. The weekly run exercises the intact suites, and a candidate still
+        # runs every packaged suite against one ZIP in one job.
+        include: >-
+          ${{ fromJSON(!inputs.suite && github.event_name == 'pull_request' &&
+            '[{"suite":"fast","part":1,"total":3},
+              {"suite":"fast","part":2,"total":3},
+              {"suite":"fast","part":3,"total":3},
+              {"suite":"takeover","part":1,"total":2},
+              {"suite":"takeover","part":2,"total":2},
+              {"suite":"recovery"}]'
+            || inputs.suite && format('[{{"suite":{0}}}]', toJSON(inputs.suite))
+            || '[{"suite":"fast"},{"suite":"takeover"},{"suite":"packaged"}]') }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        with:
-          node-version: 22
-          cache: npm
+      - uses: ./.github/actions/setup-ci
       - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with:
           distribution: temurin
@@ -94,26 +103,26 @@ jobs:
             fabric-acceptance-${{ runner.os }}-${{ runner.arch }}-
       - name: Install Xvfb, Mesa and xdotool
         run: |
-          sudo apt-get update -qq
-          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends \
+          sfw sudo apt-get update -qq
+          sfw sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends \
             xvfb xauth libgl1-mesa-dri libgl1 libglx-mesa0 libegl1 xdotool
-      - run: npm ci
       - name: Prepare the mod, the server jar and the client assets
         env:
           SUITE: ${{ matrix.suite }}
         run: |
-          node scripts/setup-mod.js --allow-downloads
-          node scripts/gradle.js build --allow-downloads
-          node scripts/package-mod.js --allow-downloads
-          node scripts/gradle.js downloadAssets --allow-downloads
+          sfw node scripts/setup-mod.js --allow-downloads
+          tasks=(build downloadAssets)
           # Fabric Loader production mode also needs the intermediary jar.
           if [[ "$SUITE" == packaged* || "$SUITE" == release-candidate ]]; then
-            node scripts/gradle.js prepareProductionClient --allow-downloads
+            tasks+=(prepareProductionClient)
           fi
+          sfw node scripts/gradle.js "${tasks[@]}" --allow-downloads
+          sfw node scripts/package-mod.js --allow-downloads
       - name: Run the ${{ matrix.suite }} scenarios
         id: acceptance
         env:
           SUITE: ${{ matrix.suite }}
+          SHARD: ${{ matrix.part && format('{0}/{1}', matrix.part, matrix.total) || '' }}
         run: |
           run_suite() {
             xvfb-run -a -s "-screen 0 854x480x24 -nolisten tcp" \
@@ -122,10 +131,11 @@ jobs:
           run_packaged_suite() {
             run_suite --packaged "--$1" --out ".runtime/live-acceptance/$1-results.json"
           }
+          args=()
+          if [[ -n "$SHARD" ]]; then args+=(--shard "$SHARD"); fi
           case "$SUITE" in
-            # The development-client suites also run the experimental (smelt) scenarios; the packaged ones do not.
-            fast) run_suite --fast --experimental ;;
-            takeover) run_suite --takeover --experimental ;;
+            fast|takeover) run_suite "--$SUITE" --experimental "${args[@]}" ;;
+            recovery) run_suite --recovery ;;
             packaged) run_packaged_suite fast ;;
             packaged-takeover) run_packaged_suite takeover ;;
             packaged-recovery) run_packaged_suite recovery ;;
@@ -171,7 +181,7 @@ jobs:
         if: ${{ !cancelled() && steps.acceptance.outcome != 'skipped' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: fabric-acceptance-${{ matrix.suite }}${{ env.ARTIFACT_SUFFIX }}
+          name: fabric-acceptance-${{ matrix.suite }}${{ matrix.part && format('-{0}', matrix.part) || '' }}${{ env.ARTIFACT_SUFFIX }}
           path: |
             .runtime/live-acceptance/*-results.json
             .runtime/live-acceptance/review.json

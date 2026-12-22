@@ -185,6 +185,15 @@ Single-player automation needs the game running, unpaused, and the computer awak
 
 **November reliability changes** have automated regression scenarios for bot mining-timeout recovery and takeover during recovery, combined gather-and-store verification without duplicate quotas, refreshed storage baselines/final contents, failure to inspect storage, and handoff during storage opening. The planner refreshes known storage before its baseline and final deposit check; ordinary observations remain cached and carry read timestamps. Full Fabric controller/game behavior and these new failure scenarios still require the current packaged candidate's live acceptance in [RELEASE.md](RELEASE.md).
 
+**Parallel acceptance pre-checks (22 December 2026).** On `48349d6` with
+the sharding changes, Boat ran Minecraft 1.21.1 with Node 22.23.5, Java 21
+and no model. Mineflayer 4.39.0 passed all three cases in fast shard
+`1/25`. The Fabric development client passed all four in fast shard `2/25`
+and all three in takeover shard `1/24`, including F8 and lease expiry during
+a build. These small samples included experimental actions. The [pull
+request jobs](LIVE-ACCEPTANCE.md#pull-request-checks) use larger groups.
+Packaged and authenticated release checks remain open.
+
 **Frozen baseline (12 December 2026).** Before adding player chores, a clean
 build of `e9793a5a8e02ed93d8bb922fec092a77edb4333e` passed
 `acceptance review-candidate` with no warnings. The bot passed all 50
@@ -385,7 +394,7 @@ changes in #113, #115 and #116, Boat runs of the development client passed 42 of
 They include the collection-recovery scenarios, `stuck-water`, `stuck-enclosure`,
 `inventory-full-collect`, `tool-loss-collect`, `f8-goto-stuck`,
 `menu-storage-close` and `menu-storage-close-withdraw`. The five long-running
-offline bot scenarios that CI's `bot-acceptance` leaves out (the three
+offline bot scenarios that the fast suite leaves out (the three
 `recovery-*` pits, `eat-timeout` and `eat-retreat-timeout`) also passed. No bugs
 turned up. These are pre-checks, not release evidence: the packaged Fabric and
 bot review boxes in [RELEASE.md](RELEASE.md) stay open.
@@ -775,6 +784,25 @@ The next milestone is **validated everyday use**. The [roadmap](ROADMAP.md) sets
 2. **Microsoft-authenticated multiplayer handoff.** Record UUID and inventory in the normal client, disconnect, connect the bot, perform a bounded task, disconnect the bot, then reconnect the normal client. Verify the same UUID and server-side inventory, and confirm both clients were never connected simultaneously.
 3. **Remaining gameplay coverage.** Validate cobblestone collection with a pickaxe, hostile-mob observations, and release on dimension change. Include partial collection recovery in a pit for both backends. The collection recovery changes have Node regression coverage but still need fresh live gameplay validation.
 
-CI runs on GitHub-hosted standard runners (`ubuntu-24.04`) for pushes to `main`, pull requests, a weekly schedule, and manual dispatch. The Node job runs actionlint on the workflows, the Biome lint, the syntax check, then removes the planner package's `node_modules` link and runs the core tests and the simulation smoke check, so the core is checked without the planners. The `planners` job runs `npm run test:planners`. The mod job caches `.gradle-user/` and `.deps/`, builds once with `--allow-downloads` (the build includes the Spotless Java format check), then rebuilds from a clean output with the offline `npm run build:mod` and runs `npm run verify:mod`, so a build step that would need an implicit download fails CI. The weekly run skips the mod cache to catch broken upstream downloads. Successful mod jobs on pushes to `main`, the weekly schedule, and manual runs upload the offline-built `dist/` as the `minecraft-agent-installation` artifact, kept for 7 days; pull requests build and verify it without uploading. Dependabot proposes grouped weekly updates for npm, the Gradle build in `mod/`, and GitHub Actions; the Baritone and Fabric API jars pinned by hash in `scripts/` are updated by hand. The [v0.1 release checklist](RELEASE.md) tracks shipping scope, live acceptance checks, and how to publish the verified archive.
+## Continuous integration
 
-The optional **Fabric acceptance** workflow runs the headless Fabric client under Xvfb on `ubuntu-24.04`. On pull requests that touch the mod, the CLI or the runner, it runs `--fast`. The `fast`, `takeover` and `packaged` suites run weekly and are also available on demand. Select `packaged-takeover` on a manual run to exercise the takeover suite against the release ZIP. Each job uploads `results.json`, the server log and the client log for seven days. Fabric results are headless pre-checks for the keyboard sessions. See [Packaged jars](LIVE-ACCEPTANCE.md#packaged-jars).
+[CI](../.github/workflows/ci.yml) runs on GitHub-hosted standard `ubuntu-24.04` runners for pushes to `main`, pull requests, a weekly schedule and manual dispatch. The three required checks cover the following work.
+
+| Check | What must pass |
+| --- | --- |
+| `node` | `quality` runs actionlint, Biome, the syntax check and the demo smoke. Two `core-tests` jobs split `npm test`. The demo and both test jobs remove the planner workspace link first. |
+| `planners` | Three `planner-tests` jobs split `npm run test:planners` with the workspace installed. |
+| `mod` | Gradle runs Spotless and the Java tests, then the job packages the mod. It cleans the outputs, repeats the build offline with `npm run build:mod`, runs `npm run verify:mod` and compares the jar checksums from both builds. |
+
+The required `node` and `planners` jobs fail if a prerequisite fails, is cancelled or is skipped. Open the individual job for details. Node divides each suite by test file. To repeat a shard on Node 22, set `NODE_OPTIONS` for just that command. Omit it for the full suite.
+
+```sh
+NODE_OPTIONS=--test-shard=2/3 npm run test:planners
+NODE_OPTIONS=--test-shard=1/2 npm test
+```
+
+The shared [CI setup](../.github/actions/setup-ci/action.yml) uses Socket Firewall for npm downloads. Gradle, apt and direct downloads are outside Socket Firewall Free's coverage. The mod job reuses one Gradle daemon only within the job and stops it before saving caches. The weekly build skips the mod cache to catch broken upstream downloads. Successful builds outside pull requests upload the offline `dist/` as `minecraft-agent-installation` for seven days.
+
+[Live checks](LIVE-ACCEPTANCE.md#pull-request-checks) use independent Minecraft servers. Weekly runs also exercise the intact Bot fast suite and Fabric fast, takeover and packaged suites. Manual `packaged-takeover` runs exercise the release ZIP. Fabric results are headless pre-checks for the keyboard sessions. See [Packaged jars](LIVE-ACCEPTANCE.md#packaged-jars).
+
+Dependabot proposes grouped weekly updates for npm, Gradle and GitHub Actions. Update the Baritone and Fabric API jar pins in `src/bundle.js` by hand. The [v0.1 release checklist](RELEASE.md) tracks shipping scope, live acceptance checks and publication.

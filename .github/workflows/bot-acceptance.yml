@@ -26,6 +26,8 @@ on:
   pull_request:
     paths:
       - '.github/workflows/bot-acceptance.yml'
+      - '.github/actions/setup-ci/**'
+      - '.npmrc'
       - 'src/**'
       - 'scripts/live-bot-acceptance.js'
       - 'scripts/live-acceptance/**'
@@ -40,9 +42,25 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: bot-acceptance-${{ github.event_name }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   bot-acceptance:
+    name: bot-acceptance${{ matrix.part && format(' ({0} {1}/{2})', matrix.suite, matrix.part, matrix.total) || matrix.suite == 'recovery' && ' (recovery)' || '' }}
     runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        # Manual, weekly and candidate runs still produce one complete report.
+        include: >-
+          ${{ fromJSON(!inputs.suite && github.event_name == 'pull_request' &&
+            '[{"suite":"fast","part":1,"total":3},
+              {"suite":"fast","part":2,"total":3},
+              {"suite":"fast","part":3,"total":3},
+              {"suite":"recovery"}]'
+            || format('[{{"suite":{0}}}]', toJSON(inputs.suite || 'fast'))) }}
     outputs:
       evidence-artifact-id: ${{ steps.evidence.outputs.artifact-id }}
     # Full runs budget 15 minutes for Loom, 40 for gameplay, and 3 for shutdown, plus setup and upload.
@@ -51,10 +69,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        with:
-          node-version: 22
-          cache: npm
+      - uses: ./.github/actions/setup-ci
       - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with:
           distribution: temurin
@@ -73,19 +88,22 @@ jobs:
           key: mod-deps-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('mod/*.gradle', 'mod/gradle.properties', 'mod/gradle/wrapper/gradle-wrapper.properties', 'scripts/setup-mod.js', 'scripts/package-mod.js') }}
           restore-keys: |
             mod-deps-${{ runner.os }}-${{ runner.arch }}-
-      - run: npm ci
       - name: Prepare the vanilla server jar through Loom
         timeout-minutes: ${{ inputs.suite == 'full' && 15 || 35 }}
         run: |
-          node scripts/setup-mod.js --allow-downloads
-          node scripts/gradle.js help --allow-downloads
+          sfw node scripts/setup-mod.js --allow-downloads
+          sfw node scripts/gradle.js help --allow-downloads
       - name: Run offline bot scenarios
         id: acceptance
         env:
-          SUITE: ${{ inputs.suite || 'fast' }}
+          SUITE: ${{ matrix.suite }}
+          SHARD: ${{ matrix.part && format('{0}/{1}', matrix.part, matrix.total) || '' }}
         run: |
+          args=()
+          if [[ -n "$SHARD" ]]; then args+=(--shard "$SHARD"); fi
           case "$SUITE" in
-            fast) npm run acceptance:bot -- --accept-eula --fast --experimental ;;
+            fast) npm run acceptance:bot -- --accept-eula --fast --experimental "${args[@]}" ;;
+            recovery) npm run acceptance:bot -- --accept-eula --recovery ;;
             # Signal the runner directly so it can write partial results before the job deadline.
             full) timeout --foreground --signal=INT --kill-after=3m 40m node scripts/live-bot-acceptance.js --accept-eula --all ;;
             *) exit 2 ;;
@@ -109,7 +127,7 @@ jobs:
         if: ${{ !cancelled() && steps.acceptance.outcome != 'skipped' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: bot-acceptance${{ github.run_attempt != '1' && format('-attempt-{0}', github.run_attempt) || '' }}
+          name: bot-acceptance${{ matrix.part && format('-fast-{0}', matrix.part) || matrix.suite == 'recovery' && '-recovery' || '' }}${{ github.run_attempt != '1' && format('-attempt-{0}', github.run_attempt) || '' }}
           path: |
             .runtime/live-acceptance/run-*/results.json
             .runtime/live-acceptance/run-*/review.json
