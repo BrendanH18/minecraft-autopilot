@@ -8,7 +8,7 @@
 
 ## Requirements
 
-- Node.js 22.12+ with dependencies already installed (`npm ci` was run earlier).
+- Node.js 22.12+ with dependencies already installed (`sfw npm ci` was run earlier).
 - A full Java 21 JDK on `PATH`, or `--java PATH`.
 - The vanilla server jar that Loom caches during the mod build: `.gradle-user/caches/fabric-loom/1.21.1/minecraft-server.jar` (or `--server-jar PATH`). Build the mod once as described in the [development guide](DEVELOPMENT.md#setup-from-a-fresh-clone).
 - A free local port (default 25566).
@@ -28,7 +28,8 @@ node scripts/live-bot-acceptance.js --accept-eula --scenario stale-removal-model
 node scripts/live-bot-acceptance.js --accept-eula --scenario withdraw-craft-model --model YOUR_LOCAL_MODEL [--no-thinking]
 ```
 
-Choose one of `--scenario ID` (repeatable), `--all`, or `--fast`. The fast preset
+Choose one of `--scenario ID` (repeatable), `--all`, `--fast`, `--recovery` or
+`--takeover` (Fabric only). The fast preset
 runs offline collection, storage, withdrawal, crafting, dimension-change, low-health
 retreat and full-inventory scenarios. It omits the long-running scenarios (the three pit
 recovery scenarios, `eat-timeout` and `eat-retreat-timeout`) and scenarios that require a
@@ -59,15 +60,42 @@ mining deadline; `eat-timeout` and `eat-retreat-timeout` take about 30 and 20
 seconds on the bot and about 1 and 1.5 minutes on Fabric. See the
 [observed results](DEVELOPMENT.md#validation).
 
-The [Bot acceptance workflow](../.github/workflows/bot-acceptance.yml) runs
-`--fast --experimental` weekly on a GitHub-hosted `ubuntu-24.04` runner, and on pull requests
-that change `src/`, the scenario runner (`scripts/live-bot-acceptance.js`,
-`scripts/live-acceptance/`), the server jar setup (including the `mod/` Gradle files), the npm dependencies or the
-workflow itself. `--fast` leaves out the five long-running scenarios: the
-three `recovery-*` pits, `eat-timeout` and `eat-retreat-timeout`. To run it on demand, select **Bot
-acceptance** in GitHub Actions and choose **Run workflow**. Download the
-`bot-acceptance` artifact to review `results.json` and `server.out`. The artifact
-is kept for seven days, including when a scenario fails and produces evidence.
+## Pull request checks
+
+The [Bot](../.github/workflows/bot-acceptance.yml) and [Fabric](../.github/workflows/fabric-acceptance.yml)
+workflows run for changes to `src/`, the live runner, the server setup, npm dependencies,
+shared CI setup or the respective workflow. Fabric also runs for changes anywhere in `mod/`.
+Each job gets its own GitHub-hosted `ubuntu-24.04` runner, server and disposable world.
+
+| Backend | Suite | Parallel jobs | Artifact names |
+| --- | --- | ---: | --- |
+| Bot | `--fast --experimental` | 2 | `bot-acceptance-fast-1` and `-2` |
+| Bot | `--recovery` | 1 | `bot-acceptance-recovery` |
+| Fabric development client | `--fast --experimental` | 3 | `fabric-acceptance-fast-1` through `-3` |
+| Fabric development client | `--takeover --experimental` | 2 | `fabric-acceptance-takeover-1` and `-2` |
+| Fabric development client | `--recovery` | 1 | `fabric-acceptance-recovery` |
+
+The recovery jobs exercise the three pit cases, `eat-timeout` and `eat-retreat-timeout`.
+The Fabric takeover jobs use Xvfb and xdotool for F8, menus, cancellation, expiry and
+other interruptions. One failure leaves the other jobs running. Each job retains
+`results.json`, `server.out` and any Fabric `client.out` for seven days. Reruns append
+`-attempt-N` to the artifact name. A new push cancels superseded checks on that pull request.
+
+Use `--shard N/M` to reproduce a single fast or takeover job on the same commit.
+The runner selects the backend and suite first, then takes every Mth scenario
+starting with N (counting from 1). Include `--experimental` to match the jobs above.
+For example, inspect the second Bot job without starting a server or repeat the
+first Fabric takeover job in Boat.
+
+```sh
+npm run acceptance:bot -- --fast --experimental --shard 2/2 --dry-run --json
+scripts/boat-check.sh --fetch .runtime/live-acceptance -- npm run acceptance:fabric -- --accept-eula --takeover --experimental --shard 1/2
+```
+
+Weekly and manual runs keep their complete suites. To run Bot checks on demand,
+select **Bot acceptance** and **Run workflow**. The default fast run produces one
+`bot-acceptance` artifact. Packaged runs and full candidate reviews always use
+unsharded reports.
 
 ## Prechecking a release candidate
 
@@ -573,8 +601,8 @@ candidate's `BUILD.json`. The
 `bot-acceptance` artifact contains `results.json`, `server/server.out`, and
 `review.json`, which groups the results by release gate and reports whether
 every offline scenario passed. Download it within seven days. Reruns add an
-`-attempt-N` suffix. The default manual suite, pull requests, and weekly runs use
-`--fast`. The full suite runs `--all` without a model, so the real-model
+`-attempt-N` suffix. The default manual suite and weekly runs use
+`--fast --experimental`. The full suite runs `--all` without a model, so the real-model
 scenarios still need a separate run.
 
 Use the archive's `sourceCommit` from `dist/BUILD.json` to review one or more

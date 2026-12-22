@@ -425,6 +425,56 @@ test('--recovery selects the five pit and eating scenarios independently of the 
   assert.throws(() => parseOptions([...packaged, '--recovery', '--scenario', 'recovery-stop']), /Choose only one/);
 });
 
+for (const backend of ['bot', 'fabric']) {
+  test(`the ${backend} PR jobs cover every offline fast, recovery and applicable takeover scenario exactly once`, async () => {
+    // Exercise the actual matrix, so removing a part or changing its denominator cannot silently drop coverage.
+    const workflow = await readFile(new URL(`../.github/workflows/${backend}-acceptance.yml`, import.meta.url), 'utf8');
+    const matrix = workflow.match(/github\.event_name == 'pull_request' &&\s*'(\[.*?\])'/s);
+    assert.ok(matrix, 'expected a PR acceptance matrix');
+    const jobs = JSON.parse(matrix[1]);
+    const presets = backend === 'bot' ? ['fast', 'recovery'] : ['fast', 'takeover', 'recovery'];
+    const args = (suite) => ['--backend', backend, `--${suite}`, ...(suite === 'recovery' ? [] : ['--experimental'])];
+    const expected = presets.flatMap((suite) => parseOptions(args(suite)).scenarios.map(({ id }) => id));
+    const actual = [];
+    for (const { suite, part, total } of jobs) {
+      const flags = args(suite);
+      if (part) flags.push('--shard', `${part}/${total}`);
+      const plan = buildPlan(parseOptions([...flags, '--dry-run']));
+      assert.ok(plan.scenarios.length > 0);
+      assert.ok(plan.scenarios.every((scenario) => !scenario.willSkip && !scenario.requiresModel));
+      if (part) {
+        assert.equal(plan.shard, `${part}/${total}`);
+        assert.ok(formatPlan(plan).includes(`Shard: ${plan.shard}`));
+      }
+      actual.push(...plan.scenarios.map(({ id }) => id));
+    }
+    assert.equal(new Set(actual).size, actual.length);
+    assert.deepEqual(actual.sort(), expected.sort());
+  });
+}
+
+test('shards keep suite order, balance uneven selections and never split release-candidate runs', () => {
+  const ids = (...args) => parseOptions(['--fast', ...args]).scenarios.map(({ id }) => id);
+  const all = ids();
+  assert.deepEqual(ids('--shard', '1/1'), all);
+  assert.deepEqual(
+    ids('--shard', '2/3'),
+    all.filter((_, index) => index % 3 === 1),
+  );
+  assert.deepEqual(ids('--shard', `${all.length}/${all.length}`), [all.at(-1)]);
+  for (const bad of ['', '1', '1/0', '0/1', '2/1', '-1/2', '1.5/2', '1/2/3', '01/3', `1/${all.length + 1}`])
+    assert.throws(() => ids('--shard', bad), /--shard/);
+  for (const flags of [
+    ['--dry-run'],
+    ['--all'],
+    ['--recovery'],
+    ['--scenario', 'withdraw'],
+    ['--backend', 'fabric', '--packaged', '--fast'],
+    ['--backend', 'fabric', '--packaged', '--takeover'],
+  ])
+    assert.throws(() => parseOptions([...flags, '--shard', '1/2']), /--shard/);
+});
+
 test('preflight refuses without --accept-eula, the cached jar, or Java 21, pointing to DEVELOPMENT.md', () => {
   const java = (version) => () => ({
     status: 0,
@@ -3009,6 +3059,29 @@ test('a live selection with no completed checks returns an unsuccessful exit sta
   const deps = fakeDeps(world);
   assert.equal(await main(['--scenario', 'stale-removal-model', '--accept-eula'], deps), 1);
   assert.deepEqual(deps.calls.results.value.summary, { pass: 0, fail: 0, skipped: 1, error: null });
+});
+
+test('a failed shard exits unsuccessfully and reports only its assigned scenarios', async () => {
+  const world = fakeWorld();
+  const deps = fakeDeps(world);
+  world.console.command = async () => {
+    throw new Error('World setup failed.');
+  };
+  const flags = ['--fast', '--experimental', '--accept-eula'];
+  const expected = parseOptions(flags)
+    .scenarios.filter((_, index) => index % 3 === 1)
+    .map(({ id }) => id);
+  assert.equal(await main([...flags, '--shard', '2/3'], deps), 1);
+  const { value } = deps.calls.results;
+  assert.equal(value.options.shard, '2/3');
+  assert.deepEqual(value.options.scenarios, expected);
+  assert.deepEqual(
+    value.scenarios.map(({ id }) => id),
+    expected,
+  );
+  assert.equal(value.summary.skipped, expected.length);
+  assert.equal(value.error, 'World setup failed.');
+  assert.equal(deps.calls.serverStops, 1);
 });
 
 test('candidate evidence hashes the prepared server jar and checks the source again after cleanup', async () => {

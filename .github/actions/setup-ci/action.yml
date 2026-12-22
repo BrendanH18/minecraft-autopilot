@@ -1,0 +1,32 @@
+name: Set up CI dependencies
+description: Use the same Node version, Socket Firewall and lockfile in every job.
+inputs:
+  install:
+    description: Restore the npm cache and install the full project from the lockfile.
+    default: 'true'
+runs:
+  using: composite
+  steps:
+    - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+      with:
+        node-version: 22
+        # setup-node reads the project cache path from .npmrc.
+        cache: ${{ inputs.install == 'true' && 'npm' || '' }}
+    - name: Bootstrap Socket Firewall
+      shell: bash
+      # Pin the firewall itself so cold parallel runners need no latest-release API lookup.
+      env:
+        SFW_VERSION: 1.16.1
+        SFW_SHA256: 302353af088475ef0aa85afaffe67ef42bd564c437208c92c6a753bc3c4c901d
+      run: |
+        mkdir -p "$RUNNER_TEMP/socket"
+        binary="$RUNNER_TEMP/socket/sfw"
+        curl -fsSL --retry 3 -o "$binary" "https://github.com/SocketDev/sfw-free/releases/download/v${SFW_VERSION}/sfw-free-linux-x86_64"
+        echo "$SFW_SHA256  $binary" | sha256sum --check --strict
+        chmod +x "$binary"
+        "$binary" --version
+        echo "$RUNNER_TEMP/socket" >> "$GITHUB_PATH"
+        echo 'Socket Firewall Free covers public npm downloads. Gradle, apt and direct downloads are outside its coverage.'
+    - if: inputs.install == 'true'
+      shell: bash
+      run: sfw npm ci --prefer-offline

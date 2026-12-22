@@ -139,11 +139,12 @@ const PACKAGED_FABRIC = {
 };
 const USAGE = `Usage: node scripts/live-bot-acceptance.js (--scenario <id> ... | (--all | --fast | --takeover | --recovery) [--experimental]) [--accept-eula] [--server-jar <path>] [--dry-run [--json]]
   [--backend bot|fabric [--packaged [--archive <zip>]]] [--keep-server] [--port N] [--out <file>] [--account NAME] [--java <path>]
-  [--model NAME [--ollama URL] [--no-thinking] [--model-timeout SECONDS]]
+  [--shard N/M] [--model NAME [--ollama URL] [--no-thinking] [--model-timeout SECONDS]]
 --model-timeout (default 120, as for mc-agent agent) bounds each model decision; a CPU-only model may need more.
 --fast runs offline scenarios without the long-running ones (pit recovery, eat-timeout, eat-retreat-timeout)
   or the takeover scenarios.
 --recovery runs the three pit recovery scenarios, the eating timeout and the retreat timeout.
+--shard N/M runs part N of M of a non-packaged --fast or --takeover suite, counting from 1.
 --experimental adds a suite's scenarios for experimental actions (smelt, build, task). Without it a suite leaves them out, as the
   release candidate workflow and its reviews do; --scenario runs any of them by name.
 --backend fabric starts a fresh Fabric development client per scenario instead of the bot (npm run acceptance:fabric);
@@ -172,6 +173,7 @@ export function parseOptions(argv, env = process.env) {
       takeover: { type: 'boolean' },
       recovery: { type: 'boolean' },
       experimental: { type: 'boolean' },
+      shard: { type: 'string' },
       backend: { type: 'string' },
       packaged: { type: 'boolean' },
       archive: { type: 'string' },
@@ -233,7 +235,7 @@ export function parseOptions(argv, env = process.env) {
   }
   if (!values.help && !selections.length && !values['dry-run'])
     throw new Error(`Choose --scenario <id> (repeatable), --all, --fast, --takeover, or --recovery.\n${USAGE}`);
-  const selected = scenarios.filter((scenario) => {
+  let selected = scenarios.filter((scenario) => {
     // Suites share one flat world. Each surveyed forest needs its own seed and terrain.
     if (scenario.world && !values.scenario) return false;
     if (!runsOn(scenario, backend) || (scenario.packagedOnly && !values.packaged)) return false;
@@ -245,6 +247,15 @@ export function parseOptions(argv, env = process.env) {
   });
   if (selected.length > 1 && selected.some((scenario) => scenario.world))
     throw new Error('Run each generated forest on its own server with a single --scenario.');
+  if (values.shard !== undefined) {
+    if (values.packaged || !(values.fast || values.takeover))
+      throw new Error('--shard requires a non-packaged --fast or --takeover suite.');
+    const [part, total] = values.shard.split('/').map(Number);
+    if (!/^[1-9]\d*\/[1-9]\d*$/.test(values.shard) || part > total || total > selected.length)
+      throw new Error(`--shard must be N/M with 1 <= N <= M <= ${selected.length}.`);
+    // Distribute adjacent, similarly paced fixtures across runners. Each shard keeps the suite's order.
+    selected = selected.filter((_, index) => index % total === part - 1);
+  }
   return {
     help: !!values.help,
     dryRun: !!values['dry-run'],
@@ -252,6 +263,7 @@ export function parseOptions(argv, env = process.env) {
     keepServer: !!values['keep-server'],
     acceptEula: !!values['accept-eula'],
     backend,
+    shard: values.shard,
     packaged: !!values.packaged,
     archive,
     port,
@@ -303,6 +315,7 @@ export function buildPlan(options) {
     serverCommand: `${options.java} -Xmx2G -jar server.jar nogui   (cwd ${where.server}; console on stdin, readiness on "Done (")`,
     worldSetup: WORLD_SETUP,
     backend: options.backend ?? 'bot',
+    ...(options.shard && { shard: options.shard }),
     ...(isPackaged(options) && {
       packaged: {
         archive: options.archive,
@@ -351,6 +364,7 @@ export function formatPlan(plan) {
   const backend = plan.packaged ? PACKAGED_FABRIC : BACKENDS[fabric ? 'fabric' : 'bot'];
   const lines = [
     `${backend.title} plan (dry run; nothing is started)`,
+    ...(plan.shard ? [`Shard: ${plan.shard}`] : []),
     `Server: ${plan.serverCommand}`,
     `Jar: ${plan.serverJar}`,
     `Server log: ${plan.serverLog}`,
@@ -915,6 +929,7 @@ export async function runAcceptance(options, deps = defaultDeps, signal = new Ab
       ...worldFor(options),
     },
     options: {
+      ...(options.shard && { shard: options.shard }),
       port: options.port,
       account: options.account,
       keepServer: options.keepServer,

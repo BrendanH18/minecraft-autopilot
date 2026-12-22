@@ -50,5 +50,9 @@ npm test                         # from packages/planners
 node --test packages/planners/test/<name>.test.js
 ```
 
-The CI `planners` job runs them. The core `node` job runs `npm test` with this
-package's link removed.
+The required `planners` check covers every `planner-tests` job. Each job
+installs only this workspace and its dependencies with
+`sfw npm ci --prefer-offline --workspace @minecraft-autopilot/planners`.
+The core test jobs and demo remove this package's link first. See
+[Continuous integration](../../docs/DEVELOPMENT.md#continuous-integration)
+to repeat one test group.

@@ -32,12 +32,13 @@ spends one of the account's shared daily starts. How it works (snapshot, caches,
 stop and resume, keepalive, retries, settings) is in
 [Boat checks](docs/DEVELOPMENT.md#boat-checks).
 
-CI is the gate (owner decision, 2026-11-22). It runs the full check suite once,
-on the pushed commit: the CI `node` job runs actionlint, `npm run lint`,
-`npm run check`, `npm test` (without the planner package) and the demo smoke,
-the `planners` job runs `npm run test:planners`, and the `mod` job builds the mod
-(Gradle's `check`, so Spotless and the Java tests), packages it and runs
-`npm run verify:mod`. That covers every command in the CONTRIBUTING.md list, so
+CI is the gate (owner decision, 2026-11-22). The required `node` check covers
+`quality` (actionlint, Biome, syntax and demo smoke) and every `core-tests`
+shard. The core tests and demo run without the planner package. The required
+`planners` check covers every `planner-tests` shard. The `mod` job runs
+Spotless and the Java tests, builds and verifies the offline bundle and
+compares its jar checksums with the online build. Together these checks
+cover every command in the CONTRIBUTING.md list, so
 don't run the full `scripts/boat-check.sh` before handing work back.
 
 - While working, run targeted checks on Boat with
@@ -62,12 +63,11 @@ don't run the full `scripts/boat-check.sh` before handing work back.
   or just its failing test, on Boat with the script, fix it and push again.
   The full `scripts/boat-check.sh` (no command) is for reproducing CI failures
   and for checks CI doesn't run.
-- The Bot acceptance workflow runs the headless `--fast` scenarios on pull
-  requests that touch `src/`, the scenario runner or the server jar setup
-  (owner decision, 2026-11-22). It isn't a required check, so treat a failing
-  `bot-acceptance` run like a failing `node` or `mod` job: fix it before the
-  pull request merges. It leaves out the five long-running scenarios (the
-  three `recovery-*` pits, `eat-timeout` and `eat-retreat-timeout`); when a
+- Headless Bot and Fabric checks split `--fast --experimental` across runners
+  and run `--recovery` separately. Fabric also splits `--takeover --experimental`.
+  These are outside the ruleset. Treat a failing `bot-acceptance` run like a
+  failing `node` or `mod` job. The recovery suite includes the three
+  `recovery-*` pits, `eat-timeout` and `eat-retreat-timeout`. When a
   change affects recovery, cancel, stop, eating or retreat, run the affected
   ones on Boat before handing back:
   `scripts/boat-check.sh --fetch .runtime/live-acceptance -- npm run acceptance:bot -- --accept-eula --scenario <scenario>`
@@ -153,10 +153,11 @@ These cover the Mac-only exceptions above; everything else runs on Boat.
   applies it, offline through `scripts/gradle.js`. Gradle's `check`, and so
   `build` and the CI `mod` job, fails on unformatted Java.
 - actionlint (version pinned in `.github/workflows/ci.yml`) checks workflows in
-  the CI `node` job. Pin every action to a full commit SHA with a `# vX.Y.Z`
+  the CI `quality` job. Pin every external action to a full commit SHA with a `# vX.Y.Z`
   comment, and run jobs on GitHub-hosted standard runners (`ubuntu-24.04`).
-- The main ruleset requires the `node`, `planners` and `mod` CI jobs to pass. A new CI
-  job must be added to the ruleset's required checks to block merges.
+- The main ruleset requires the `node`, `planners` and `mod` CI jobs to pass.
+  The first two report the results of their prerequisites, including every
+  test shard. Inspect the failed prerequisite for the test output.
 
 ## Current implementation scope
 

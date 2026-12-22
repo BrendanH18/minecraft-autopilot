@@ -20,56 +20,101 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
-  node:
+  quality:
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
-          node-version: 22
-          # .npmrc points the npm cache at .npm-cache; setup-node reads it from npm config.
-          cache: npm
+          persist-credentials: false
+      - uses: ./.github/actions/setup-ci
       - name: Lint workflows
         env:
           ACTIONLINT_VERSION: 1.7.12
           ACTIONLINT_SHA256: 8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8
         run: |
           archive="actionlint_${ACTIONLINT_VERSION}_linux_amd64.tar.gz"
-          curl -fsSL -o "$RUNNER_TEMP/$archive" "https://github.com/rhysd/actionlint/releases/download/v${ACTIONLINT_VERSION}/$archive"
+          sfw curl -fsSL -o "$RUNNER_TEMP/$archive" "https://github.com/rhysd/actionlint/releases/download/v${ACTIONLINT_VERSION}/$archive"
           echo "$ACTIONLINT_SHA256  $RUNNER_TEMP/$archive" | sha256sum --check --strict
           tar -xzf "$RUNNER_TEMP/$archive" -C "$RUNNER_TEMP" actionlint
           "$RUNNER_TEMP/actionlint" -color
-      - run: npm ci
       - run: npm run lint
       - run: npm run check
-      # The core must work without the offline planners, so its tests and the smoke check run with the
-      # @minecraft-autopilot/planners workspace link removed. The planners job tests the package.
-      - name: Remove the planner package
-        run: rm node_modules/@minecraft-autopilot/planners
-      - run: npm test
+      # The demo and every core shard must work without the planner package.
+      - run: rm node_modules/@minecraft-autopilot/planners
       - run: npm start -- demo --smoke
 
-  planners:
+  core-tests:
     runs-on: ubuntu-24.04
     timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [1, 2]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
-          node-version: 22
-          cache: npm
-      - run: npm ci
+          persist-credentials: false
+      - uses: ./.github/actions/setup-ci
+      - run: rm node_modules/@minecraft-autopilot/planners
+      - run: npm test
+        env:
+          NODE_OPTIONS: --test-shard=${{ matrix.part }}/${{ strategy.job-total }}
+
+  # Keep the ruleset's check names stable. A failed, cancelled or skipped prerequisite
+  # must fail its required check instead of skipping it.
+  node:
+    needs: [quality, core-tests]
+    if: always()
+    runs-on: ubuntu-24.04
+    timeout-minutes: 2
+    steps:
+      - name: Require quality and every core shard
+        run: |
+          test "${{ needs.quality.result }}" = success
+          test "${{ needs.core-tests.result }}" = success
+
+  planner-tests:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [1, 2, 3, 4, 5]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup-ci
+        with:
+          install: 'false'
+      # Exercise real CLI processes with just the planner workspace and its declared dependencies.
+      - run: sfw npm ci --prefer-offline --workspace @minecraft-autopilot/planners
       - run: npm run test:planners
+        env:
+          NODE_OPTIONS: --test-shard=${{ matrix.part }}/${{ strategy.job-total }}
+
+  planners:
+    needs: planner-tests
+    if: always()
+    runs-on: ubuntu-24.04
+    timeout-minutes: 2
+    steps:
+      - name: Require every planner shard
+        run: test "${{ needs.planner-tests.result }}" = success
 
   mod:
     runs-on: ubuntu-24.04
     timeout-minutes: 40
+    env:
+      MCA_GRADLE_DAEMON: '1'
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
-          node-version: 22
+          persist-credentials: false
+      - uses: ./.github/actions/setup-ci
+        with:
+          install: 'false'
       - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with:
           distribution: temurin
@@ -88,12 +133,25 @@ jobs:
           key: mod-deps-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('mod/*.gradle', 'mod/gradle.properties', 'mod/gradle/wrapper/gradle-wrapper.properties', 'scripts/setup-mod.js', 'scripts/package-mod.js') }}
           restore-keys: |
             mod-deps-${{ runner.os }}-${{ runner.arch }}-
+      # Loom prepares these dependencies in the project, outside GRADLE_USER_HOME.
+      # Keep compiled project sources and Gradle task history out of the cache.
+      - name: Cache remapped Minecraft and mod dependencies
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        if: github.event_name != 'schedule'
+        with:
+          path: |
+            mod/.gradle/loom-cache/minecraftMaven
+            mod/.gradle/loom-cache/remapped_mods
+          key: loom-deps-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('mod/*.gradle', 'mod/gradle.properties', 'mod/gradle/wrapper/gradle-wrapper.properties', 'mod/src/main/resources/**', 'scripts/setup-mod.js', 'src/bundle.js') }}
       # CI opts into downloads explicitly; local builds stay offline by default.
       - name: Download dependencies and build
+        id: online
         run: |
-          node scripts/setup-mod.js --allow-downloads
-          node scripts/gradle.js build --allow-downloads
-          node scripts/package-mod.js --allow-downloads
+          sfw node scripts/setup-mod.js --allow-downloads
+          sfw node scripts/gradle.js build --allow-downloads
+          sfw node scripts/package-mod.js --allow-downloads
+          npm run verify:mod
+          cp dist/SHA256SUMS "$RUNNER_TEMP/online-SHA256SUMS"
       # Rebuild from a clean output with the everyday offline commands to check the
       # "no implicit downloads" rule: gradle.js passes --offline, and setup/package
       # fail instead of fetching if a pinned jar is missing.
@@ -103,6 +161,10 @@ jobs:
           node scripts/gradle.js clean
           npm run build:mod
           npm run verify:mod
+          diff -u "$RUNNER_TEMP/online-SHA256SUMS" dist/SHA256SUMS
+      - name: Stop the build daemon before saving caches
+        if: ${{ !cancelled() && steps.online.outcome != 'skipped' }}
+        run: node scripts/gradle.js --stop
       # Pull requests still build and verify the bundle but do not upload it, so a
       # full artifact quota cannot fail a PR. Other runs keep it for a week rather
       # than GitHub's 90-day default to keep the repository's artifact storage

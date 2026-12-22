@@ -1,4 +1,4 @@
-import test from 'node:test';
+import test, { describe } from 'node:test';
 import assert from 'node:assert/strict';
 import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
@@ -160,26 +160,29 @@ test('an emergency stop after gathering cannot trigger another acquire or a late
   assert.equal(harness.observe().mode, 'manual');
 });
 
-for (const [goal, settings] of [
-  ['replenish my stone tools', { station: '2,64,1' }],
-  ['make 16 charcoal', { station: '2,64,-1' }],
-  ['build a small storage shed', { at: '-5,64,0' }],
-  ['guard for 1 second', {}],
-])
-  test(`end to end through the authenticated bridge: ${goal}`, async (t) => {
-    const { adapter, driver } = await fixture(t);
-    const result = await runTask(adapter, goal, { storage: options.storage, ...settings });
-    assert.equal(result.status, 'verified', result.reason);
-    assert.equal(result.manualControl, true);
-    if (result.guard) assert.ok(result.guard.samples >= 2 && result.guard.seconds >= 1);
-    if (result.plan.tools) for (const name of result.plan.tools) assert.equal(heldCount(driver.inventory, name), 1);
-    if (result.plan.criteria.smelt) assert.equal(heldCount(driver.inventory, 'minecraft:charcoal'), 16);
-    if (result.plan.criteria.build) {
-      assert.equal(result.plan.area.build.length, 38);
-      assert.equal(driver.blockAt({ x: -4, y: 64, z: 0 }).name, 'minecraft:air');
-      assert.equal(driver.blockAt({ x: -4, y: 66, z: 1 }).name, 'minecraft:cobblestone');
-    }
-  });
+// Each fixture owns a separate bridge, discovery file and workshop. Overlap their real-time waits.
+describe('end to end through the authenticated bridge', { concurrency: true }, () => {
+  for (const [goal, settings] of [
+    ['replenish my stone tools', { station: '2,64,1' }],
+    ['make 16 charcoal', { station: '2,64,-1' }],
+    ['build a small storage shed', { at: '-5,64,0' }],
+    ['guard for 1 second', {}],
+  ])
+    test(goal, async (t) => {
+      const { adapter, driver } = await fixture(t);
+      const result = await runTask(adapter, goal, { storage: options.storage, ...settings });
+      assert.equal(result.status, 'verified', result.reason);
+      assert.equal(result.manualControl, true);
+      if (result.guard) assert.ok(result.guard.samples >= 2 && result.guard.seconds >= 1);
+      if (result.plan.tools) for (const name of result.plan.tools) assert.equal(heldCount(driver.inventory, name), 1);
+      if (result.plan.criteria.smelt) assert.equal(heldCount(driver.inventory, 'minecraft:charcoal'), 16);
+      if (result.plan.criteria.build) {
+        assert.equal(result.plan.area.build.length, 38);
+        assert.equal(driver.blockAt({ x: -4, y: 64, z: 0 }).name, 'minecraft:air');
+        assert.equal(driver.blockAt({ x: -4, y: 66, z: 1 }).name, 'minecraft:cobblestone');
+      }
+    });
+});
 
 test('occupied sites, missing stations, insufficient stock and missing roofs stop without spending materials', async (t) => {
   const { adapter, driver } = await fixture(t);
@@ -350,61 +353,81 @@ test('the panel helper survives an interrupted poll and can still receive a tick
   assert.deepEqual(sent, ['poll', 'poll', 'report']);
 });
 
-test('a guard cannot certify a different position from the one inspected for cover', async (t) => {
-  const { adapter, driver } = await fixture(t);
-  const execute = driver.execute.bind(driver);
-  let inspected = 0;
-  driver.execute = async (action, opts) => {
-    const result = await execute(action, opts);
-    if (action.type === 'inspect_blocks' && ++inspected === 2) driver.player.position.x = 1;
-    return result;
-  };
-  const report = await runTask(adapter, 'Guard for 1 second');
-  assert.equal(report.status, 'stopped');
-  assert.match(report.reason, /moved during the final shelter check/);
-  assert.equal(report.manualControl, true);
-});
+describe('guard safety checks', { concurrency: true }, () => {
+  test('a guard cannot certify a different position from the one inspected for cover', async (t) => {
+    const { adapter, driver } = await fixture(t);
+    const execute = driver.execute.bind(driver);
+    let inspected = 0;
+    driver.execute = async (action, opts) => {
+      const result = await execute(action, opts);
+      if (action.type === 'inspect_blocks' && ++inspected === 2) driver.player.position.x = 1;
+      return result;
+    };
+    const report = await runTask(adapter, 'Guard for 1 second');
+    assert.equal(report.status, 'stopped');
+    assert.match(report.reason, /moved during the final shelter check/);
+    assert.equal(report.manualControl, true);
+  });
 
-test('a hostile arriving during the last roof check prevents guard verification', async (t) => {
-  const { adapter, driver } = await fixture(t);
-  const execute = driver.execute.bind(driver);
-  let inspected = 0;
-  driver.execute = async (action, opts) => {
-    const result = await execute(action, opts);
-    if (action.type === 'inspect_blocks' && ++inspected === 2)
-      driver.threats = [{ type: 'minecraft:zombie', x: 3, y: 64, z: 0, visible: true }];
-    return result;
-  };
-  const report = await runTask(adapter, 'Guard for 1 second');
-  assert.equal(inspected, 2);
-  assert.equal(report.status, 'stopped');
-  assert.match(report.reason, /danger/);
-  assert.equal(report.manualControl, true);
-});
+  test('a hostile arriving during the last roof check prevents guard verification', async (t) => {
+    const { adapter, driver } = await fixture(t);
+    const execute = driver.execute.bind(driver);
+    let inspected = 0;
+    driver.execute = async (action, opts) => {
+      const result = await execute(action, opts);
+      if (action.type === 'inspect_blocks' && ++inspected === 2)
+        driver.threats = [{ type: 'minecraft:zombie', x: 3, y: 64, z: 0, visible: true }];
+      return result;
+    };
+    const report = await runTask(adapter, 'Guard for 1 second');
+    assert.equal(inspected, 2);
+    assert.equal(report.status, 'stopped');
+    assert.match(report.reason, /danger/);
+    assert.equal(report.manualControl, true);
+  });
 
-test('guard can eat the last bread and ignores an occluded mob, then stops when a visible threat arrives', async (t) => {
-  const { adapter, driver } = await fixture(t);
-  driver.inventory[0].count = 1;
-  driver.player.hunger = 15;
-  driver.threats = [{ type: 'minecraft:zombie', x: 3, y: 64, z: 0, visible: false }];
-  const report = await runTask(adapter, 'Guard for 1 second');
-  assert.equal(report.status, 'verified', report.reason);
-  assert.equal(driver.player.hunger, 20);
-  assert.equal(heldCount(driver.inventory, 'minecraft:bread'), 0);
-  driver.inventory[0].count = 1;
-  const interrupted = await runTask(
-    adapter,
-    'Guard for 20 seconds',
-    {},
-    {
-      progress(message) {
-        if (message.startsWith('Guarding at home')) driver.threats[0].visible = true;
+  test('guard can eat the last bread and ignores an occluded mob, then stops when a visible threat arrives', async (t) => {
+    const { adapter, driver } = await fixture(t);
+    driver.inventory[0].count = 1;
+    driver.player.hunger = 15;
+    driver.threats = [{ type: 'minecraft:zombie', x: 3, y: 64, z: 0, visible: false }];
+    const report = await runTask(adapter, 'Guard for 1 second');
+    assert.equal(report.status, 'verified', report.reason);
+    assert.equal(driver.player.hunger, 20);
+    assert.equal(heldCount(driver.inventory, 'minecraft:bread'), 0);
+    driver.inventory[0].count = 1;
+    const interrupted = await runTask(
+      adapter,
+      'Guard for 20 seconds',
+      {},
+      {
+        progress(message) {
+          if (message.startsWith('Guarding at home')) driver.threats[0].visible = true;
+        },
       },
-    },
-  );
-  assert.equal(interrupted.status, 'stopped');
-  assert.match(interrupted.reason, /danger/);
-  assert.equal(interrupted.manualControl, true);
+    );
+    assert.equal(interrupted.status, 'stopped');
+    assert.match(interrupted.reason, /danger/);
+    assert.equal(interrupted.manualControl, true);
+  });
+
+  test('guard accepts a solid roof outside the build palette and checks cover over the actual player', async (t) => {
+    const { driver, adapter } = await fixture(t);
+    driver.built.set('0,67,0', 'minecraft:polished_andesite');
+    const result = await runTask(
+      adapter,
+      'Guard for 2 seconds',
+      {},
+      {
+        progress(line) {
+          if (line.startsWith('Guarding at home')) driver.player.position.x = 1;
+        },
+      },
+    );
+    assert.equal(result.status, 'stopped');
+    assert.ok(result.guard.samples >= 2);
+    assert.match(result.reason, /roof/);
+  });
 });
 
 test('partial work reports changes to the selected chest and outstanding work', async (t) => {
@@ -492,111 +515,97 @@ test('bot start distance uses its fractional waypoint, while edits still use who
   assert.throws(() => planTask(gather, options, state), /two blocks/);
 });
 
-test('the survival meal precedes any storage action, and unrelated material loss prevents a verified report', async (t) => {
-  const { driver, adapter } = await fixture(t);
-  driver.player.hunger = 11;
-  driver.inventory.push({ name: 'minecraft:spruce_planks', slot: 1, count: 2 });
-  const execute = driver.execute.bind(driver);
-  const seen = [];
-  driver.execute = async (action, opts) => {
-    seen.push(action.type);
-    const result = await execute(action, opts);
-    if (action.type === 'deposit') driver.inventory.find((s) => s.name === 'minecraft:spruce_planks').count--;
-    return result;
-  };
-  const result = await runTask(adapter, gather, options);
-  assert.deepEqual(seen.slice(0, 2), ['eat', 'inspect_storage']);
-  assert.equal(result.checks.deposit.met, true);
-  assert.equal(result.status, 'stopped');
-  assert.deepEqual(result.checks.materials.mismatches, [{ name: 'minecraft:spruce_planks', planned: 0, observed: -1 }]);
-});
+describe('accounting for extra materials', { concurrency: true }, () => {
+  test('the survival meal precedes any storage action, and unrelated material loss prevents a verified report', async (t) => {
+    const { driver, adapter } = await fixture(t);
+    driver.player.hunger = 11;
+    driver.inventory.push({ name: 'minecraft:spruce_planks', slot: 1, count: 2 });
+    const execute = driver.execute.bind(driver);
+    const seen = [];
+    driver.execute = async (action, opts) => {
+      seen.push(action.type);
+      const result = await execute(action, opts);
+      if (action.type === 'deposit') driver.inventory.find((s) => s.name === 'minecraft:spruce_planks').count--;
+      return result;
+    };
+    const result = await runTask(adapter, gather, options);
+    assert.deepEqual(seen.slice(0, 2), ['eat', 'inspect_storage']);
+    assert.equal(result.checks.deposit.met, true);
+    assert.equal(result.status, 'stopped');
+    assert.deepEqual(result.checks.materials.mismatches, [
+      { name: 'minecraft:spruce_planks', planned: 0, observed: -1 },
+    ]);
+  });
 
-test('a deposit larger than the preview cannot be reported as an exact match', async (t) => {
-  const { driver, adapter } = await fixture(t);
-  const execute = driver.execute.bind(driver);
-  driver.execute = async (action, opts) => {
-    const result = await execute(action, opts);
-    if (action.type === 'deposit') driver.chest.items.find((s) => s.name === 'minecraft:oak_log').count++;
-    return result;
-  };
-  const result = await runTask(adapter, gather, options);
-  assert.equal(result.status, 'stopped');
-  assert.deepEqual(result.checks.storedAmount, { met: false, requested: 64, observed: 65 });
-});
+  test('a deposit larger than the preview cannot be reported as an exact match', async (t) => {
+    const { driver, adapter } = await fixture(t);
+    const execute = driver.execute.bind(driver);
+    driver.execute = async (action, opts) => {
+      const result = await execute(action, opts);
+      if (action.type === 'deposit') driver.chest.items.find((s) => s.name === 'minecraft:oak_log').count++;
+      return result;
+    };
+    const result = await runTask(adapter, gather, options);
+    assert.equal(result.status, 'stopped');
+    assert.deepEqual(result.checks.storedAmount, { met: false, requested: 64, observed: 65 });
+  });
 
-test('guard accepts a solid roof outside the build palette and checks cover over the actual player', async (t) => {
-  const { driver, adapter } = await fixture(t);
-  driver.built.set('0,67,0', 'minecraft:polished_andesite');
-  const result = await runTask(
-    adapter,
-    'Guard for 2 seconds',
-    {},
-    {
-      progress(line) {
-        if (line.startsWith('Guarding at home')) driver.player.position.x = 1;
-      },
-    },
-  );
-  assert.equal(result.status, 'stopped');
-  assert.ok(result.guard.samples >= 2);
-  assert.match(result.reason, /roof/);
-});
-
-test('unused oak fuel is allowed up to the budget but the input log must still be spent', async (t) => {
-  const { driver, adapter } = await fixture(t);
-  const goal = 'Make 1 charcoal',
-    opts = { station: '2,64,-1' };
-  const execute = driver.execute.bind(driver);
-  let returned = 1;
-  driver.execute = async (action, options) => {
-    const result = await execute(action, options);
-    if (action.type === 'smelt') driver.inventory.push({ name: 'minecraft:oak_log', slot: 4, count: returned });
-    return result;
-  };
-  for (returned of [1, 2]) {
-    driver.inventory = [{ slot: 0, name: 'minecraft:oak_log', count: 2 }];
-    const preview = planTask(goal, opts, await adapter.observe());
-    assert.match(planLines(preview).join('\n'), /1 oak log \+ up to 1 oak log/);
-    const result = await runTask(adapter, goal, opts);
-    assert.equal(result.status, returned === 1 ? 'verified' : 'stopped', result.reason);
-    assert.equal(result.checks.materials.met, returned === 1);
-    if (returned === 1) assert.deepEqual(result.checks.materials.unusedFuel, { name: 'minecraft:oak_log', count: 1 });
-  }
-});
-
-test('loose oak and sticks stay with the player after an exact delivery via home', async (t) => {
-  const { driver, adapter } = await fixture(t);
-  const execute = driver.execute.bind(driver);
-  driver.execute = async (action, opts) => {
-    const result = await execute(action, opts);
-    if (action.type === 'collect') {
-      driver.inventory.push({ name: 'minecraft:oak_log', slot: 7, count: 2 });
-      driver.inventory.push({ name: 'minecraft:stick', slot: 8, count: 3 });
+  test('unused oak fuel is allowed up to the budget but the input log must still be spent', async (t) => {
+    const { driver, adapter } = await fixture(t);
+    const goal = 'Make 1 charcoal',
+      opts = { station: '2,64,-1' };
+    const execute = driver.execute.bind(driver);
+    let returned = 1;
+    driver.execute = async (action, options) => {
+      const result = await execute(action, options);
+      if (action.type === 'smelt') driver.inventory.push({ name: 'minecraft:oak_log', slot: 4, count: returned });
+      return result;
+    };
+    for (returned of [1, 2]) {
+      driver.inventory = [{ slot: 0, name: 'minecraft:oak_log', count: 2 }];
+      const preview = planTask(goal, opts, await adapter.observe());
+      assert.match(planLines(preview).join('\n'), /1 oak log \+ up to 1 oak log/);
+      const result = await runTask(adapter, goal, opts);
+      assert.equal(result.status, returned === 1 ? 'verified' : 'stopped', result.reason);
+      assert.equal(result.checks.materials.met, returned === 1);
+      if (returned === 1) assert.deepEqual(result.checks.materials.unusedFuel, { name: 'minecraft:oak_log', count: 1 });
     }
-    if (action.type === 'deposit') driver.inventory.find((s) => s.name === 'minecraft:stick').count++;
-    return result;
-  };
-  const result = await runTask(adapter, gather, options);
-  assert.equal(result.status, 'verified', result.reason);
-  assert.deepEqual(result.checks.materials.extraPickups, [
-    { name: 'minecraft:oak_log', delta: 2 },
-    { name: 'minecraft:stick', delta: 4 },
-  ]);
-  assert.deepEqual(result.storageChanges, [{ name: 'minecraft:oak_log', delta: 64 }]);
-  const steps = result.plan.steps.map((step) => step.action.type);
-  assert.deepEqual(steps.slice(1, 4), ['collect', 'home', 'deposit']);
-});
+  });
 
-test('a plot task cannot spend the incidental sticks it picked up while gathering wood', async (t) => {
-  const { driver, adapter } = await fixture(t);
-  const execute = driver.execute.bind(driver);
-  driver.execute = async (action, opts) => {
-    const result = await execute(action, opts);
-    if (action.type === 'collect') driver.inventory.push({ name: 'minecraft:stick', slot: 8, count: 2 });
-    if (action.item === 'minecraft:stone_shovel') driver.inventory.find((s) => s.name === 'minecraft:stick').count--;
-    return result;
-  };
-  const result = await runTask(adapter, 'Make stone tools', { ...options, station: '2,64,1' });
-  assert.equal(result.status, 'stopped');
-  assert.deepEqual(result.checks.materials.mismatches, [{ name: 'minecraft:stick', planned: 4, observed: 3 }]);
+  test('loose oak and sticks stay with the player after an exact delivery via home', async (t) => {
+    const { driver, adapter } = await fixture(t);
+    const execute = driver.execute.bind(driver);
+    driver.execute = async (action, opts) => {
+      const result = await execute(action, opts);
+      if (action.type === 'collect') {
+        driver.inventory.push({ name: 'minecraft:oak_log', slot: 7, count: 2 });
+        driver.inventory.push({ name: 'minecraft:stick', slot: 8, count: 3 });
+      }
+      if (action.type === 'deposit') driver.inventory.find((s) => s.name === 'minecraft:stick').count++;
+      return result;
+    };
+    const result = await runTask(adapter, gather, options);
+    assert.equal(result.status, 'verified', result.reason);
+    assert.deepEqual(result.checks.materials.extraPickups, [
+      { name: 'minecraft:oak_log', delta: 2 },
+      { name: 'minecraft:stick', delta: 4 },
+    ]);
+    assert.deepEqual(result.storageChanges, [{ name: 'minecraft:oak_log', delta: 64 }]);
+    const steps = result.plan.steps.map((step) => step.action.type);
+    assert.deepEqual(steps.slice(1, 4), ['collect', 'home', 'deposit']);
+  });
+
+  test('a plot task cannot spend the incidental sticks it picked up while gathering wood', async (t) => {
+    const { driver, adapter } = await fixture(t);
+    const execute = driver.execute.bind(driver);
+    driver.execute = async (action, opts) => {
+      const result = await execute(action, opts);
+      if (action.type === 'collect') driver.inventory.push({ name: 'minecraft:stick', slot: 8, count: 2 });
+      if (action.item === 'minecraft:stone_shovel') driver.inventory.find((s) => s.name === 'minecraft:stick').count--;
+      return result;
+    };
+    const result = await runTask(adapter, 'Make stone tools', { ...options, station: '2,64,1' });
+    assert.equal(result.status, 'stopped');
+    assert.deepEqual(result.checks.materials.mismatches, [{ name: 'minecraft:stick', planned: 4, observed: 3 }]);
+  });
 });

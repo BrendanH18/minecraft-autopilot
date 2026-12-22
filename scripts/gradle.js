@@ -54,7 +54,10 @@ if (!downloadsAllowed) {
   }
 }
 await mkdir(join(root, '.runtime/tmp'), { recursive: true });
-const child = spawn(wrapper, ['-p', join(root, 'mod'), '--no-daemon', ...argumentsToPass], {
+// Only CI's mod job opts into reusing the JVM for its online build and clean offline rebuild.
+// Acceptance clients need their own single-use daemon for shutdown.
+const daemon = process.env.MCA_GRADLE_DAEMON === '1' ? '--daemon' : '--no-daemon';
+const child = spawn(wrapper, ['-p', join(root, 'mod'), daemon, ...argumentsToPass], {
   cwd: root,
   stdio: 'inherit',
   shell: windows,
