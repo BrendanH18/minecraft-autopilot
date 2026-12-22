@@ -2,7 +2,7 @@ name: Set up CI dependencies
 description: Use the same Node version, Socket Firewall and lockfile in every job.
 inputs:
   install:
-    description: Install the npm workspaces (the mod build uses only Node built-ins).
+    description: Restore the npm cache and install the full project from the lockfile.
     default: 'true'
 runs:
   using: composite

@@ -56,9 +56,8 @@ jobs:
         # Manual, weekly and candidate runs still produce one complete report.
         include: >-
           ${{ fromJSON(!inputs.suite && github.event_name == 'pull_request' &&
-            '[{"suite":"fast","part":1,"total":3},
-              {"suite":"fast","part":2,"total":3},
-              {"suite":"fast","part":3,"total":3},
+            '[{"suite":"fast","part":1,"total":2},
+              {"suite":"fast","part":2,"total":2},
               {"suite":"recovery"}]'
             || format('[{{"suite":{0}}}]', toJSON(inputs.suite || 'fast'))) }}
     outputs:

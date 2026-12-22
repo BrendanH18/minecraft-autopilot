@@ -80,12 +80,16 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        part: [1, 2, 3]
+        part: [1, 2, 3, 4, 5]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - uses: ./.github/actions/setup-ci
+        with:
+          install: 'false'
+      # Exercise real CLI processes with just the planner workspace and its declared dependencies.
+      - run: sfw npm ci --prefer-offline --workspace @minecraft-autopilot/planners
       - run: npm run test:planners
         env:
           NODE_OPTIONS: --test-shard=${{ matrix.part }}/${{ strategy.job-total }}
@@ -129,6 +133,16 @@ jobs:
           key: mod-deps-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('mod/*.gradle', 'mod/gradle.properties', 'mod/gradle/wrapper/gradle-wrapper.properties', 'scripts/setup-mod.js', 'scripts/package-mod.js') }}
           restore-keys: |
             mod-deps-${{ runner.os }}-${{ runner.arch }}-
+      # Loom prepares these dependencies in the project, outside GRADLE_USER_HOME.
+      # Keep compiled project sources and Gradle task history out of the cache.
+      - name: Cache remapped Minecraft and mod dependencies
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        if: github.event_name != 'schedule'
+        with:
+          path: |
+            mod/.gradle/loom-cache/minecraftMaven
+            mod/.gradle/loom-cache/remapped_mods
+          key: loom-deps-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('mod/*.gradle', 'mod/gradle.properties', 'mod/gradle/wrapper/gradle-wrapper.properties', 'mod/src/main/resources/**', 'scripts/setup-mod.js', 'src/bundle.js') }}
       # CI opts into downloads explicitly; local builds stay offline by default.
       - name: Download dependencies and build
         id: online

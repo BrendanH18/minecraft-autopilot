@@ -69,7 +69,7 @@ Each job gets its own GitHub-hosted `ubuntu-24.04` runner, server and disposable
 
 | Backend | Suite | Parallel jobs | Artifact names |
 | --- | --- | ---: | --- |
-| Bot | `--fast --experimental` | 3 | `bot-acceptance-fast-1` through `-3` |
+| Bot | `--fast --experimental` | 2 | `bot-acceptance-fast-1` and `-2` |
 | Bot | `--recovery` | 1 | `bot-acceptance-recovery` |
 | Fabric development client | `--fast --experimental` | 3 | `fabric-acceptance-fast-1` through `-3` |
 | Fabric development client | `--takeover --experimental` | 2 | `fabric-acceptance-takeover-1` and `-2` |
@@ -88,7 +88,7 @@ For example, inspect the second Bot job without starting a server or repeat the
 first Fabric takeover job in Boat.
 
 ```sh
-npm run acceptance:bot -- --fast --experimental --shard 2/3 --dry-run --json
+npm run acceptance:bot -- --fast --experimental --shard 2/2 --dry-run --json
 scripts/boat-check.sh --fetch .runtime/live-acceptance -- npm run acceptance:fabric -- --accept-eula --takeover --experimental --shard 1/2
 ```
 
