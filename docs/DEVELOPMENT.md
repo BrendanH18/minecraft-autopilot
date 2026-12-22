@@ -801,7 +801,9 @@ NODE_OPTIONS=--test-shard=2/3 npm run test:planners
 NODE_OPTIONS=--test-shard=1/2 npm test
 ```
 
-The shared [CI setup](../.github/actions/setup-ci/action.yml) uses Socket Firewall for npm downloads. Gradle, apt and direct downloads are outside Socket Firewall Free's coverage. The mod job reuses one Gradle daemon only within the job and stops it before saving caches. The weekly build skips the mod cache to catch broken upstream downloads. Successful builds outside pull requests upload the offline `dist/` as `minecraft-agent-installation` for seven days.
+The shared [CI setup](../.github/actions/setup-ci/action.yml) verifies the pinned Socket Firewall binary before installing npm dependencies. Update its version and SHA-256 together from the [Linux x86_64 release](https://github.com/SocketDev/sfw-free/releases). Gradle, apt and direct downloads are outside Socket Firewall Free's coverage.
+
+The mod job reuses one Gradle daemon only within the job and stops it before saving caches. The weekly build skips the mod cache to catch broken upstream downloads. Successful builds outside pull requests upload the offline `dist/` as `minecraft-agent-installation` for seven days.
 
 [Live checks](LIVE-ACCEPTANCE.md#pull-request-checks) use independent Minecraft servers. Weekly runs also exercise the intact Bot fast suite and Fabric fast, takeover and packaged suites. Manual `packaged-takeover` runs exercise the release ZIP. Fabric results are headless pre-checks for the keyboard sessions. See [Packaged jars](LIVE-ACCEPTANCE.md#packaged-jars).
 
