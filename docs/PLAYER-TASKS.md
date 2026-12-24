@@ -11,6 +11,7 @@ still works separately. Neither mode can promise unattended survival. Use a
 copy of your world and stay close enough to take back control.
 
 - [Run a chore in Minecraft](#run-a-chore-in-minecraft)
+- [Save a chore for another session](#save-a-chore-for-another-session)
 - [Try the workshop without Minecraft](#try-the-workshop-without-minecraft)
 - [Choose materials and boundaries](#choose-materials-and-boundaries)
 - [Check the result](#check-the-result)
@@ -69,13 +70,55 @@ Headless runs are rehearsals. No new release gates apply to smelting or building
    the pause menu or inventory also stops a running task. A separate terminal
    can run `npm start -- stop`.
 6. Reopen **F7** to see the result and remaining work. Edit the last request
-   to repeat it. Drafts last only in the current game session. Another world,
-   a different character, a stop or an expired request invalidates a pending
-   start. Preview again to get a new approval.
+   to repeat it. Another world, a different character, a stop or an expired
+   request invalidates a pending start. Preview again to get a new approval.
 
 If the helper is missing, the preview button stays disabled. Check the
 attachment and run one helper per game. The panel stays live while you edit,
 so use a safe location. Movement keys alone do not take back control.
+
+### Save a chore for another session
+
+Once you've set home and marked a plot, you can save the form and reuse it
+after restarting Minecraft. For example, to save an oak delivery while
+keeping four logs for yourself, enter `oak_log:4` in **Keep**. Set
+**Minutes** to `7` for a seven-minute limit, or leave it blank for the
+usual limit. These fields also work for one-off tasks.
+
+1. In the F7 editor, click **Save** or press **Ctrl+S**. Give the draft a
+   name of up to 32 characters and press **Enter**. Names are case-sensitive.
+   Replacing an existing name needs confirmation. You can save an incomplete
+   form without the helper running.
+2. When you return, start `npm start -- play` with the matching CLI and mod.
+   Open **F7** and choose **Open** or **Ctrl+O**. Select **Load** next to the
+   name. **Enter** loads the first entry when the list opens. This replaces
+   all the fields in the editor and leaves you in control.
+3. Check the coordinates and exclusions against the world today. Press
+   **Enter** to preview again. The helper checks your current inventory
+   and home, so the costs can change. Storage is checked after Start.
+   Read the new plan and choose **Start** or **Ctrl+Enter**.
+   If you no longer hold four logs, this example stops at preview. **F8**
+   still cancels a queued or running chore.
+
+Use **Command** in place of **Ctrl** on macOS. To remove a draft, choose
+**Delete** in the saved list and confirm. This leaves the current form
+alone. Unsaved edits last only for this game session.
+
+Each player has up to 12 named drafts at each home block in a particular
+world and dimension. Moving home clears the editor. Set home back at the
+original block to see its drafts again. Single-player worlds use the save
+folder, and multiplayer uses the exact server address used for the saved
+home. A new world at the same path or address can have different terrain.
+Always check what the saved coordinates point at before starting.
+
+The mod saves names and form fields in `config/minecraft-agent/tasks.json`
+in the game profile, beside `homes.json`. Keep that file private. It can
+include base coordinates. It never stores an approval or restarts a task.
+The local helper sees the form only when you request a preview or start.
+The file holds up to 128 home locations or 512 KiB of data, whichever
+limit comes first. Delete old drafts from their original homes to free space.
+If the file is damaged, the mod leaves it intact and you can still enter
+a task by hand.
 
 ### Try the workshop without Minecraft
 
@@ -148,8 +191,9 @@ fall through to a model when they cannot parse the whole request.
   The preview budgets fuel for a cold furnace. If the furnace is still hot,
   unused fuel can come back into your inventory.
 - Use `--keep oak_log:4` on the CLI to reserve four held logs. Repeat for
-  `oak_planks`, `stick`, `cobblestone` or `coal`. The task can consume food,
-  change equipped items and wear out a tool. Different stacks of the same
+  `oak_planks`, `stick`, `cobblestone` or `coal`. In F7, separate items
+  with commas, as in `oak_log:4,coal:1`. List each item once. The task can
+  consume food, change equipped items and wear out a tool. Different stacks of the same
   material, including renamed items, are interchangeable. Put valuables away.
 - Guard checks for a solid floor under the player, two air blocks
   and a solid roof two to four blocks above the feet. Save home off carpets
@@ -157,8 +201,9 @@ fall through to a model when they cannot parse the whole request.
   of block, every 15 seconds and before reporting success.
   Low health, a visible threat within five blocks, displacement or running
   short of food while hungry can end the watch early.
-- `--minutes` sets a positive limit up to 120 minutes. The default is ten
-  minutes, or the requested watch rounded up to minutes plus two. Leave
+- `--minutes` sets a positive limit up to 120 minutes. F7 takes whole
+  minutes from 1 to 120. The default is ten minutes, or the requested
+  watch rounded up to minutes plus two. Leave
   enough time for gathering by hand, smelting and the walk back.
 
 ### Check the result

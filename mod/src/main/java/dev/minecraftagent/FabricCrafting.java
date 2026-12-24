@@ -32,6 +32,7 @@ final class FabricCrafting {
 
     private final MinecraftClient client;
     private final CraftingRecipes.Recipe recipe;
+    private final TaskLimits limits;
     private final Item output;
     private final String outputName;
     private final int requested;
@@ -45,17 +46,19 @@ final class FabricCrafting {
     private int completedOutput;
     private boolean filledGrid;
 
-    FabricCrafting(MinecraftClient client, CraftingRecipes.Recipe recipe, int requested) {
+    FabricCrafting(MinecraftClient client, CraftingRecipes.Recipe recipe, int requested, TaskLimits limits) {
         this.client = client;
         this.recipe = recipe;
+        this.limits = limits;
         this.requested = requested;
+        requireIngredients();
         outputName = recipe.output();
         output = Registries.ITEM.get(Identifier.of(outputName));
         initialOutput = count(output);
     }
 
     /** Fails before anything moves when the held items cannot cover every craft. */
-    static void requireIngredients(MinecraftClient client, CraftingRecipes.Recipe recipe, int requested) {
+    private void requireIngredients() {
         Map<String, Integer> held = new LinkedHashMap<>();
         PlayerInventory inventory = client.player.getInventory();
         for (int slot = 0; slot < InventoryRoom.MAIN_SLOTS; slot++) {
@@ -63,7 +66,7 @@ final class FabricCrafting {
             if (!stack.isEmpty())
                 held.merge(Registries.ITEM.getId(stack.getItem()).toString(), stack.getCount(), Integer::sum);
         }
-        CraftingRecipes.Plan plan = CraftingRecipes.plan(recipe, CraftingRecipes.craftsFor(recipe, requested), held);
+        CraftingRecipes.Plan plan = limits.checkCraft(recipe, requested, held);
         if (!plan.ok())
             throw new IllegalStateException(CraftingRecipes.missingMessage(recipe, requested, plan.missing()));
     }
@@ -111,21 +114,17 @@ final class FabricCrafting {
                 if (!handler.getCursorStack().isEmpty())
                     throw new IllegalStateException("The crafting cursor is occupied; take control to clear it.");
                 if (!gridEmpty(handler)) throw new IllegalStateException("Items appeared in the crafting grid.");
-                List<CraftingRecipes.Click> clicks = CraftingRecipes.fill(recipe, cells, sources());
-                if (clicks == null) {
+                var available = sources();
+                List<CraftingRecipes.Click> clicks = CraftingRecipes.fill(recipe, cells, available);
+                if (clicks == null || !limits.reserve().isEmpty()) {
                     Map<String, Integer> held = new LinkedHashMap<>();
-                    sources().values().forEach(stack -> held.merge(stack.getKey(), stack.getValue(), Integer::sum));
-                    return new FabricStorage.Result(
-                            false,
-                            CraftingRecipes.missingMessage(
-                                            recipe,
-                                            requested - crafted,
-                                            CraftingRecipes.plan(
-                                                            recipe,
-                                                            CraftingRecipes.craftsFor(recipe, requested - crafted),
-                                                            held)
-                                                    .missing())
-                                    + " Crafted " + crafted + " of " + requested + ".");
+                    available.values().forEach(stack -> held.merge(stack.getKey(), stack.getValue(), Integer::sum));
+                    var plan = limits.checkCraft(recipe, requested - crafted, held);
+                    if (clicks == null || !plan.ok())
+                        return new FabricStorage.Result(
+                                false,
+                                CraftingRecipes.missingMessage(recipe, requested - crafted, plan.missing())
+                                        + " Crafted " + crafted + " of " + requested + ".");
                 }
                 // One client-thread batch, so the cursor is empty again before any takeover can run.
                 filledGrid = true;

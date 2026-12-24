@@ -10,6 +10,7 @@ import baritone.api.utils.input.Input;
 import com.google.gson.JsonArray;
 import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
+import java.io.IOException;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
@@ -76,6 +77,7 @@ public final class AgentController {
     private final ControlLease lease = new ControlLease();
     private final Map<String, Object> savedSettings = new HashMap<>();
     private final SavedHomes homes;
+    private final SavedTasks savedTasks;
     private final FabricStorage storage;
     private final FabricBuilding building;
     private TaskArea taskArea;
@@ -121,8 +123,9 @@ public final class AgentController {
         this.client = client;
         storage = new FabricStorage(client);
         building = new FabricBuilding(client);
-        homes = new SavedHomes(RuntimePaths.directory(client.runDirectory.toPath(), System.getenv("MC_AGENT_HOME"))
-                .resolve("homes.json"));
+        var directory = RuntimePaths.directory(client.runDirectory.toPath(), System.getenv("MC_AGENT_HOME"));
+        homes = new SavedHomes(directory.resolve("homes.json"));
+        savedTasks = new SavedTasks(directory.resolve("tasks.json"));
         if (homes.loadFailure() != null) AgentClient.LOGGER.warn("Saved homes unavailable", homes.loadFailure());
     }
 
@@ -149,9 +152,7 @@ public final class AgentController {
             }
             case "/v1/tasks": {
                 JsonObject response = inbox.handle(body);
-                if ("report".equals(string(body, "action")) && client.player != null)
-                    client.player.sendMessage(
-                            Text.literal("Autopilot: " + inbox.status() + " (F7 for details)"), false);
+                if ("report".equals(string(body, "action"))) announceTaskResult();
                 return response;
             }
             case "/v1/stop":
@@ -191,7 +192,7 @@ public final class AgentController {
                         lease.acquire(id);
                         inbox.acquired(ticket);
                         taskArea = area;
-                        storage.restrict(area);
+                        storage.restrict(area, inbox.limits());
                         controlledWorld = client.world;
                         controlledPlayer = client.player;
                         previousPauseOnLostFocus = client.options.pauseOnLostFocus;
@@ -367,8 +368,7 @@ public final class AgentController {
         try {
             switch (type) {
                 case "set_home": {
-                    JsonObject home = position(client.player.getBlockPos());
-                    homes.save(identity(), home);
+                    saveHome();
                     finish("completed", "Saved home in this world and dimension.");
                     break;
                 }
@@ -418,7 +418,7 @@ public final class AgentController {
                     storage.beginInspect(identity(), inspectTargets);
                     break;
                 case "build":
-                    building.begin(block, cells);
+                    building.begin(block, cells, inbox.limits());
                     job.addProperty("message", building.progressMessage());
                     break;
                 case "inspect_blocks":
@@ -433,6 +433,11 @@ public final class AgentController {
         return job.deepCopy();
     }
 
+    private void announceTaskResult() {
+        if (client.player != null)
+            client.player.sendMessage(Text.literal("Autopilot: " + inbox.status() + " (F7 for details)"), false);
+    }
+
     /** Check on requests as well as ticks, before an old lease can submit more work. */
     private void checkControl() {
         handoff.tick(client);
@@ -442,7 +447,10 @@ public final class AgentController {
             controlEpoch = UUID.randomUUID().toString();
             inbox.reset();
         }
+        // A queued start has already closed the editor. Its timeout needs an in-game notice too.
+        boolean queued = inbox.phase() == TaskInbox.Phase.QUEUED;
         inbox.tick();
+        if (queued && inbox.phase() == TaskInbox.Phase.REPORT) announceTaskResult();
         if (inbox.pending()
                 && (client.player == null
                         || client.player.isDead()
@@ -458,6 +466,13 @@ public final class AgentController {
         if (!lease.active()) return;
         if (lease.expired()) {
             release("Control lease expired; agent stopped responding.");
+            return;
+        }
+        if (inbox.runExpired()) {
+            String message = "Task timed out. Check the last action before retrying.";
+            inbox.cancel(message);
+            release(message);
+            announceTaskResult();
             return;
         }
         // Servers can send the death screen before the health update.
@@ -998,17 +1013,63 @@ public final class AgentController {
         return hasControl() || inbox.pending() || handoff.active();
     }
 
-    String taskHome(boolean save) {
+    SavedTasks.Library taskLibrary() throws IOException {
+        var player = client.player;
+        var world = client.world;
+        var screen = client.currentScreen;
+        if (player == null
+                || world == null
+                || player != taskPlayer
+                || world != taskWorld
+                || !(screen instanceof TaskScreen)) throw new IOException("World changed. Reopen F7.");
+        String id = identity();
+        boolean singleplayer = client.getServer() != null;
+        var home = homes.get(id);
+        int sequence = inbox.sequence();
+        return savedTasks.open(
+                id,
+                singleplayer,
+                home,
+                () -> client.currentScreen == screen
+                        && client.player == player
+                        && client.world == world
+                        && !player.isDead()
+                        && !canTakeBack()
+                        && inbox.phase() == TaskInbox.Phase.EDIT
+                        && inbox.sequence() == sequence
+                        && (client.getServer() != null) == singleplayer
+                        && id.equals(identity())
+                        && home.equals(homes.get(id)));
+    }
+
+    boolean taskHomeWouldMove() {
         requireLivingPlayer();
-        if (save) {
-            if (canTakeBack()) throw new IllegalStateException("Stop the current task first.");
-            try {
-                homes.save(identity(), position(client.player.getBlockPos()));
-                controlEpoch = UUID.randomUUID().toString();
-            } catch (java.io.IOException e) {
-                return "Could not save home.";
-            }
+        var previous = homes.get(identity());
+        return previous != null && !previous.equals(position(client.player.getBlockPos()));
+    }
+
+    private void saveHome() throws IOException {
+        boolean moved = taskHomeWouldMove();
+        homes.save(identity(), position(client.player.getBlockPos()));
+        // Both F7 and set_home can move home. Discard the previous location's open form only after a successful save.
+        if (moved) inbox.reset();
+    }
+
+    void saveTaskHome() throws IOException {
+        requireLivingPlayer();
+        if (client.player != taskPlayer || client.world != taskWorld)
+            throw new IOException("World changed. Reopen F7.");
+        if (canTakeBack()) throw new IOException("Stop the current task first.");
+        try {
+            saveHome();
+            controlEpoch = UUID.randomUUID().toString();
+        } catch (IOException e) {
+            throw new IOException("Could not save home.", e);
         }
+    }
+
+    String taskHome() {
+        requireLivingPlayer();
         var home = homes.get(identity());
         return home == null ? "Home needed" : "Home " + home.get("x") + "," + home.get("y") + "," + home.get("z");
     }
@@ -1066,7 +1127,7 @@ public final class AgentController {
         } finally {
             harvest = null;
             taskArea = null;
-            storage.restrict(null);
+            storage.restrict(null, TaskLimits.NONE);
             controlledWorld = null;
             controlledPlayer = null;
             client.options.pauseOnLostFocus = previousPauseOnLostFocus;
@@ -1175,7 +1236,7 @@ public final class AgentController {
                         .normalize()
                         .toString()
                 : client.getCurrentServerEntry() != null ? client.getCurrentServerEntry().address : "unknown";
-        return world + "|" + client.player.getUuid() + "|"
+        return (world == null ? "unknown" : world) + "|" + client.player.getUuid() + "|"
                 + client.world.getRegistryKey().getValue();
     }
 

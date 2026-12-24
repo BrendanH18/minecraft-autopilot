@@ -22,6 +22,7 @@ final class FabricSmelting {
     private final SmeltingRecipes.Recipe recipe;
     private final int count;
     private final String fuel;
+    private final TaskLimits limits;
     private final Item output;
     private ScreenHandler handler;
     private SmeltingRecipes.At at;
@@ -31,9 +32,10 @@ final class FabricSmelting {
     private String message;
 
     /** Fails before anything moves when the held items cannot cover the smelt or its output would not fit. */
-    FabricSmelting(MinecraftClient client, SmeltingRecipes.Recipe recipe, int count, String fuel) {
+    FabricSmelting(MinecraftClient client, SmeltingRecipes.Recipe recipe, int count, String fuel, TaskLimits limits) {
         this.client = client;
         this.fuel = fuel;
+        this.limits = limits;
         this.recipe = recipe;
         this.count = count;
         output = Registries.ITEM.get(Identifier.of(recipe.output()));
@@ -56,7 +58,9 @@ final class FabricSmelting {
                 oakNeeded -= take;
             }
         }
-        return SmeltingRecipes.plan(recipe, count, allowed);
+        var plan = SmeltingRecipes.plan(recipe, count, allowed);
+        if (plan.ok()) limits.requireSmelt(plan, stacks);
+        return plan;
     }
 
     private boolean fits(SmeltingRecipes.Plan plan) {

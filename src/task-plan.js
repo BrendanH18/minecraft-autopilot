@@ -145,19 +145,24 @@ export function checkSupplies(step, inventory, reserve) {
       throw new Error(`Need ${count} spendable ${short(name)}. Check the inventory and reserves.`);
   }
 }
+export function parseReserve(entry) {
+  const m = /^(?:minecraft:)?([a-z0-9_]+):(\d+)$/.exec(entry);
+  if (!m || Number(m[2]) < 1 || Number(m[2]) > 36 * 64)
+    throw new Error('Use item:count with a positive held amount, like oak_log:4.');
+  const name = `minecraft:${m[1]}`;
+  if (![oak, planks, stick, stone, 'minecraft:coal'].includes(name))
+    throw new Error(
+      'Reserve oak_log, oak_planks, stick, cobblestone or coal. Food and tool durability can be used during a task.',
+    );
+  return { name, count: Number(m[2]) };
+}
+
 function reserves(list, inventory) {
   const result = {};
   for (const entry of list) {
-    const m = /^(?:minecraft:)?([a-z0-9_]+):(\d+)$/.exec(entry);
-    if (!m) throw new Error('Use --keep item:count.');
-    const name = `minecraft:${m[1]}`;
-    if (![oak, planks, stick, stone, 'minecraft:coal'].includes(name))
-      throw new Error(
-        'Reserve oak_log, oak_planks, stick, cobblestone or coal. Food and tool durability can be used during a task.',
-      );
-    if (Number(m[2]) < 1 || heldCount(inventory, name) < Number(m[2]))
-      throw new Error(`Cannot reserve ${entry} from current inventory.`);
-    result[name] = Math.max(result[name] ?? 0, Number(m[2]));
+    const { name, count } = parseReserve(entry);
+    if (heldCount(inventory, name) < count) throw new Error(`Cannot reserve ${entry} from current inventory.`);
+    result[name] = Math.max(result[name] ?? 0, count);
   }
   return result;
 }

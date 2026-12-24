@@ -166,7 +166,7 @@ a fifth of a core when idle on the default 4 vCPU, 8 GB sandbox.
 4. **MCP stdio server:** observe, explicit takeover, validated actions, cancel, and stop.
 5. **Local planner:** a bounded Ollama loop that chooses one structured action at a time.
 6. **Simulation:** a deterministic demo that exercises the real HTTP adapter and CLI.
-7. **Player tasks:** F7 plus a local `play` helper, or `task` with a preview and approval code. Both use the same restricted lease and [five chore plans](PLAYER-TASKS.md).
+7. **Player tasks:** F7 plus a local `play` helper, or `task` with a preview and approval code. Both use the same restricted lease and [five chore plans](PLAYER-TASKS.md). F7 can [save named forms at home](PLAYER-TASKS.md#save-a-chore-for-another-session) with inventory reserves and a time limit. The mod keeps these forms in the game profile. Every start requires a fresh plan.
 8. **Guided server handoff:** a player can check the round trip or approve one chore. The helper verifies the connected server, identity and inventory across the two joins. A person confirms each departure. See [the handoff procedure](PLAYER-TASKS.md#4-continue-on-a-dedicated-server).
 
 **Not implemented:**
@@ -184,6 +184,23 @@ Single-player automation needs the game running, unpaused, and the computer awak
 - `npm run build:mod` compiles against the pinned Minecraft, Fabric, and Baritone APIs.
 
 **November reliability changes** have automated regression scenarios for bot mining-timeout recovery and takeover during recovery, combined gather-and-store verification without duplicate quotas, refreshed storage baselines/final contents, failure to inspect storage, and handoff during storage opening. The planner refreshes known storage before its baseline and final deposit check; ordinary observations remain cached and carry read timestamps. Full Fabric controller/game behavior and these new failure scenarios still require the current packaged candidate's live acceptance in [RELEASE.md](RELEASE.md).
+
+**Saved chore pre-checks (24 December 2026).** Boat ran the Fabric
+development client on Minecraft 1.21.1 with the saved-chore changes
+on `95f891b`, Node 24.22.1, Java 21 and no model. In one
+[restart trial](LIVE-ACCEPTANCE.md#player-task-trials) the client restored
+the form only at the original home. The six-log delivery started 5.7 seconds
+after the bridge first reported a connected player, including 2.8 seconds
+from F7 to running. Scripted input leaves out human reading time. The
+server confirmed the delivery, both exclusions, the return home and four
+logs still held. One earlier run also passed, measuring only the F7 portion.
+
+The separate limit trial refused a missing reserve. After replenishment,
+the one-minute limit returned control 60.9 seconds after the scripted Start.
+The server counted five new charcoal, eleven logs still in the furnace,
+and four logs and one coal reserved in inventory. Both the restart and
+the expected stop passed once with these measurements. They do not
+establish a reliability rate or close a release gate.
 
 **Parallel acceptance pre-checks (22 December 2026).** On `48349d6` with
 the sharding changes, Boat ran Minecraft 1.21.1 with Node 22.23.5, Java 21

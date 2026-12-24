@@ -72,6 +72,7 @@ test('takeover handles stay usable but their credentials never enter the saved s
   assert.equal(active.adapter.config.token, 'private-token');
   assert.deepEqual(record.steps[0].detail, { job: { status: 'running' } });
   ctx.note('ticket', 'private-ticket');
+  ctx.note('preview', { ticket: 'private-ticket', draft: { goal: 'private-goal' } });
   ctx.note('large', { config: active.adapter.config, lease: 'private-lease', message: 'x'.repeat(5000) });
   ctx.check('stopped', true, {
     next: { leaseId: 'private-lease', status: 'manual' },
@@ -3495,6 +3496,8 @@ test('the Fabric client starts through Gradle with its own home, clears stale st
   await mkdir(home, { recursive: true });
   await writeFile(bridge, '{"stale":true}');
   await writeFile(join(home, 'homes.json'), '{}');
+  await writeFile(join(home, 'tasks.json'), '{}');
+  await writeFile(join(home, 'tasks.json.lock'), '');
   await prepareFabricGameDirectory({ directory: gameDir });
   const options = (await readFile(join(gameDir, 'options.txt'), 'utf8')).trim().split('\n');
   assert.deepEqual(options, FABRIC_CLIENT_OPTIONS);
@@ -3552,11 +3555,35 @@ test('the Fabric client starts through Gradle with its own home, clears stale st
   assert.equal(spawned.spawnOptions.detached, true);
   await assert.rejects(readFile(bridge), { code: 'ENOENT' }, 'a stale bridge file from the last client is removed');
   await assert.rejects(readFile(join(home, 'homes.json')), { code: 'ENOENT' });
+  await assert.rejects(readFile(join(home, 'tasks.json')), { code: 'ENOENT' });
+  await assert.rejects(readFile(join(home, 'tasks.json.lock')), { code: 'ENOENT' });
   await session.stop();
   assert.deepEqual(signals, ['SIGTERM', 'SIGKILL'], 'the whole group is killed once the wrapper exits');
   const written = await readFile(log, 'utf8');
   assert.match(written, /start LiveFabric \(pid 424242\)/);
   assert.match(written, /Connecting to 127\.0\.0\.1, 25570/);
+});
+
+test('a Fabric relaunch preserves the profile but always removes old bridge credentials', async (t) => {
+  const home = await createRunDirectory();
+  t.after(() => rm(home, { recursive: true, force: true }));
+  const bridge = join(home, 'bridge.json');
+  for (const name of ['bridge.json', 'bridge.json.lock', 'homes.json', 'tasks.json'])
+    await writeFile(join(home, name), name);
+  await assert.rejects(
+    startFabricClient({
+      home,
+      bridge,
+      gameDir: home,
+      resumeProfile: true,
+      spawnImpl() {
+        throw new Error('stop before launching the game');
+      },
+    }),
+    /stop before launching/,
+  );
+  for (const stale of [bridge, `${bridge}.lock`]) await assert.rejects(readFile(stale), { code: 'ENOENT' });
+  for (const name of ['homes.json', 'tasks.json']) assert.equal(await readFile(join(home, name), 'utf8'), name);
 });
 
 test('settling waits until the client stops reporting paused, as Fabric does while terrain loads', async () => {
@@ -4058,6 +4085,8 @@ test('player chores, panel and model trials stay opt-in and bound to their backe
   for (const id of [
     'task-panel',
     'task-panel-stop',
+    'task-panel-saved',
+    'task-panel-limits',
     'task-bank',
     'handoff-task',
     'handoff-stop',
@@ -4079,4 +4108,160 @@ test('player chores, panel and model trials stay opt-in and bound to their backe
   assert.ok(model.willSkip);
   assert.match(model.actions.join(' '), /--verify-deposit oak_log:8/);
   assert.ok(model.verify.some((cmd) => cmd.endsWith(' Items')));
+});
+
+test('the F7 limits trial sets aside the player stock separately from the cold furnace batch', () => {
+  const flags = ['--backend', 'fabric'];
+  const [scenario] = parseOptions([...flags, '--scenario', 'task-panel-limits']).scenarios;
+  assert.ok(!parseOptions([...flags, '--fast', '--experimental']).scenarios.includes(scenario));
+  const [plan] = buildPlan(parseOptions([...flags, '--scenario', scenario.id, '--account', BOT])).scenarios;
+  assert.ok(plan.prepare.includes(`give ${BOT} minecraft:coal 1`));
+  assert.ok(!plan.prepare.some((command) => command.includes('oak_log')));
+  assert.deepEqual(plan.during, [`give ${BOT} minecraft:oak_log 4`]);
+  assert.ok(plan.fixture.some((command) => command.endsWith(' minecraft:furnace')));
+  assert.equal(plan.verify.filter((command) => command.endsWith(' Items')).length, 3);
+});
+
+test('the saved F7 trial relaunches, refuses stale drafts and checks the server independently of the helper', async () => {
+  const flags = ['--backend', 'fabric'];
+  const [scenario] = parseOptions([...flags, '--scenario', 'task-panel-saved']).scenarios;
+  assert.ok(!parseOptions([...flags, '--fast', '--experimental']).scenarios.includes(scenario));
+  const plan = scenario.plan({ bot: BOT, lane: scenario.lane });
+  const pos = (p) => `${p.x} ${p.y} ${p.z}`;
+  const fields = [
+    'goal',
+    'storage',
+    'station',
+    'plotStart',
+    'plotEnd',
+    'protectStart',
+    'protectEnd',
+    'at',
+    'radius',
+    'keep',
+    'minutes',
+  ];
+  async function trial(fault) {
+    const world = fakeWorld();
+    for (const p of plan.plot) world.blocks[pos(p)] = 'minecraft:oak_log';
+    for (const { point, expected } of plan.cells) world.blocks[pos(point)] = expected;
+    world.furnaces[pos(plan.points.near)] = [];
+    const launches = [];
+    let home, saved, draft, dialog, field, helper, suspended, running;
+    let starts = 0;
+    let taskPhase = 'EDIT';
+    let taskScreen = false;
+    const deps = fakeDeps(world, {
+      behaviors: {
+        set_home() {
+          home = { x: Math.floor(world.pos.x), y: world.pos.y, z: Math.floor(world.pos.z) };
+        },
+      },
+    });
+    deps.focusClientWindow = () => deps.sleep(1000);
+    deps.startFabricClient = async (options) => {
+      assert.ok(!helper, 'the old helper must be gone before the next client starts');
+      launches.push(options);
+      await deps.sleep(60_000);
+      draft = Object.fromEntries(fields.map((key) => [key, '']));
+      if (fault === 'player' && options.resumeProfile) world.uuid = [9, 8, 7, 6];
+      return deps.startBot();
+    };
+    world.onObserve = () => {
+      if (running) {
+        taskPhase = 'REPORT';
+        world.mode = 'manual';
+      }
+      running = taskPhase === 'RUNNING';
+      return {
+        taskPhase,
+        taskScreen,
+        taskHelper: helper,
+        taskResult: taskPhase === 'REPORT' ? 'Verified. private-report' : undefined,
+        controlEpoch: `private-epoch-${launches.length}`,
+        home,
+      };
+    };
+    const connect = deps.connect;
+    deps.connect = async () => ({
+      ...(await connect()),
+      async request(path, body) {
+        assert.equal(path, '/v1/tasks');
+        assert.deepEqual(body, { action: 'poll' });
+        return taskPhase === 'PREVIEW' ? { request: 'preview', ticket: 'private-ticket', draft } : {};
+      },
+    });
+    deps.startCli = (args) => {
+      assert.deepEqual(args, ['play']);
+      helper = true;
+      return {
+        output: () => ({ stderr: 'private-stderr' }),
+        suspend() {
+          suspended = true;
+        },
+        resume() {
+          suspended = false;
+          if (taskPhase === 'PREVIEW') taskPhase = 'READY';
+        },
+        stop() {
+          helper = false;
+        },
+      };
+    };
+    deps.typeText = async (value) => {
+      if (!dialog) draft[fields[field]] = value;
+    };
+    deps.pressKey = async (key) => {
+      if (key === 'tasks') {
+        taskScreen = true;
+        field = 0;
+      } else if (key === 'tab') field++;
+      else if (key === 'saveTask' || key === 'savedTasks') dialog = key;
+      else if (key === 'escape') {
+        taskScreen = false;
+        taskPhase = 'EDIT';
+      } else if (key === 'enter') {
+        if (dialog === 'saveTask') saved = { home, fields: { ...draft } };
+        else if (dialog === 'savedTasks') {
+          if (home.x === saved.home.x || fault === 'home') {
+            draft = { ...saved.fields };
+            if (fault === 'stale') draft.minutes = 'private-value';
+            if (fault === 'name') draft.name = 'private-name';
+            if (fault === 'automatic') taskPhase = 'QUEUED';
+          }
+        } else taskPhase = suspended ? 'PREVIEW' : 'READY';
+        dialog = null;
+      } else if (key === 'startTask') {
+        assert.equal(taskPhase, 'READY');
+        starts++;
+        taskScreen = false;
+        taskPhase = 'RUNNING';
+        world.mode = 'agent';
+        world.chest.find(({ id }) => id === 'minecraft:oak_log').count += 6;
+        for (const p of plan.plot.slice(0, 6)) world.blocks[pos(p)] = 'minecraft:air';
+        if (fault === 'protected') world.blocks[pos(plan.cells.at(-1).point)] = 'minecraft:air';
+      } else assert.fail(key);
+    };
+    const record = await runScenario(scenario, env(world, deps, { backend: 'fabric' }));
+    assert.equal(launches.length, fault === 'home' ? 1 : 2);
+    if (launches.length === 2) assert.deepEqual(launches[1], { ...launches[0], resumeProfile: true });
+    assert.equal(deps.calls.botStops, launches.length);
+    assert.ok(!helper && !suspended);
+    assert.doesNotMatch(JSON.stringify(record), /private-|Wood supply/);
+    return { record, starts };
+  }
+  const { record, starts } = await trial();
+  assert.equal(record.status, 'pass', record.reason);
+  assert.equal(starts, 1);
+  assert.equal(
+    record.observations.configuredStartMs,
+    1250,
+    'include focus after rejoining, exclude setup and launcher',
+  );
+  assert.equal(record.observations.panelStartMs, 250, 'time the editor separately from world entry');
+  for (const fault of ['player', 'home', 'automatic', 'stale', 'name', 'protected']) {
+    const result = await trial(fault);
+    assert.equal(result.record.status, 'fail', fault);
+    assert.equal(result.starts, fault === 'protected' ? 1 : 0, fault);
+  }
 });

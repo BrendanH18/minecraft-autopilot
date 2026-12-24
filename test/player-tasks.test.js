@@ -273,6 +273,151 @@ test('the task form includes all permitted blocks and costs and keeps a distant 
   assert.throws(() => planTask(goal, form, state), /two blocks/);
 });
 
+test('F7 keeps the same limits as the CLI and rejects an invalid or ambiguous saved limit', () => {
+  const draft = { goal: 'Make 3 charcoal', storage: options.storage, station: '2,64,-1' };
+  const state = workshop().observe();
+  state.inventory.push({ name: 'minecraft:oak_log', count: 4 }, { name: 'minecraft:coal', count: 1 });
+  const form = readDraft({ ...draft, minutes: '7', keep: 'oak_log:4, minecraft:coal:1' });
+  const plan = planTask(form.goal, form.options, state);
+  assert.deepEqual(plan, planTask(draft.goal, { ...draft, minutes: 7, keep: ['oak_log:4', 'coal:1'] }, state));
+  assert.deepEqual(plan.stock, [
+    { name: 'minecraft:oak_log', count: 3 },
+    { name: 'minecraft:coal', count: 1 },
+  ]);
+  const lines = planLines(plan).join('\n');
+  assert.match(lines, /Limit 7 min/);
+  assert.match(lines, /Keep at least 4 oak log, 1 coal/);
+  for (const minutes of ['0', '121', '+8', '3.5', '5m', '0001', 1, null]) {
+    assert.throws(() => readDraft({ ...draft, minutes }), /whole minutes/);
+  }
+  for (const keep of [
+    'oak_log:0',
+    'oak_log:-1',
+    'oak_log:four',
+    'oak_log:1,',
+    'coal:1,minecraft:coal:2',
+    'stick:2305',
+    'bread:1',
+    'cobblestone:1;coal:2',
+    ' '.repeat(161),
+    [],
+    null,
+  ]) {
+    assert.throws(() => readDraft({ ...draft, keep }));
+  }
+  const defaults = readDraft({ ...draft, keep: '', minutes: '' });
+  assert.deepEqual(planTask(defaults.goal, defaults.options, state), planTask(draft.goal, draft, state));
+  assert.throws(() => planTask(form.goal, form.options, workshop().observe()), /Cannot reserve/);
+});
+
+test('complete F7 previews fit the bridge body and display with all five reserves', () => {
+  const state = workshop().observe();
+  const keep = ['oak_log', 'oak_planks', 'stick', 'cobblestone', 'coal'].map((id) => {
+    state.inventory.push({ name: `minecraft:${id}`, count: 64 });
+    return `minecraft:${id}:64`;
+  });
+  for (const goal of ['Replenish my stone tools', 'Build a small storage shed', 'Make 16 charcoal']) {
+    const settings = { ...options, at: '-5,64,0', station: '2,64,1', protect: ['6,64,5:6,67,5'], keep };
+    const plan = planTask(goal, settings, state);
+    const lines = planLines(plan);
+    const body = {
+      action: 'preview',
+      ticket: randomUUID(),
+      area: plan.area,
+      reserve: plan.reserve,
+      minutes: plan.minutes,
+      lines,
+    };
+    assert.ok(Buffer.byteLength(JSON.stringify(body)) <= 8192);
+    assert.ok(lines.length <= 32 && lines.every((line) => line.length <= 200));
+    assert.match(lines.join('\n'), /Keep at least 64 oak log, 64 oak planks, 64 stick, 64 cobblestone, 64 coal/);
+  }
+});
+
+test('a loaded draft is previewed against current stock before the helper accepts its matching start', async (t) => {
+  const { driver, adapter } = await fixture(t);
+  driver.inventory.push({ slot: 1, name: 'minecraft:oak_log', count: 4 });
+  const draft = {
+    goal: 'Gather and store 8 oak logs',
+    storage: options.storage,
+    plotStart: '6,64,4',
+    plotEnd: '9,67,7',
+    minutes: '4',
+    keep: 'oak_log:4',
+  };
+  const stop = new AbortController();
+  const request = adapter.request.bind(adapter);
+  let preview, report;
+  adapter.request = async (path, body, signal) => {
+    if (path === '/v1/state') return { ...(await request(path)), taskScreen: !preview };
+    if (path !== '/v1/tasks') return request(path, body, signal);
+    if (body.action === 'poll') return { request: preview ? 'run' : 'preview', draft: { ...draft }, ticket: 'fresh' };
+    if (body.action === 'preview') preview = body;
+    if (body.action === 'report') {
+      report = body;
+      stop.abort();
+    }
+    return {};
+  };
+  await play(adapter, { signal: stop.signal });
+  assert.equal(preview.minutes, 4);
+  assert.deepEqual(preview.reserve, { 'minecraft:oak_log': 4 });
+  assert.match(report.status, /Verified/);
+  assert.equal(heldCount(driver.inventory, 'minecraft:oak_log'), 4);
+  assert.equal(heldCount(driver.chest.items, 'minecraft:oak_log'), 24);
+});
+
+test('a changed draft, stale ticket or lost reserve cannot start the previewed task', async () => {
+  for (const change of ['draft', 'ticket', 'inventory', 'danger']) {
+    const state = workshop().observe();
+    state.inventory.push({ slot: 1, name: 'minecraft:oak_log', count: 4 });
+    state.mode = 'manual';
+    state.taskScreen = true;
+    if (change === 'danger') state.player.health = 6;
+    const draft = { goal: 'Guard for 1 second', keep: 'oak_log:4' };
+    const stop = new AbortController();
+    let preview,
+      report,
+      acquired = false;
+    await play(
+      {
+        async request(_path, body) {
+          if (body.action === 'poll')
+            return {
+              request: preview ? 'run' : 'preview',
+              ticket: preview && change === 'ticket' ? 'old' : 'fresh',
+              draft: preview && change === 'draft' ? { ...draft, keep: '' } : { ...draft },
+            };
+          if (body.action === 'preview') {
+            preview = body;
+            if (change === 'inventory') state.inventory.pop();
+          }
+          if (body.action === 'report') {
+            report = body;
+            stop.abort();
+          }
+        },
+        async observe() {
+          return state;
+        },
+        async acquire() {
+          acquired = true;
+          throw new Error('unexpected acquire');
+        },
+      },
+      { signal: stop.signal },
+    );
+    assert.equal(acquired, false);
+    if (change === 'danger') {
+      assert.equal(preview, undefined);
+      assert.match(report.status, /safety/);
+    } else {
+      assert.ok(preview);
+      assert.match(report.status, change === 'inventory' ? /Cannot reserve/ : /Preview again/);
+    }
+  }
+});
+
 test('other wood and stone, saved fuel and existing charcoal are left alone', async (t) => {
   const { driver, adapter } = await fixture(t);
   const names = [

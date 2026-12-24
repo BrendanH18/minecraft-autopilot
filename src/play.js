@@ -1,6 +1,7 @@
 import { setTimeout as delay } from 'node:timers/promises';
-import { planTask } from './task-plan.js';
-import { runTask } from './tasks.js';
+import { isDeepStrictEqual } from 'node:util';
+import { parseReserve, planTask } from './task-plan.js';
+import { requireSafeStart, runTask } from './tasks.js';
 
 const coord = ({ x, y, z }) => `${x},${y},${z}`;
 const item = (name) => name.replace(/^minecraft:/, '').replaceAll('_', ' ');
@@ -13,10 +14,36 @@ function corners(a, b) {
   return `${a}:${b}`;
 }
 export function readDraft(draft) {
-  const { goal, plotStart, plotEnd, protectStart, protectEnd, storage, station, radius, at } = draft;
+  const {
+    goal,
+    plotStart,
+    plotEnd,
+    protectStart,
+    protectEnd,
+    storage,
+    station,
+    radius,
+    at,
+    minutes = '',
+    keep = '',
+  } = draft;
   const exclude = corners(protectStart, protectEnd);
   if (radius && (!/^\d+$/.test(radius) || Number(radius) < 6 || Number(radius) > 64))
     throw new Error('Enter a radius from 6 to 64 using digits only, or leave it blank for 24.');
+  if (
+    typeof minutes !== 'string' ||
+    (minutes && (!/^\d{1,3}$/.test(minutes) || Number(minutes) < 1 || Number(minutes) > 120))
+  )
+    throw new Error('Use 1 to 120 whole minutes, or leave the time limit blank.');
+  if (typeof keep !== 'string' || keep.length > 160)
+    throw new Error('Enter up to 160 characters of reserves, like oak_log:4,coal:1.');
+  const entries = keep ? keep.split(',').map((entry) => entry.trim()) : [];
+  const names = new Set();
+  for (const entry of entries) {
+    const { name } = parseReserve(entry);
+    if (names.has(name)) throw new Error(`Enter only one reserve for ${item(name)}.`);
+    names.add(name);
+  }
   return {
     goal,
     options: {
@@ -26,6 +53,8 @@ export function readDraft(draft) {
       station,
       at,
       radius: radius ? Number(radius) : 24,
+      keep: entries,
+      minutes: minutes ? Number(minutes) : undefined,
     },
   };
 }
@@ -36,7 +65,8 @@ export function planLines(plan) {
   if (area.storage) rows.push(`One chest or barrel at ${coord(area.storage)}`);
   if (area.plot) rows.push(`Harvest only oak in ${box(area.plot)}. Check for buildings.`);
   if (area.station) rows.push(`Workstation at ${coord(area.station)}`);
-  for (const [name, count] of Object.entries(plan.reserve)) rows.push(`Keep at least ${count} ${item(name)}`);
+  const reserved = Object.entries(plan.reserve).map(([name, count]) => `${count} ${item(name)}`);
+  if (reserved.length) rows.push(`Keep at least ${reserved.join(', ')} in inventory.`);
   if (area.build)
     rows.push(`Build from ${coord(area.build[0])} east and south. Leave a 2×2 interior and an open doorway.`);
   for (const p of area.protect) rows.push(`No edits in ${box(p)}. Walking is possible.`);
@@ -100,12 +130,20 @@ export async function play(adapter, { signal, log = () => {} } = {}) {
         if (!state.taskScreen || state.mode !== 'manual') throw new Error('Return to the task screen to review.');
         // The panel intentionally blocks all control requests while open. Planning only needs an observation.
         const plan = planTask(goal, options, { ...state, paused: false });
-        await send({ action: 'preview', ticket, area: plan.area, lines: planLines(plan) });
-        cached = { goal, options, plan, ticket };
+        requireSafeStart(state);
+        await send({
+          action: 'preview',
+          ticket,
+          area: plan.area,
+          minutes: plan.minutes,
+          reserve: plan.reserve,
+          lines: planLines(plan),
+        });
+        cached = { goal, options, plan, ticket, draft };
         continue;
       }
-      if (request !== 'run' || cached?.ticket !== ticket)
-        throw new Error('Helper restarted or plan expired. Preview again.');
+      if (request !== 'run' || !cached || cached.ticket !== ticket || !isDeepStrictEqual(cached.draft, draft))
+        throw new Error('Helper restarted, draft changed or plan expired. Preview again.');
       const { goal, options, plan } = cached;
       cached = null;
       let pending;

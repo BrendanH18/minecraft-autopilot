@@ -96,7 +96,7 @@ record TaskArea(
     // It must never add a target the player did not mark, or omit a protected box.
     static void requireDraft(JsonObject area, JsonObject draft) {
         String radius = field(draft, "radius");
-        if (!radius.matches("[0-9]*")) throw mismatch();
+        if (!radius.matches("0*[0-9]{0,2}")) throw mismatch();
         if (integer(area, "radius", 6, 64) != (radius.isEmpty() ? 24 : Integer.parseInt(radius))) throw mismatch();
         for (String key : List.of("storage", "station")) {
             if (area.has(key) && !cell(area.get(key)).equals(mark(draft, key))) throw mismatch();
@@ -132,9 +132,14 @@ record TaskArea(
     }
 
     private static Cell mark(JsonObject draft, String key) {
-        String[] p = field(draft, key).split(",", -1);
-        if (p.length != 3) throw mismatch();
-        return new Cell(Integer.parseInt(p[0]), Integer.parseInt(p[1]), Integer.parseInt(p[2]));
+        String value = field(draft, key);
+        if (!value.matches("-?[0-9]+,-?[0-9]+,-?[0-9]+")) throw mismatch();
+        String[] p = value.split(",");
+        try {
+            return new Cell(Integer.parseInt(p[0]), Integer.parseInt(p[1]), Integer.parseInt(p[2]));
+        } catch (NumberFormatException invalid) {
+            throw mismatch();
+        }
     }
 
     private static Box markedBox(JsonObject draft, String key) {

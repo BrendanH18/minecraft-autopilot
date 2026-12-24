@@ -44,6 +44,19 @@ helper polls the same authenticated bridge. It can submit a preview but
 cannot turn a pending preview into a start request. The ticket and previewed
 work area must match the local start. Fabric checks the radius, protected
 box and each requested target against the form, including every shed cell.
+Saved drafts and their names stay local to the mod. Only the current form
+is sent in the response to a `poll` for a preview or queued start. Loading
+a draft creates no ticket. The helper includes the resolved `minutes` and
+`reserve` (a map of namespaced item IDs to held counts) in the `preview`
+reply alongside `area` and `lines`. Fabric refuses missing or changed
+player-entered limits, including previews from older helpers that ignore them.
+The F7 timer starts on acquisition. The helper times the whole run, including
+acquisition, and Fabric checks its own deadline on ticks and requests.
+Fabric checks reserved amounts before starting a deposit, craft, smelt
+or build, and checks again before each transfer, grid fill, furnace load
+or placement. These local checks use the current inventory. Server changes
+can still race an interaction.
+
 Closing an unstarted preview, F8, a
 player or world change, or expiry invalidates the ticket. The helper has
 12 seconds to preview and 8 seconds to claim a queued start. The player has

@@ -356,7 +356,8 @@ export async function prepareFabricGameDirectory({ directory }) {
  * Starts the Fabric development client (or, with `packaged`, the production client with the packaged jars) through
  * Gradle (offline; the cached assets are checked first) and waits
  * until the mod's bridge, written to `home`/bridge.json, reports a connected player. Each call is a fresh client,
- * so session memory such as opened containers never leaks between scenarios. Output is appended to `log`.
+ * so session memory such as opened containers never leaks between scenarios. Only an explicit relaunch within
+ * one scenario may keep the player's saved home and drafts. Output is appended to `log`.
  */
 export async function startFabricClient({
   port,
@@ -372,8 +373,11 @@ export async function startFabricClient({
   java = 'java',
   packaged = false,
   storageStepDelayTicks = 0,
+  resumeProfile = false,
 }) {
-  for (const stale of [bridge, `${bridge}.lock`, join(home, 'homes.json')]) await rm(stale, { force: true });
+  const stale = [bridge, `${bridge}.lock`];
+  if (!resumeProfile) stale.push(join(home, 'homes.json'), join(home, 'tasks.json'), join(home, 'tasks.json.lock'));
+  for (const file of stale) await rm(file, { force: true });
   // Gradle runs on JAVA_HOME or PATH, so a --java JDK has to reach it that way.
   const jdk =
     basename(java) === java

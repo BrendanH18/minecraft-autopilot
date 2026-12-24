@@ -415,8 +415,18 @@ export function formatPlan(plan) {
 }
 
 // Takeover steps return live handles so the scenario can interrupt them. Keep the handles,
-// bridge credentials and one-use codes out of the report, including truncated JSON.
-const privateFields = new Set(['adapter', 'child', 'token', 'lease', 'leaseId', 'ticket', 'approvalCode', 'startWith']);
+// bridge credentials, player drafts and one-use codes out of the report, including truncated JSON.
+const privateFields = new Set([
+  'adapter',
+  'child',
+  'token',
+  'lease',
+  'leaseId',
+  'ticket',
+  'draft',
+  'approvalCode',
+  'startWith',
+]);
 const compact = (value) => {
   if (value === undefined) return undefined;
   try {
@@ -661,7 +671,7 @@ export async function runScenario(scenario, { options, deps, serverConsole, sign
   let session = null;
   let activeBackend = backend;
   const packaged = isPackaged(options);
-  async function startSession(kind) {
+  async function startSession(kind, { resumeProfile = false } = {}) {
     activeBackend = kind === 'fabric' ? backend : BACKENDS.bot;
     const joiningBot = kind === 'bot' && options.backend === 'fabric';
     const connection = {
@@ -678,11 +688,15 @@ export async function runScenario(scenario, { options, deps, serverConsole, sign
             gameDir: where.client,
             log: where.clientLog,
             java: options.java,
+            ...(resumeProfile && { resumeProfile }),
             ...(packaged && { packaged: true }),
             ...(scenario.storageStepDelayTicks && { storageStepDelayTicks: scenario.storageStepDelayTicks }),
           })
         : deps.startBot(connection),
     );
+    // The bridge has just reported a connected player. Count terrain loading, focus, and helper startup
+    // against the configured-world target, including the production smoke check when using packaged jars.
+    const connectedAt = ctx.now();
     if (packaged && kind === 'fabric') {
       // Every session proves it ran the packaged jars in production mode; a scenario on anything else means nothing.
       const smoke = await ctx.step(
@@ -700,8 +714,16 @@ export async function runScenario(scenario, { options, deps, serverConsole, sign
         remappedJars: smoke.remappedJars,
       });
     }
+    if (scenario.keyboard && kind === 'fabric')
+      await ctx.step('verify keyboard focus on the Minecraft window', () => deps.focusClientWindow());
+    return connectedAt;
   }
-  async function switchSession(kind) {
+  const waitForStart = () =>
+    ctx.step('wait for bridge and server to agree on start position and inventory', () =>
+      // Software-rendered Fabric clients load teleported chunks more slowly than the bot.
+      settle(ctx, plan, options.backend === 'fabric' ? 60_000 : 15_000, scenario.takeover),
+    );
+  async function switchSession(kind, { resumeProfile = false } = {}) {
     await ctx.close();
     await ctx.step(`confirm the ${activeBackend.label} left before the next join`, async () => {
       const stopped = session;
@@ -721,18 +743,15 @@ export async function runScenario(scenario, { options, deps, serverConsole, sign
       }
     });
     signal.throwIfAborted();
-    await startSession(kind);
+    const connectedAt = await startSession(kind, { resumeProfile });
+    if (resumeProfile) await waitForStart();
+    return connectedAt;
   }
   try {
     for (const command of plan.fixture) await ctx.step(`fixture: ${command}`, () => ctx.server.command(command));
     await startSession(options.backend ?? 'bot');
-    if (scenario.keyboard)
-      await ctx.step('verify keyboard focus on the Minecraft window', () => deps.focusClientWindow());
     for (const command of plan.prepare) await ctx.step(`prepare: ${command}`, () => ctx.server.command(command));
-    await ctx.step('wait for bridge and server to agree on start position and inventory', () =>
-      // Software-rendered Fabric clients load teleported chunks more slowly than the bot.
-      settle(ctx, plan, options.backend === 'fabric' ? 60_000 : 15_000, scenario.takeover),
-    );
+    await waitForStart();
     // The packaged smoke check doesn't count: the scenario itself must check something.
     const before = record.checks.length;
     await scenario.run(ctx, plan, switchSession);
