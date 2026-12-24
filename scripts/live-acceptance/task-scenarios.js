@@ -647,13 +647,14 @@ export const bankScenario = {
   backends: ['fabric'],
 };
 
-async function waitForPanel(ctx, label, predicate, ms = 15_000) {
-  const until = ctx.now() + ms;
+async function waitForPanel(ctx, label, predicate, { timeoutMs = 15_000, leavingReport } = {}) {
+  const until = ctx.now() + timeoutMs;
   let last;
   do {
     last = await ctx.bridge.observe();
     if (predicate(last)) return last;
-    if (last.taskPhase === 'REPORT' && last.taskScreen) break;
+    // xdotool can finish before Minecraft handles Enter. Only the report we're leaving can linger.
+    if (last.taskPhase === 'REPORT' && last.taskScreen && (!leavingReport || last.taskResult !== leavingReport)) break;
     await ctx.sleep(150);
   } while (ctx.now() < until);
   // A helper transcript or report can contain player input. Record only the state of the panel.
@@ -840,7 +841,7 @@ async function panel(ctx, plan, switchSession) {
         ctx,
         'confirm report',
         (s) => s.mode === 'manual' && s.taskResult?.startsWith('Verified'),
-        150000,
+        { timeoutMs: 150_000 },
       );
       ctx.check('verified and manual after the last server read', !result.stopping && !result.taskScreen);
     }
@@ -958,15 +959,17 @@ panelScenarios.push({
         minutes: '1',
       });
       await ctx.keys.press('enter');
-      await waitForPanel(
+      const refusal = await waitForPanel(
         ctx,
         'refuse missing reserve',
         (s) =>
           s.taskScreen && s.taskPhase === 'REPORT' && s.mode === 'manual' && s.taskResult?.startsWith('Cannot reserve'),
       );
-      ctx.check('no work before replenishment', (await ctx.bridge.observe()).job?.type === 'set_home');
+      ctx.check('no work before replenishment', refusal.job?.type === 'set_home');
       await ctx.keys.press('enter'); // Edit the refused form.
-      await waitForPanel(ctx, 'edit', (s) => s.taskScreen && s.taskPhase === 'EDIT');
+      await waitForPanel(ctx, 'edit', (s) => s.taskScreen && s.taskPhase === 'EDIT' && s.mode === 'manual', {
+        leavingReport: refusal.taskResult,
+      });
       await ctx.server.command(plan.restore);
       await waitForPanel(ctx, 'replenish', (s) => bridgeItemTotals(s.inventory)[log] === 4);
       const before = itemTotals(await ctx.server.inventory());
@@ -974,13 +977,13 @@ panelScenarios.push({
       await waitForPanel(ctx, 'fresh plan', (s) => s.taskPhase === 'READY' && s.mode === 'manual');
       const started = ctx.now();
       await ctx.keys.press('startTask');
-      await waitForPanel(ctx, 'smelting', (s) => s.mode === 'agent' && s.job?.type === 'smelt', 30_000);
+      await waitForPanel(ctx, 'smelting', (s) => s.mode === 'agent' && s.job?.type === 'smelt', { timeoutMs: 30_000 });
       const stopped = await waitForPanel(
         ctx,
         'timeout report',
         (s) =>
           s.mode === 'manual' && !s.stopping && s.taskPhase === 'REPORT' && s.taskResult?.startsWith('Task timed out'),
-        65_000,
+        { timeoutMs: 65_000 },
       );
       const elapsedMs = ctx.now() - started;
       ctx.check(

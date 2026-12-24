@@ -4122,6 +4122,47 @@ test('the F7 limits trial sets aside the player stock separately from the cold f
   assert.equal(plan.verify.filter((command) => command.endsWith(' Items')).length, 3);
 });
 
+test('the F7 limits trial waits for Edit to replace the old refusal but immediately fails a new refusal', async () => {
+  const [scenario] = parseOptions(['--backend', 'fabric', '--scenario', 'task-panel-limits']).scenarios;
+  const plan = scenario.plan({ bot: BOT, lane: scenario.lane });
+  const state = { taskHelper: true, taskScreen: false, taskPhase: 'EDIT', mode: 'manual', job: { type: 'set_home' } };
+  let now = 0;
+  let enters = 0;
+  const ctx = {
+    now: () => now,
+    sleep(ms) {
+      assert.equal(enters, 2, 'only the old refusal can linger');
+      now += ms;
+      if (now >= 300) state.taskPhase = 'EDIT';
+    },
+    check: (label, ok) => assert.ok(ok, label),
+    bridge: { execute() {}, release() {}, observe: () => ({ ...state }) },
+    cli: { start: () => ({ stop() {} }) },
+    keys: {
+      type() {},
+      press(key) {
+        if (key === 'tasks') state.taskScreen = true;
+        if (key !== 'enter') return;
+        enters++;
+        if (enters === 2) return; // Simulate a few frames of latency on Edit.
+        state.taskPhase = 'REPORT';
+        state.taskResult = 'Cannot reserve oak_log:4 from current inventory.';
+      },
+    },
+    server: {
+      command(command) {
+        assert.equal(command, plan.restore);
+        assert.equal(state.taskPhase, 'EDIT');
+        state.inventory = [{ name: 'minecraft:oak_log', count: 4 }];
+      },
+      inventory: () => [],
+    },
+  };
+  await assert.rejects(scenario.run(ctx, plan), /fresh plan failed in REPORT/);
+  assert.equal(enters, 3);
+  assert.ok(now >= 300);
+});
+
 test('the saved F7 trial relaunches, refuses stale drafts and checks the server independently of the helper', async () => {
   const flags = ['--backend', 'fabric'];
   const [scenario] = parseOptions([...flags, '--scenario', 'task-panel-saved']).scenarios;
