@@ -24,6 +24,7 @@ final class TaskInbox {
     private Phase phase = Phase.EDIT;
     private JsonObject draft = new JsonObject();
     private JsonObject approved;
+    private TaskLimits limits = TaskLimits.NONE;
     private long deadline;
     private long lastPoll = Long.MIN_VALUE;
     private String status = "Choose a task or enter your own.";
@@ -68,11 +69,13 @@ final class TaskInbox {
     }
 
     void remember(JsonObject request) {
+        if (phase != Phase.EDIT) throw new IllegalStateException("Edit the task before changing the draft.");
         draft = request.deepCopy();
     }
 
     private void change(Phase phase, String message) {
         this.phase = phase;
+        if (phase == Phase.EDIT || phase == Phase.REPORT) limits = TaskLimits.NONE;
         status = message;
         sequence++;
     }
@@ -99,7 +102,16 @@ final class TaskInbox {
     }
 
     void tick() {
-        if (pending() && time.getAsLong() >= deadline) cancel("Request expired. Check the helper and preview again.");
+        if (pending() && time.getAsLong() - deadline >= 0)
+            cancel("Request expired. Check the helper and preview again.");
+    }
+
+    TaskLimits limits() {
+        return phase == Phase.RUNNING ? limits : TaskLimits.NONE;
+    }
+
+    boolean runExpired() {
+        return limits().minutes() > 0 && time.getAsLong() - deadline >= 0;
     }
 
     boolean start() {
@@ -124,6 +136,7 @@ final class TaskInbox {
             return;
         }
         progress = "Starting task";
+        deadline = time.getAsLong() + limits.minutes() * 60_000_000_000L;
         change(Phase.RUNNING, progress);
     }
 
@@ -190,6 +203,7 @@ final class TaskInbox {
                 JsonObject area = body.getAsJsonObject("area");
                 if (area == null) throw new IllegalArgumentException("Missing work area.");
                 TaskArea.requireDraft(area, draft);
+                limits = TaskLimits.fromPreview(draft, body);
                 lines = readLines(body);
                 approved = area.deepCopy();
                 deadline = time.getAsLong() + 90_000_000_000L;

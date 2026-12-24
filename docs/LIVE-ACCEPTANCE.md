@@ -179,6 +179,7 @@ npm run acceptance:bot -- --accept-eula --scenario task-logs --scenario task-sta
   --scenario task-tools --scenario task-charcoal --scenario task-warm \
   --scenario task-shed --scenario task-guard
 npm run acceptance:fabric -- --accept-eula --scenario task-panel --scenario task-panel-stop --scenario task-bank
+npm run acceptance:fabric -- --accept-eula --scenario task-panel-saved --scenario task-panel-limits
 npm run acceptance:fabric -- --accept-eula --scenario fabric-store-model \
   --scenario fabric-store-model-blocked --scenario fabric-store-model-f8 \
   --model qwen3.5:4b --no-thinking
@@ -209,9 +210,28 @@ The shed trial checks each of 48 cells independently. The guard trial
 records elapsed time and samples of health and hunger under a roof in a
 controlled world. It cannot establish survival odds in a hostile world.
 
-The panel trials enter a draft with real key presses. One starts the job,
-the other suspends the helper, queues a start, presses F8 and resumes the
-helper. The separate local-model trials use the general planner, including
+The panel trials enter a draft with real key presses. `task-panel` starts
+the job. `task-panel-stop` suspends the helper, queues a start, presses F8
+and resumes the helper. Select `task-panel-saved` explicitly to save a
+six-log delivery and discard its preview. The trial checks that another
+home cannot use the draft, then restores the original home and relaunches
+the client and helper. Loading must leave the player in manual control with every
+field intact. A fresh preview and Start must deliver six new logs, leave
+four held and preserve the marked exclusions. `observations.configuredStartMs`
+measures from the first connected player observation on rejoin to seeing the
+task running. This includes waiting for terrain, helper startup, scripted
+keys and the checks in the editor. `observations.panelStartMs` measures
+just the part from F7 to running. Neither includes launcher or server
+startup or human reading time.
+
+`task-panel-limits` tries a 16-charcoal batch with a missing reserve.
+Preview must refuse before taking control. Once the player has the four
+logs and one coal to keep, a fresh run should stop at the one-minute
+limit. The server checks the partial batch, the reserved items, the
+selected chest and the untouched barrel. The furnace can keep burning
+after control returns.
+
+The separate local-model trials use the general planner, including
 a blocked chest and a real reply delivered after takeover. CPU model trials
 are pre-checks only. The keyboard, packaged client and account requirements
 in the release checklist still apply.

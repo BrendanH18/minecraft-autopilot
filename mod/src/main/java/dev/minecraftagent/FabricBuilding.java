@@ -66,6 +66,7 @@ final class FabricBuilding {
     private String blockId;
     private Block block;
     private Item item;
+    private TaskLimits limits;
     private List<BuildingRules.Step> order = List.of();
     /** The next step to place; steps before it are confirmed. */
     private int index;
@@ -138,7 +139,7 @@ final class FabricBuilding {
      * Plans the build from the client world, the 36 main inventory slots and the player position, and fails with the
      * shared sentence before anything moves.
      */
-    void begin(String blockId, List<BuildingRules.Cell> cells) {
+    void begin(String blockId, List<BuildingRules.Cell> cells, TaskLimits limits) {
         placed.clear();
         order = List.of();
         index = 0;
@@ -146,6 +147,7 @@ final class FabricBuilding {
         walking = false;
         placement.reset();
         this.blockId = blockId;
+        this.limits = limits;
         Identifier id = Identifier.of(blockId);
         block = Registries.BLOCK.get(id);
         item = Registries.ITEM.get(id);
@@ -160,6 +162,10 @@ final class FabricBuilding {
         BuildingRules.Plan plan =
                 BuildingRules.plan(blockId, cells, inventory, player.getX(), player.getY(), player.getZ(), this::found);
         if (!plan.ok()) throw new IllegalStateException(plan.message());
+        limits.requireSpend(
+                blockId,
+                BuildingRules.heldCount(inventory, blockId),
+                plan.order().size());
         order = plan.order();
         actionWorld = client.world;
         actionPlayer = player;
@@ -332,11 +338,13 @@ final class FabricBuilding {
     /** A hotbar slot holding the block, else a main inventory slot; -1 when none is held. */
     private int heldSlot(PlayerInventory inventory) {
         int found = -1;
+        int held = 0;
         for (int slot = 0; slot < InventoryRoom.MAIN_SLOTS; slot++)
             if (inventory.getStack(slot).isOf(item)) {
-                if (slot < HotbarTool.HOTBAR_SLOTS) return slot;
+                held += inventory.getStack(slot).getCount();
                 if (found < 0) found = slot;
             }
+        limits.requireSpend(blockId, held, order.size() - index);
         return found;
     }
 

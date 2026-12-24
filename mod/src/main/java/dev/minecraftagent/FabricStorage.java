@@ -113,9 +113,11 @@ final class FabricStorage {
     private JsonObject transferContainer;
 
     private TaskArea area;
+    private TaskLimits limits = TaskLimits.NONE;
 
-    void restrict(TaskArea area) {
+    void restrict(TaskArea area, TaskLimits limits) {
         this.area = area;
+        this.limits = limits;
     }
 
     private BlockPos selectedStorage() {
@@ -187,6 +189,7 @@ final class FabricStorage {
         String id = Registries.ITEM.getId(item).toString();
         if (held == 0) throw new IllegalStateException(JobMessages.noneToDeposit(id));
         if (requested > held) throw new IllegalStateException(JobMessages.depositShort(held, id, requested));
+        limits.requireSpend(id, held, amount);
         List<BlockPos> nearby = area != null ? List.of(selectedStorage()) : nearby();
         if (nearby.isEmpty())
             throw new IllegalStateException("No chest or barrel within 16 blocks. Move near storage first.");
@@ -244,8 +247,7 @@ final class FabricStorage {
      */
     void beginCraft(String identity, CraftingRecipes.Recipe recipe, int count) {
         reset(identity, Mode.CRAFT, null, count);
-        FabricCrafting.requireIngredients(client, recipe, count);
-        crafting = new FabricCrafting(client, recipe, count);
+        crafting = new FabricCrafting(client, recipe, count, limits);
         if (!recipe.table()) {
             crafting.use(client.player.playerScreenHandler, 2, System.nanoTime());
             phase = Phase.CRAFTING;
@@ -266,7 +268,7 @@ final class FabricStorage {
      */
     void beginSmelt(String identity, SmeltingRecipes.Recipe recipe, int count) {
         reset(identity, Mode.SMELT, null, count);
-        smelting = new FabricSmelting(client, recipe, count, area == null ? null : area.fuel());
+        smelting = new FabricSmelting(client, recipe, count, area == null ? null : area.fuel(), limits);
         BlockPos furnace = nearest(Blocks.FURNACE);
         if (furnace == null) {
             placeHeld(Items.FURNACE, SmeltingRecipes.noFurnace(recipe.output()));
@@ -547,6 +549,17 @@ final class FabricStorage {
             String itemId = Registries.ITEM.getId(item).toString();
             if (transfer.remaining() == 0)
                 return new Result(true, JobMessages.deposited(transfer.confirmed(), itemId, where(canonical(target))));
+            if (limits.reserve().containsKey(itemId)) {
+                limits.requireSpend(itemId, held, transfer.remaining());
+                // The transfer uses the mirrored stack sizes to choose between moving a whole stack and
+                // splitting it. Don't spend a reserve if a player-slot update has since changed the source.
+                for (int slot = size; slot < stacks.size(); slot++) {
+                    ItemStack source = stacks.get(slot);
+                    if (source.isOf(item)
+                            && !ItemStack.areEqual(source, owned.getSlot(slot).getStack()))
+                        throw new IllegalStateException("Inventory changed. Check your reserves and preview again.");
+                }
+            }
             if (!transferStack(stacks, size, false))
                 return new Result(
                         false, JobMessages.depositFull(where(canonical(target)), transfer.confirmed(), amount, itemId));

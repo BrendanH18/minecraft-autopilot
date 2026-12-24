@@ -105,6 +105,8 @@ Counts mean *additional* items, not a final total. Collecting can dig into terra
 
 With a matching Fabric mod and CLI, run `npm start -- play` once. In a copy of your world press **F7**, save home in a shelter and select **Logs**. Mark one chest and two corners around disposable oak. Press **Enter** to check the plan, then **Start**. Press **F8** to take control back. The helper shows how many logs reached storage and whether you made it home.
 
+Use **Save** in F7 to [keep a named chore for another session](docs/PLAYER-TASKS.md#save-a-chore-for-another-session). You can reserve materials and set a time limit. **Open** restores the form at the same home. Every run needs a fresh preview and your approval.
+
 The [player task guide](docs/PLAYER-TASKS.md#run-a-chore-in-minecraft) also covers replacing missing stone tools, making charcoal, building a small shed and watching a shelter. These five experimental tasks use fixed recipes and checks. You can [try them in the workshop](docs/PLAYER-TASKS.md#try-the-workshop-without-minecraft) without a game or model.
 
 ### Use the server bot

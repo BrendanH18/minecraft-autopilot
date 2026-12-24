@@ -9,6 +9,8 @@ import { projectRoot } from '../../src/config.js';
 /** Scenario key names → X keysyms. */
 export const KEYS = Object.freeze({
   tasks: 'F7',
+  saveTask: 'ctrl+s',
+  savedTasks: 'ctrl+o',
   startTask: 'ctrl+Return',
   f8: 'F8',
   escape: 'Escape',

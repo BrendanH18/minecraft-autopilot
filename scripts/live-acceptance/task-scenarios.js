@@ -2,6 +2,7 @@ import { lowerFood, serverValue } from './vitals.js';
 // These opt-in runs exercise the public command against both game clients. Success comes from independent
 // server reads. Keep the expected shape and material counts here so a planner regression cannot grade itself.
 import { setTimeout as delay } from 'node:timers/promises';
+import { isDeepStrictEqual } from 'node:util';
 import { bridgeItemTotals, distance, itemTotals, sameTotals } from './nbt-parse.js';
 
 const key = ({ x, y, z }) => `${x},${y},${z}`;
@@ -646,50 +647,182 @@ export const bankScenario = {
   backends: ['fabric'],
 };
 
-async function panel(ctx, plan) {
+async function waitForPanel(ctx, label, predicate, { timeoutMs = 15_000, leavingReport } = {}) {
+  const until = ctx.now() + timeoutMs;
+  let last;
+  do {
+    last = await ctx.bridge.observe();
+    if (predicate(last)) return last;
+    // xdotool can finish before Minecraft handles Enter. Only the report we're leaving can linger.
+    if (last.taskPhase === 'REPORT' && last.taskScreen && (!leavingReport || last.taskResult !== leavingReport)) break;
+    await ctx.sleep(150);
+  } while (ctx.now() < until);
+  // A helper transcript or report can contain player input. Record only the state of the panel.
+  throw new Error(`${label} failed in ${last.taskPhase} (${last.mode}).`);
+}
+
+async function openPanel(ctx) {
+  await waitForPanel(ctx, 'connect helper', (s) => s.taskHelper);
+  await ctx.keys.press('tasks');
+  await waitForPanel(ctx, 'open panel', (s) => s.taskScreen && s.taskPhase === 'EDIT');
+}
+
+async function closePanel(ctx) {
+  await ctx.keys.press('escape');
+  await waitForPanel(ctx, 'close panel', (s) => !s.taskScreen && s.taskPhase === 'EDIT');
+}
+
+function panelFields(plan) {
+  const [plotStart, plotEnd] = plan.args[plan.args.indexOf('--plot') + 1].split(':');
+  return {
+    goal: plan.goal,
+    storage: key(plan.points.chest),
+    station: '',
+    plotStart,
+    plotEnd,
+    protectStart: plotStart,
+    protectEnd: plotStart,
+    ...(plan.kind === 'panel-saved' && { at: '', radius: '18', keep: 'oak_log:4', minutes: '7' }),
+  };
+}
+
+async function enterPanelFields(ctx, fields) {
+  for (const [name, field] of Object.entries(fields)) {
+    if (name !== 'goal') await ctx.keys.press('tab');
+    if (field) await ctx.keys.type(field);
+  }
+}
+
+async function setPanelHome(ctx, point) {
+  if (point) {
+    await ctx.server.command(`tp ${ctx.bot} ${pos(point)}`);
+    await waitForPanel(ctx, 'move to home', (s) => distance(s.player.position, point) < 0.5);
+  }
+  await ctx.bridge.execute({ type: 'set_home' });
+  await ctx.bridge.release();
+}
+
+// Inspect only the request that the real keys produced. The helper remains the sole source of the plan.
+// Never return the request to ctx.step or log the ticket or the draft.
+async function loadPanelDraft(ctx, helper, expected, wrongHome) {
+  const observer = await ctx.connect();
+  const poll = () => observer.request('/v1/tasks', { action: 'poll' }, ctx.signal);
+  helper.suspend();
+  try {
+    await ctx.keys.press('savedTasks');
+    await ctx.keys.press('enter');
+    // The menu and the editor share the EDIT phase. Allow a frame to process the selection.
+    await ctx.sleep(250);
+    const state = await ctx.bridge.observe();
+    if (state.mode !== 'manual' || !state.taskScreen || state.taskPhase !== 'EDIT' || (await poll()).request)
+      throw new Error('Selecting a saved task must leave the editor idle under manual control.');
+    await ctx.keys.press('enter');
+    await waitForPanel(ctx, 'fresh preview request', (s) => s.taskPhase === 'PREVIEW' && s.mode === 'manual');
+    const { request, draft } = await poll();
+    const matches =
+      request === 'preview' && (wrongHome ? draft?.goal === expected.goal : isDeepStrictEqual(draft, expected));
+    const label = wrongHome
+      ? 'a different home cannot load the saved chore over the current goal'
+      : 'the restored form requests a fresh preview with every saved field';
+    ctx.check(label, matches);
+    if (!matches) throw new Error(label);
+    if (wrongHome) await closePanel(ctx);
+  } finally {
+    helper.resume();
+  }
+}
+
+async function reopenPanel(ctx, switchSession) {
+  const before = await ctx.bridge.observe();
+  const uuid = await ctx.server.uuid();
+  const connectedAt = await switchSession('fabric', { resumeProfile: true });
+  await ctx.step('confirm the same player and home in a fresh manual client', async () => {
+    const after = await ctx.bridge.observe();
+    if (
+      uuid.length !== 4 ||
+      !isDeepStrictEqual(uuid, await ctx.server.uuid()) ||
+      before.player.dimension !== after.player.dimension ||
+      !before.home ||
+      !isDeepStrictEqual(before.home, after.home) ||
+      before.controlEpoch === after.controlEpoch ||
+      after.mode !== 'manual' ||
+      after.taskPhase !== 'EDIT' ||
+      after.taskScreen ||
+      after.job
+    )
+      throw new Error('The fresh client did not return to the original idle player, dimension and saved home.');
+  });
+  return connectedAt;
+}
+
+async function checkOtherHome(ctx, plan, helper) {
+  await ctx.step('try the saved list at a different home, then restore home', async () => {
+    const { home } = await ctx.bridge.observe();
+    await setPanelHome(ctx, plan.points.otherHome);
+    if (isDeepStrictEqual(home, (await ctx.bridge.observe()).home)) throw new Error('Home did not move.');
+    await openPanel(ctx);
+    const goal = 'Guard for 12 seconds';
+    await ctx.keys.type(goal);
+    await loadPanelDraft(ctx, helper, { goal }, true);
+    await setPanelHome(ctx, plan.points.start);
+    if (!isDeepStrictEqual(home, (await ctx.bridge.observe()).home)) throw new Error('Home did not return.');
+  });
+}
+
+async function restorePanel(ctx, plan, helper) {
+  await waitForPanel(ctx, 'connect helper', (s) => s.taskHelper);
+  const started = ctx.now();
+  await ctx.step('F7, Ctrl+O, Enter to load, Enter for a new preview', async () => {
+    await openPanel(ctx);
+    await loadPanelDraft(ctx, helper, panelFields(plan), false);
+    await waitForPanel(ctx, 'restored preview', (s) => s.taskPhase === 'READY' && s.mode === 'manual' && s.taskScreen);
+  });
+  return started;
+}
+
+async function panel(ctx, plan, switchSession) {
   const {
     points: { start, chest, near },
     kind,
   } = plan;
-  await ctx.bridge.execute({ type: 'set_home' });
-  await ctx.bridge.release();
-  const helper = ctx.cli.start(['play']);
-  async function waitFor(label, predicate, ms = 15000) {
-    const until = ctx.now() + ms;
-    let last;
-    do {
-      last = await ctx.bridge.observe();
-      if (predicate(last)) return last;
-      if (last.taskPhase === 'REPORT' && last.taskScreen) break;
-      await ctx.sleep(150);
-    } while (ctx.now() < until);
-    throw new Error(
-      `${label} failed. ${last.taskPhase} ${last.taskResult ?? ''} ${last.job?.message ?? ''}. ${helper.output().stderr.slice(-400)}`,
-    );
-  }
+  const saved = kind === 'panel-saved';
+  const quota = saved ? 6 : kind === 'panel-stop' ? 0 : 8;
+  await setPanelHome(ctx);
+  let helper = ctx.cli.start(['play']);
+  let connectedAt, openedAt;
   try {
-    await ctx.step('F7 opens the player task form', async () => {
-      await waitFor('connect helper', (s) => s.taskHelper);
-      await ctx.keys.press('tasks');
-      await waitFor('open panel', (s) => s.taskScreen && s.taskPhase === 'EDIT');
-    });
+    await ctx.step('F7 opens the player task form', () => openPanel(ctx));
     await ctx.step('enter the request and mark a plot, one excluded log and the chosen chest', async () => {
-      const [plotStart, plotEnd] = plan.args[plan.args.indexOf('--plot') + 1].split(':');
-      await ctx.keys.type('Gather and store 8 oak logs');
-      for (const field of [key(chest), null, plotStart, plotEnd, plotStart, plotStart]) {
-        await ctx.keys.press('tab');
-        if (field) await ctx.keys.type(field);
+      await enterPanelFields(ctx, panelFields(plan));
+      if (saved) {
+        await ctx.keys.press('saveTask');
+        await ctx.keys.type('Wood supply');
+        await ctx.keys.press('enter');
       }
       await ctx.keys.press('enter');
-      const ready = await waitFor('preview', (s) => s.taskPhase === 'READY');
+      const ready = await waitForPanel(ctx, 'preview', (s) => s.taskPhase === 'READY');
       ctx.check('manual during preview', ready.mode === 'manual' && ready.taskScreen);
     });
+    if (saved) {
+      await closePanel(ctx);
+      await checkOtherHome(ctx, plan, helper);
+      await ctx.step('change the unsaved goal before quitting', async () => {
+        await openPanel(ctx);
+        await ctx.keys.type('Make 1 charcoal');
+        await closePanel(ctx);
+        await helper.stop();
+        helper = null;
+      });
+      connectedAt = await reopenPanel(ctx, switchSession);
+      helper = ctx.cli.start(['play']);
+      openedAt = await restorePanel(ctx, plan, helper);
+    }
     if (kind === 'panel-stop') helper.suspend();
     await ctx.keys.press('startTask');
     if (kind === 'panel-stop') {
-      await waitFor('queued', (s) => s.taskPhase === 'QUEUED');
+      await waitForPanel(ctx, 'queued', (s) => s.taskPhase === 'QUEUED');
       await ctx.keys.press('f8');
-      await waitFor('F8', (s) => s.taskPhase === 'REPORT');
+      await waitForPanel(ctx, 'F8', (s) => s.taskPhase === 'REPORT');
       helper.resume();
       await ctx.sleep(2000);
       const later = await ctx.bridge.observe();
@@ -698,32 +831,36 @@ async function panel(ctx, plan) {
         later.taskPhase === 'REPORT' && later.mode === 'manual' && later.job?.type === 'set_home',
       );
     } else {
-      await waitFor('start', (s) => s.mode === 'agent' && s.taskPhase === 'RUNNING');
-      const result = await waitFor(
+      await waitForPanel(ctx, 'start', (s) => s.mode === 'agent' && s.taskPhase === 'RUNNING');
+      if (saved) {
+        const runningAt = ctx.now();
+        ctx.note('configuredStartMs', runningAt - connectedAt);
+        ctx.note('panelStartMs', runningAt - openedAt);
+      }
+      const result = await waitForPanel(
+        ctx,
         'confirm report',
         (s) => s.mode === 'manual' && s.taskResult?.startsWith('Verified'),
-        150000,
+        { timeoutMs: 150_000 },
       );
-      ctx.check('verified and manual after the last server read', !result.stopping && !result.taskScreen, {
-        status: result.taskResult,
-      });
+      ctx.check('verified and manual after the last server read', !result.stopping && !result.taskScreen);
     }
     const position = await ctx.server.position();
     const held = itemTotals(await ctx.server.inventory());
     const stored = itemTotals(await ctx.server.items(chest));
     ctx.check(
       'server confirms the exact gain and return home',
-      distance(start, position) <= 2 && held[log] === 4 && stored[log] === (kind === 'panel-stop' ? 16 : 24),
+      distance(start, position) <= 2 &&
+        sameTotals(held, { [log]: 4, 'minecraft:iron_axe': 1 }) &&
+        sameTotals(stored, { [log]: 16 + quota, [cobble]: 64, [coal]: 2 }),
       { position, held, stored },
     );
     ctx.check('the other container is untouched', (await ctx.server.items(near)).length === 0);
-    await verifyPlot(ctx, plan, kind === 'panel-stop' ? 0 : 8);
-    for (const { point, expected } of plan.cells)
-      ctx.check(`${key(point)} is ${expected}`, await ctx.server.testBlock(point, expected));
+    await verifyPlot(ctx, plan, quota);
+    await verifyCells(ctx, plan);
   } finally {
-    helper.resume();
-    await helper.stop();
-    ctx.note('helper', helper.output().stderr.slice(-1000));
+    helper?.resume();
+    await helper?.stop();
   }
 }
 export const panelScenarios = ['panel', 'panel-stop'].map((kind, i) => ({
@@ -747,3 +884,135 @@ export const panelScenarios = ['panel', 'panel-stop'].map((kind, i) => ({
   expect: ['manual at home, exact server-confirmed inventory and storage, excluded logs intact'],
   run: panel,
 }));
+
+panelScenarios.push({
+  id: 'task-panel-saved',
+  lane: 185,
+  backends: ['fabric'],
+  experimental: true,
+  longRunning: true,
+  keyboard: true,
+  title: 'Restore a named F7 chore after restarting Fabric and approve a fresh preview',
+  release: ['Experimental player controls. No v0.1 release gate.'],
+  plan(input) {
+    const plan = fixture(input, 'logs', 'Gather and store 6 oak logs');
+    const { start } = plan.points;
+    plan.points.otherHome = { ...start, x: start.x - 2 };
+    plan.reads.push(`data get entity ${input.bot} UUID`, 'list');
+    return { ...plan, kind: 'panel-saved', bot: input.bot };
+  },
+  during: ({ bot, points }) => [points.otherHome, points.start].map((point) => `tp ${bot} ${pos(point)}`),
+  actions: [
+    'Set home, start play and enter the protected plot, chest, radius 18, keep oak_log:4 and 7 minutes in F7',
+    'Ctrl+S, name the chore, preview and discard the preview',
+    'Move home, check the saved task is unavailable, then return home',
+    'Change the unsaved goal, quit play and Fabric, confirm departure and rejoin with the same profile',
+    'Time from world entry through helper startup, F7, Ctrl+O, load, fresh preview and Ctrl+Enter to start',
+  ],
+  expect: [
+    'same server player, manual until explicit approval, all saved fields restored',
+    'six new logs stored, four kept, protected and outside logs untouched, manual at home',
+  ],
+  run: panel,
+});
+
+// A cold furnace needs over two minutes for sixteen logs. A one-minute player limit must
+// return control with a partial batch, even though the furnace will continue burning.
+panelScenarios.push({
+  id: 'task-panel-limits',
+  lane: 186,
+  backends: ['fabric'],
+  experimental: true,
+  longRunning: true,
+  keyboard: true,
+  title: 'F7 refuses a missing reserve and stops a long smelt at the player time limit',
+  release: ['Experimental player controls. No v0.1 release gate.'],
+  plan(input) {
+    const plan = fixture(input, 'charcoal', 'Make 16 charcoal');
+    plan.prepare.push(`give ${input.bot} ${coal} 1`);
+    return { ...plan, restore: `give ${input.bot} ${log} 4` };
+  },
+  during: (plan) => [plan.restore],
+  actions: [
+    'Set home, start play, enter a 16-charcoal batch in F7 with a one-minute limit and keep oak_log:4,coal:1',
+    'Confirm refusal, supply the four missing logs, preview again and start',
+    'Wait for the time limit, then check manual control and the partial batch on the server',
+  ],
+  expect: ['no takeover before replenishing reserves, four logs and one coal held after the timeout'],
+  async run(ctx, plan) {
+    const { chest, station, near } = plan.points;
+    await setPanelHome(ctx);
+    const helper = ctx.cli.start(['play']);
+    try {
+      await openPanel(ctx);
+      await enterPanelFields(ctx, {
+        goal: plan.goal,
+        storage: key(chest),
+        station: key(station),
+        plotStart: '',
+        plotEnd: '',
+        protectStart: '',
+        protectEnd: '',
+        at: '',
+        radius: '24',
+        keep: 'oak_log:4,coal:1',
+        minutes: '1',
+      });
+      await ctx.keys.press('enter');
+      const refusal = await waitForPanel(
+        ctx,
+        'refuse missing reserve',
+        (s) =>
+          s.taskScreen && s.taskPhase === 'REPORT' && s.mode === 'manual' && s.taskResult?.startsWith('Cannot reserve'),
+      );
+      ctx.check('no work before replenishment', refusal.job?.type === 'set_home');
+      await ctx.keys.press('enter'); // Edit the refused form.
+      await waitForPanel(ctx, 'edit', (s) => s.taskScreen && s.taskPhase === 'EDIT' && s.mode === 'manual', {
+        leavingReport: refusal.taskResult,
+      });
+      await ctx.server.command(plan.restore);
+      await waitForPanel(ctx, 'replenish', (s) => bridgeItemTotals(s.inventory)[log] === 4);
+      const before = itemTotals(await ctx.server.inventory());
+      await ctx.keys.press('enter');
+      await waitForPanel(ctx, 'fresh plan', (s) => s.taskPhase === 'READY' && s.mode === 'manual');
+      const started = ctx.now();
+      await ctx.keys.press('startTask');
+      await waitForPanel(ctx, 'smelting', (s) => s.mode === 'agent' && s.job?.type === 'smelt', { timeoutMs: 30_000 });
+      const stopped = await waitForPanel(
+        ctx,
+        'timeout report',
+        (s) =>
+          s.mode === 'manual' && !s.stopping && s.taskPhase === 'REPORT' && s.taskResult?.startsWith('Task timed out'),
+        { timeoutMs: 65_000 },
+      );
+      const elapsedMs = ctx.now() - started;
+      ctx.check(
+        'control returned at one minute',
+        elapsedMs >= 59_000 && elapsedMs < 70_000 && stopped.job?.type === 'smelt' && stopped.job.status !== 'running',
+        { elapsedMs },
+      );
+      const held = itemTotals(await ctx.server.inventory());
+      const inside = itemTotals(await ctx.server.items(station));
+      const charcoal = 'minecraft:charcoal';
+      const made = (held[charcoal] ?? 0) - before[charcoal];
+      ctx.check(
+        'the server confirms a partial batch and both reserves',
+        made > 0 &&
+          made < 16 &&
+          inside[log] > 0 &&
+          inside[log] + (inside[charcoal] ?? 0) + made === 16 &&
+          held[log] === 4 &&
+          held[coal] === 1 &&
+          sameTotals(held, { ...before, [charcoal]: before[charcoal] + made }),
+        { held, inside },
+      );
+      ctx.check(
+        'only the selected stock was withdrawn',
+        sameTotals(itemTotals(await ctx.server.items(chest)), { [cobble]: 64 }) &&
+          !(await ctx.server.items(near)).length,
+      );
+    } finally {
+      await helper.stop();
+    }
+  },
+});

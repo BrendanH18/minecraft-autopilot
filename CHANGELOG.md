@@ -34,6 +34,8 @@ Changes being prepared for the initial experimental release. Acceptance is track
 
 ### Added
 
+- [Saved F7 chores](docs/PLAYER-TASKS.md#save-a-chore-for-another-session). Save the request, marked blocks, material reserves and time limit at your current home. Reopen the form after restarting Minecraft and review a fresh plan before giving the agent control.
+
 - [Player chores](docs/PLAYER-TASKS.md) on Minecraft 1.21.1. Press F7 with the local `play` helper running, or preview with `task`. Approve one bounded job to store oak, replenish stone tools, make charcoal, build a shed or watch a shelter. F8 takes back control. The general Ollama planner also sees how much is left to gather and store.
 
 - Experimental [guided handoff](docs/PLAYER-TASKS.md#4-continue-on-a-dedicated-server) for one server task. The CLI checks the character and inventory at each join and asks you to confirm both departures. Microsoft-authenticated handoff still needs live acceptance.

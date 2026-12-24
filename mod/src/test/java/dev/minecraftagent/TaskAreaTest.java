@@ -35,6 +35,11 @@ class TaskAreaTest {
         JsonObject area = settings();
         area.remove("build");
         TaskArea.requireDraft(area, draft);
+        JsonObject bad = draft.deepCopy();
+        bad.addProperty("storage", "+4,64,-2");
+        assertThrows(IllegalArgumentException.class, () -> TaskArea.requireDraft(area, bad));
+        bad.addProperty("storage", "4294967300,64,-2");
+        assertThrows(IllegalArgumentException.class, () -> TaskArea.requireDraft(area, bad));
         area.add("station", json("""
            {"x":5,"y":64,"z":1}
            """));
@@ -73,6 +78,11 @@ class TaskAreaTest {
         TaskArea.requireDraft(area, draft);
         draft.addProperty("radius", "+24");
         assertThrows(IllegalArgumentException.class, () -> TaskArea.requireDraft(area, draft));
+        draft.addProperty("radius", "9".repeat(40));
+        var error = assertThrows(IllegalArgumentException.class, () -> TaskArea.requireDraft(area, draft));
+        assertEquals("The preview does not match the marked work area.", error.getMessage());
+        draft.addProperty("radius", "00024");
+        TaskArea.requireDraft(area, draft);
         draft.addProperty("radius", "24");
         cells.get(37).getAsJsonObject().addProperty("x", 9);
         assertThrows(IllegalArgumentException.class, () -> TaskArea.requireDraft(area, draft));
