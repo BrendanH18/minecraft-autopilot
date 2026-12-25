@@ -10,36 +10,6 @@ const deep = (value) => {
 
 export const BACKENDS = Object.freeze(['demo', 'mineflayer', 'fabric']);
 
-export const TRANSITIONS = deep({
-  f8: 'The player presses F8 (the takeover binding), also while a screen is open.',
-  menu: 'The player opens or closes a game screen (pause menu, inventory, or the storage, crafting or furnace screen the agent opened).',
-  stop: 'Emergency stop: `/v1/stop` (`mc-agent stop`, `minecraft_stop`) from any process.',
-  cancel: 'Agent cancel: `/v1/cancel` (`minecraft_cancel`) with the session lease; control is kept.',
-  expiry: 'Lease expiry: the controlling process stops heartbeating for the 8 s lease.',
-  disconnect: 'The connection to the world or server ends.',
-  death: 'The player dies.',
-  dimension: 'The world, player, or dimension changes under the session.',
-  'takeover-while-stopping':
-    'Control is taken back and a new session is requested before the interrupted native work has settled.',
-  'inventory-full':
-    'The inventory runs out of room for the collection target: no empty main slot and no partial stack of it with space.',
-  'tool-loss': 'The last tool the collection target needs (a pickaxe for cobblestone) breaks or leaves the inventory.',
-});
-
-export const ACTIVITIES = deep({
-  idle: 'Control held with no job running (the agent is waiting for model inference).',
-  goto: 'Navigating to a coordinate.',
-  collect: 'Mining blocks for a collection quota.',
-  'collect-recovery': 'Returning to the collection start after mining ended (deadline or failure).',
-  eat: 'Equipping and consuming food.',
-  deposit: 'Moving stacks into a chest or barrel.',
-  withdraw: 'Taking stacks out of a chest or barrel.',
-  craft: 'Repeating a crafting recipe in the inventory grid or at a crafting table.',
-  smelt: 'Smelting in a furnace the agent loaded, taking each output as it appears.',
-  build: 'Placing held blocks into the cells of a build, one at a time.',
-  wait: 'A timed wait.',
-});
-
 // What must not happen after the transition takes effect, and how to see it without trusting the agent.
 export const HALTS = deep({
   movement: { text: 'no further movement', observe: 'two `data get entity <player> Pos` reads 5 s apart match' },
@@ -103,8 +73,16 @@ const released = (message, halts, extra = {}) => ({
   next: NEW_SESSION,
   ...extra,
 });
+const kept = (status, message, halts) => ({
+  mode: 'agent',
+  job: { status, message },
+  halts,
+  stoppingWindow: false,
+  next: { lease: 'same' },
+});
 const ALL = { automated: ['demo', 'mineflayer'], manual: ['fabric'] };
 const FABRIC_ONLY = (reason) => ({ automated: [], manual: ['fabric'], gaps: { demo: reason, mineflayer: reason } });
+const NO_DEMO = (reason) => ({ automated: ['mineflayer'], manual: ['fabric'], gaps: { demo: reason } });
 const NO_INPUT = 'No in-game player input on this backend; `stop` scenarios cover its takeover path.';
 const NO_RECOVERY = 'DemoDriver collection has no mining phase or return trip to interrupt.';
 const NO_WORLD =
@@ -385,9 +363,7 @@ const SCENARIOS = [
     title: 'Emergency stop during recovery after a mining timeout',
     transition: 'stop',
     interrupts: 'collect-recovery',
-    automated: ['mineflayer'],
-    manual: ['fabric'],
-    gaps: { demo: NO_RECOVERY },
+    ...NO_DEMO(NO_RECOVERY),
     expect: released(M.stop, ['movement', 'mining']),
     fabric: {
       setup:
@@ -442,13 +418,7 @@ const SCENARIOS = [
     transition: 'cancel',
     interrupts: 'craft',
     ...ALL,
-    expect: {
-      mode: 'agent',
-      job: { status: 'cancelled', message: M.cancel },
-      halts: ['crafting'],
-      stoppingWindow: false,
-      next: { lease: 'same' },
-    },
+    expect: kept('cancelled', M.cancel, ['crafting']),
     fabric: {
       setup:
         'Hold 16 oak logs; from an MCP client take control and call `minecraft_action` with `{"type":"craft","item":"oak_planks","count":64}`.',
@@ -463,13 +433,7 @@ const SCENARIOS = [
     transition: 'cancel',
     interrupts: 'wait',
     ...ALL,
-    expect: {
-      mode: 'agent',
-      job: { status: 'cancelled', message: M.cancel },
-      halts: ['movement'],
-      stoppingWindow: false,
-      next: { lease: 'same' },
-    },
+    expect: kept('cancelled', M.cancel, ['movement']),
     fabric: {
       setup:
         'From an MCP client, call `minecraft_take_control`, then `minecraft_action` with `{"type":"wait","seconds":30}`.',
@@ -484,13 +448,7 @@ const SCENARIOS = [
     transition: 'cancel',
     interrupts: 'eat',
     ...ALL,
-    expect: {
-      mode: 'agent',
-      job: { status: 'cancelled', message: M.cancel },
-      halts: ['consumption'],
-      stoppingWindow: false,
-      next: { lease: 'same' },
-    },
+    expect: kept('cancelled', M.cancel, ['consumption']),
     fabric: {
       setup:
         'Lower food to 17 or 18, not lower: the session keeps control after a cancel, and at 16 or less automatic eating starts at once. From an MCP client take control and call `minecraft_action` with `{"type":"eat"}`.',
@@ -530,9 +488,7 @@ const SCENARIOS = [
     title: 'Disconnect while mining',
     transition: 'disconnect',
     interrupts: 'collect',
-    automated: ['mineflayer'],
-    manual: ['fabric'],
-    gaps: { demo: NO_WORLD },
+    ...NO_DEMO(NO_WORLD),
     expect: released(M.disconnect, ['mining', 'movement'], {
       next: { lease: 'new', refused: 'Enter a (Minecraft )?world' },
     }),
@@ -562,9 +518,7 @@ const SCENARIOS = [
     title: 'Dimension change while idle',
     transition: 'dimension',
     interrupts: 'idle',
-    automated: ['mineflayer'],
-    manual: ['fabric'],
-    gaps: { demo: NO_WORLD },
+    ...NO_DEMO(NO_WORLD),
     expect: released(null, ['movement']),
     fabric: {
       setup: 'Start `mc-agent agent "<goal>" --model <model>` and wait for a model decision.',
@@ -577,9 +531,7 @@ const SCENARIOS = [
     title: 'Dimension change during navigation',
     transition: 'dimension',
     interrupts: 'goto',
-    automated: ['mineflayer'],
-    manual: ['fabric'],
-    gaps: { demo: NO_WORLD },
+    ...NO_DEMO(NO_WORLD),
     expect: released(M.dimension, ['movement']),
     fabric: {
       setup: 'Run `mc-agent goto <x> <y> <z>` about 40 blocks away.',
@@ -655,15 +607,8 @@ const SCENARIOS = [
     title: 'Inventory fills while mining for a collection quota',
     transition: 'inventory-full',
     interrupts: 'collect',
-    automated: ['demo', 'mineflayer'],
-    manual: ['fabric'],
-    expect: {
-      mode: 'agent',
-      job: { status: 'failed', message: M.inventoryFull },
-      halts: ['mining'],
-      stoppingWindow: false,
-      next: { lease: 'same' },
-    },
+    ...ALL,
+    expect: kept('failed', M.inventoryFull, ['mining']),
     fabric: {
       setup:
         'Stand near trees holding an axe and no oak logs; fill all but one of the other main slots (hotbar and inventory) with full stacks, e.g. `/give <player> minecraft:cobblestone 2176` (34 stacks). From an MCP client, call `minecraft_take_control`.',
@@ -680,16 +625,8 @@ const SCENARIOS = [
     title: 'The last pickaxe breaks while mining for a cobblestone quota',
     transition: 'tool-loss',
     interrupts: 'collect',
-    automated: ['mineflayer'],
-    manual: ['fabric'],
-    gaps: { demo: NO_TOOLS },
-    expect: {
-      mode: 'agent',
-      job: { status: 'failed', message: M.toolLoss },
-      halts: ['mining', 'movement'],
-      stoppingWindow: false,
-      next: { lease: 'same' },
-    },
+    ...NO_DEMO(NO_TOOLS),
+    expect: kept('failed', M.toolLoss, ['mining', 'movement']),
     fabric: {
       setup:
         'Stand beside a row of at least five cobblestone blocks (`/fill`), holding no cobblestone and no pickaxe except a wooden one with two uses left: `/give <player> minecraft:wooden_pickaxe[minecraft:damage=57]`. From an MCP client, call `minecraft_take_control`.',
@@ -794,13 +731,7 @@ const SCENARIOS = [
     transition: 'cancel',
     interrupts: 'smelt',
     ...SMELT_FABRIC,
-    expect: {
-      mode: 'agent',
-      job: { status: 'cancelled', message: M.cancel },
-      halts: ['smelting'],
-      stoppingWindow: false,
-      next: { lease: 'same' },
-    },
+    expect: kept('cancelled', M.cancel, ['smelting']),
     fabric: {
       setup: `${SMELT_SETUP}From an MCP client take control and call \`minecraft_action\` with \`{"type":"smelt","item":"charcoal","count":3}\`.`,
       action: 'Cancel that call (or call `minecraft_cancel`) while the furnace is smelting.',
@@ -873,13 +804,7 @@ const SCENARIOS = [
     transition: 'cancel',
     interrupts: 'build',
     ...BUILD_SHARED,
-    expect: {
-      mode: 'agent',
-      job: { status: 'cancelled', message: M.cancel },
-      halts: ['building'],
-      stoppingWindow: false,
-      next: { lease: 'same' },
-    },
+    expect: kept('cancelled', M.cancel, ['building']),
     fabric: {
       setup:
         'Hold exactly 16 cobblestone on flat ground. From an MCP client take control and call `minecraft_action` with `{"type":"build","block":"cobblestone","shape":"wall","x":<x>,"y":<y>,"z":<z>,"width":8,"height":2}`, the corner 2 blocks east of you at foot level.',

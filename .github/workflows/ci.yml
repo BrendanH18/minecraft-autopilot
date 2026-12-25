@@ -121,8 +121,8 @@ jobs:
           java-version: 21
       # scripts/gradle.js keeps GRADLE_USER_HOME in .gradle-user/ and setup downloads
       # into .deps/, so setup-java's Gradle cache would miss them. The key covers the
-      # Gradle build files, the wrapper, and the scripts that pin the Baritone and
-      # Fabric API jars. Scheduled runs skip the cache to exercise every download.
+      # Gradle build files, the wrapper, and the scripts that download the Baritone
+      # and Fabric API jars. Scheduled runs skip the cache to exercise every download.
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         if: github.event_name != 'schedule'
         with:

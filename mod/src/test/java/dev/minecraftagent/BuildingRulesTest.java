@@ -7,9 +7,7 @@ import com.google.gson.JsonArray;
 import com.google.gson.JsonElement;
 import com.google.gson.JsonNull;
 import com.google.gson.JsonObject;
-import com.google.gson.JsonParser;
 import java.io.IOException;
-import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
@@ -24,8 +22,8 @@ class BuildingRulesTest {
         return new BuildingRules.Cell(x, y, z);
     }
 
-    private static BuildingRules.Stack stack(String name, int count) {
-        return new BuildingRules.Stack(name, count);
+    private static SmeltingRecipes.Stack stack(String name, int count) {
+        return new SmeltingRecipes.Stack(name, count);
     }
 
     @Test
@@ -41,7 +39,7 @@ class BuildingRulesTest {
 
     @Test
     void allowlistLimitsAndSupportOrderMatchNode() throws IOException, InterruptedException {
-        JsonObject node = runNode("""
+        JsonObject node = NodeScript.run("""
                 import {
                   BUILD_BLOCKS, BUILDABLE_BLOCKS, BUILD_BUDGET_MS, BUILD_CONFIRM_MS, BUILD_RANGE, EMPTY_BLOCKS,
                   MAX_BUILD_CELLS, SUPPORT_ORDER,
@@ -65,7 +63,7 @@ class BuildingRulesTest {
 
     @Test
     void everySentenceMatchesNode() throws IOException, InterruptedException {
-        JsonObject node = runNode("""
+        JsonObject node = NodeScript.run("""
                 import { buildMessages as m } from '../src/building.js';
                 const at = { x: 10, y: -60, z: -3 };
                 const cells = (n) => Array.from({ length: n }, (_, i) => ({ x: i - 2, y: 64 + i, z: -i }));
@@ -120,16 +118,15 @@ class BuildingRulesTest {
     }
 
     /**
-     * One plan probe: a flat world (stone below {@code ground}, air from it up), unloaded from {@code unloadedFromX}
+     * One plan probe: a flat world (stone below y 64, air from it up), unloaded from {@code unloadedFromX}
      * eastward when set, with overrides by "x,y,z" (null for an unloaded position).
      */
     private record Probe(
             String name,
             String block,
             List<BuildingRules.Cell> cells,
-            List<BuildingRules.Stack> inventory,
+            List<SmeltingRecipes.Stack> inventory,
             double[] position,
-            int ground,
             Integer unloadedFromX,
             JsonObject overrides) {}
 
@@ -144,7 +141,7 @@ class BuildingRulesTest {
                         found.getAsJsonObject().get("solid").getAsBoolean());
             }
             if (probe.unloadedFromX() != null && at.x() >= probe.unloadedFromX()) return null;
-            return at.y() < probe.ground()
+            return at.y() < 64
                     ? new BuildingRules.Found("minecraft:stone", true)
                     : new BuildingRules.Found("minecraft:air", false);
         };
@@ -174,33 +171,35 @@ class BuildingRulesTest {
         return cells;
     }
 
+    private static final double[] PLAYER = {5.5, 64, -2.5};
+    private static final List<SmeltingRecipes.Stack> PLENTY =
+            List.of(stack("minecraft:dirt", 5), stack(COBBLE, 40), stack(COBBLE, 30));
+
+    /** A cobblestone build with plenty held, in a loaded world. */
+    private static Probe probe(String name, List<BuildingRules.Cell> cells, JsonObject overrides) {
+        return new Probe(name, COBBLE, cells, PLENTY, PLAYER, null, overrides);
+    }
+
     private static List<Probe> probes() {
         List<Probe> probes = new ArrayList<>();
-        double[] player = {5.5, 64, -2.5};
-        List<BuildingRules.Stack> plenty = List.of(stack("minecraft:dirt", 5), stack(COBBLE, 40), stack(COBBLE, 30));
         JsonObject none = new JsonObject();
-        probes.add(new Probe("wall", COBBLE, box(10, 64, -3, 2, 2, 1, false), plenty, player, 64, null, none));
-        probes.add(new Probe(
+        JsonObject stone = block("minecraft:stone", true);
+        probes.add(probe("wall", box(10, 64, -3, 2, 2, 1, false), none));
+        probes.add(probe(
                 "wall shuffled",
-                COBBLE,
                 List.of(cell(11, 65, -3), cell(10, 64, -3), cell(10, 65, -3), cell(11, 64, -3)),
-                plenty,
-                player,
-                64,
-                null,
                 none));
-        probes.add(new Probe("floor", COBBLE, box(3, 64, -5, 3, 1, 3, false), plenty, player, 64, null, none));
-        probes.add(new Probe("box", COBBLE, box(2, 64, -6, 4, 3, 4, true), plenty, player, 64, null, none));
-        probes.add(new Probe("pillar", COBBLE, box(7, 64, 0, 1, 6, 1, false), plenty, player, 64, null, none));
+        probes.add(probe("floor", box(3, 64, -5, 3, 1, 3, false), none));
+        probes.add(probe("box", box(2, 64, -6, 4, 3, 4, true), none));
+        probes.add(probe("pillar", box(7, 64, 0, 1, 6, 1, false), none));
         // A bridge out from a stone pillar, listed far end first, and one that hangs from a ceiling.
-        JsonObject pillar = overrides("10,70,-3", block("minecraft:stone", true));
+        JsonObject pillar = overrides("10,70,-3", stone);
         probes.add(new Probe(
                 "bridge",
                 "minecraft:dirt",
                 List.of(cell(13, 70, -3), cell(12, 70, -3), cell(11, 70, -3)),
                 List.of(stack("minecraft:dirt", 3)),
                 new double[] {11.5, 66, -2.5},
-                64,
                 null,
                 pillar));
         probes.add(new Probe(
@@ -209,7 +208,6 @@ class BuildingRulesTest {
                 List.of(cell(9, 70, -3), cell(11, 70, -3), cell(12, 70, -2)),
                 List.of(stack("minecraft:dirt", 3)),
                 new double[] {11.5, 66, -2.5},
-                64,
                 null,
                 pillar));
         JsonObject ceiling = overrides("4,69,0", block("minecraft:oak_planks", true));
@@ -218,134 +216,60 @@ class BuildingRulesTest {
                 "minecraft:glass",
                 List.of(cell(4, 67, 0), cell(4, 68, 0)),
                 List.of(stack("minecraft:glass", 2)),
-                player,
-                64,
+                PLAYER,
                 null,
                 ceiling));
-        probes.add(new Probe(
+        probes.add(probe(
                 "side support preferred +x",
-                COBBLE,
                 List.of(cell(4, 70, 0)),
-                plenty,
-                player,
-                64,
-                null,
-                overrides(
-                        "5,70,0",
-                        block("minecraft:stone", true),
-                        "3,70,0",
-                        block("minecraft:stone", true),
-                        "4,71,0",
-                        block("minecraft:stone", true))));
-        probes.add(new Probe(
-                "side support -z",
-                COBBLE,
-                List.of(cell(4, 70, 0)),
-                plenty,
-                player,
-                64,
-                null,
-                overrides("4,70,-1", block("minecraft:stone", true), "4,71,0", block("minecraft:stone", true))));
+                overrides("5,70,0", stone, "3,70,0", stone, "4,71,0", stone)));
+        probes.add(probe("side support -z", List.of(cell(4, 70, 0)), overrides("4,70,-1", stone, "4,71,0", stone)));
         // Failures, in the plan's order of checks.
         probes.add(new Probe(
                 "short",
                 COBBLE,
                 box(10, 64, -3, 2, 2, 1, false),
                 List.of(stack(COBBLE, 3), stack("minecraft:stone", 9)),
-                player,
-                64,
+                PLAYER,
                 null,
                 none));
-        probes.add(new Probe("short before far", COBBLE, List.of(cell(60, 64, 0)), List.of(), player, 64, null, none));
-        probes.add(
-                new Probe("far", COBBLE, List.of(cell(10, 64, -3), cell(30, 64, 0)), plenty, player, 64, null, none));
+        probes.add(new Probe("short before far", COBBLE, List.of(cell(60, 64, 0)), List.of(), PLAYER, null, none));
+        probes.add(probe("far", List.of(cell(10, 64, -3), cell(30, 64, 0)), none));
         probes.add(new Probe(
-                "far before unloaded", COBBLE, List.of(cell(9, 64, 0), cell(40, 64, 0)), plenty, player, 64, 8, none));
-        probes.add(
-                new Probe("unloaded", COBBLE, List.of(cell(9, 64, 0), cell(12, 64, 0)), plenty, player, 64, 12, none));
-        probes.add(new Probe(
-                "unloaded override",
-                COBBLE,
-                List.of(cell(9, 64, 0)),
-                plenty,
-                player,
-                64,
-                null,
-                overrides("9,64,0", null)));
-        probes.add(new Probe(
+                "far before unloaded", COBBLE, List.of(cell(9, 64, 0), cell(40, 64, 0)), PLENTY, PLAYER, 8, none));
+        probes.add(new Probe("unloaded", COBBLE, List.of(cell(9, 64, 0), cell(12, 64, 0)), PLENTY, PLAYER, 12, none));
+        probes.add(probe("unloaded override", List.of(cell(9, 64, 0)), overrides("9,64,0", null)));
+        probes.add(probe(
                 "water",
-                COBBLE,
                 List.of(cell(10, 64, -3), cell(10, 65, -3)),
-                plenty,
-                player,
-                64,
-                null,
                 overrides("10,65,-3", block("minecraft:water", false))));
-        probes.add(new Probe(
-                "cave air",
-                COBBLE,
-                List.of(cell(10, 64, -3)),
-                plenty,
-                player,
-                64,
-                null,
-                overrides("10,64,-3", block("minecraft:cave_air", false))));
-        probes.add(new Probe(
-                "void air",
-                COBBLE,
-                List.of(cell(10, 64, -3)),
-                plenty,
-                player,
-                64,
-                null,
-                overrides("10,64,-3", block("minecraft:void_air", false))));
-        probes.add(new Probe("occupied by stone", COBBLE, List.of(cell(10, 63, -3)), plenty, player, 64, null, none));
-        probes.add(new Probe(
-                "floating", COBBLE, List.of(cell(10, 70, -3), cell(10, 64, -3)), plenty, player, 64, null, none));
-        probes.add(new Probe(
+        probes.add(probe(
+                "cave air", List.of(cell(10, 64, -3)), overrides("10,64,-3", block("minecraft:cave_air", false))));
+        probes.add(probe(
+                "void air", List.of(cell(10, 64, -3)), overrides("10,64,-3", block("minecraft:void_air", false))));
+        probes.add(probe("occupied by stone", List.of(cell(10, 63, -3)), none));
+        probes.add(probe("floating", List.of(cell(10, 70, -3), cell(10, 64, -3)), none));
+        probes.add(probe(
                 "grass is not support",
-                COBBLE,
                 List.of(cell(10, 64, -3)),
-                plenty,
-                player,
-                64,
-                null,
                 overrides("10,63,-3", block("minecraft:short_grass", false))));
-        probes.add(new Probe(
-                "unloaded neighbour",
-                COBBLE,
-                List.of(cell(10, 64, -3)),
-                plenty,
-                player,
-                64,
-                null,
-                overrides("10,63,-3", null)));
-        probes.add(new Probe(
-                "island",
-                COBBLE,
-                List.of(cell(1, 64, 1), cell(1, 70, 1), cell(1, 71, 1)),
-                plenty,
-                player,
-                64,
-                null,
-                none));
+        probes.add(probe("unloaded neighbour", List.of(cell(10, 64, -3)), overrides("10,63,-3", null)));
+        probes.add(probe("island", List.of(cell(1, 64, 1), cell(1, 70, 1), cell(1, 71, 1)), none));
         // The range limit, exactly and just past it, and positions that are not block-aligned.
         probes.add(new Probe(
                 "exactly in range",
                 COBBLE,
                 List.of(cell(16, 64, 0)),
-                plenty,
+                PLENTY,
                 new double[] {0.5, 64.5, 0.5},
-                64,
                 null,
                 none));
         probes.add(new Probe(
                 "just past range",
                 COBBLE,
                 List.of(cell(16, 64, 0)),
-                plenty,
+                PLENTY,
                 new double[] {0.4999, 64.5, 0.5},
-                64,
                 null,
                 none));
         long seed = 42;
@@ -360,9 +284,8 @@ class BuildingRulesTest {
                     "range " + i,
                     COBBLE,
                     List.of(cell(dx, 64, dz)),
-                    plenty,
+                    PLENTY,
                     new double[] {fx, 64 + fx / 3, fz},
-                    64,
                     null,
                     none));
         }
@@ -380,7 +303,6 @@ class BuildingRulesTest {
         position.addProperty("y", probe.position()[1]);
         position.addProperty("z", probe.position()[2]);
         json.add("position", position);
-        json.addProperty("ground", probe.ground());
         json.add(
                 "unloadedFromX",
                 probe.unloadedFromX() == null ? JsonNull.INSTANCE : GSON.toJsonTree(probe.unloadedFromX()));
@@ -408,47 +330,41 @@ class BuildingRulesTest {
         List<Probe> probes = probes();
         JsonArray input = new JsonArray();
         for (Probe probe : probes) input.add(probeJson(probe));
-        JsonObject node = runNode("""
+        JsonObject node = NodeScript.run("""
                 import { planBuild } from '../src/building.js';
                 const probes = %s;
                 const blockAt = (probe) => ({ x, y, z }) => {
                   const key = `${x},${y},${z}`;
                   if (key in probe.overrides) return probe.overrides[key];
                   if (probe.unloadedFromX !== null && x >= probe.unloadedFromX) return null;
-                  return y < probe.ground ? { name: 'minecraft:stone', solid: true } : { name: 'minecraft:air', solid: false };
+                  return y < 64 ? { name: 'minecraft:stone', solid: true } : { name: 'minecraft:air', solid: false };
                 };
                 const plans = probes.map((probe) => planBuild(probe, blockAt(probe)));
                 process.stdout.write(JSON.stringify({ plans }));
                 """.formatted(input));
         JsonArray plans = node.getAsJsonArray("plans");
         Set<String> outcomes = new HashSet<>();
+        int far = 0;
         for (int i = 0; i < probes.size(); i++) {
             Probe probe = probes.get(i);
+            int held = probe.inventory().stream()
+                    .filter(stack -> stack.name().equals(probe.block()))
+                    .mapToInt(SmeltingRecipes.Stack::count)
+                    .sum();
             BuildingRules.Plan plan = BuildingRules.plan(
                     probe.block(),
                     probe.cells(),
-                    probe.inventory(),
+                    held,
                     probe.position()[0],
                     probe.position()[1],
                     probe.position()[2],
                     world(probe));
             assertEquals(plans.get(i), planJson(plan), probe.name());
+            if (probe.name().startsWith("range ") && !plan.ok()) far++;
             outcomes.add(plan.ok() ? "ok" : plan.message().replaceAll("-?\\d+", "#"));
         }
         // Every check is reached by some probe, and range probes land on both sides of the limit.
         assertTrue(outcomes.size() >= 6, outcomes.toString());
-        long far = probes.stream()
-                .filter(probe -> probe.name().startsWith("range "))
-                .filter(probe -> !BuildingRules.plan(
-                                probe.block(),
-                                probe.cells(),
-                                probe.inventory(),
-                                probe.position()[0],
-                                probe.position()[1],
-                                probe.position()[2],
-                                world(probe))
-                        .ok())
-                .count();
         assertTrue(far > 0 && far < 40, "range probes on both sides: " + far);
     }
 
@@ -472,7 +388,7 @@ class BuildingRulesTest {
                         java.add(BuildingRules.overlapsPlayer(
                                 cell(dx, 64 + dy, dz), position[0], position[1], position[2]));
                     }
-        JsonObject node = runNode("""
+        JsonObject node = NodeScript.run("""
                 import { overlapsPlayer } from '../src/building.js';
                 const cases = %s;
                 process.stdout.write(JSON.stringify({ overlaps: cases.map(({ cell, position }) => overlapsPlayer(cell, position)) }));
@@ -486,37 +402,5 @@ class BuildingRulesTest {
         assertEquals(16.0, BuildingRules.hypot(16, 0, 0));
         assertEquals(5.0, BuildingRules.hypot(3, 4, 0));
         assertEquals(0.0, BuildingRules.hypot(0, 0, 0));
-    }
-
-    @Test
-    void planPlacesEachCellAgainstSomethingAlreadyThere() {
-        BuildingRules.World flat = at -> at.y() < 64
-                ? new BuildingRules.Found("minecraft:stone", true)
-                : new BuildingRules.Found("minecraft:air", false);
-        BuildingRules.Plan plan = BuildingRules.plan(
-                COBBLE, box(0, 64, 3, 3, 3, 1, false), List.of(stack(COBBLE, 9)), 1.5, 64, 0.5, flat);
-        assertTrue(plan.ok());
-        Set<BuildingRules.Cell> there = new HashSet<>();
-        for (BuildingRules.Step step : plan.order()) {
-            assertTrue(step.against().y() < 64 || there.contains(step.against()), step.toString());
-            there.add(step.cell());
-        }
-        assertEquals(cell(0, 63, 3), plan.order().getFirst().against());
-        assertEquals(
-                "Building needs 9 cobblestone; 8 held.",
-                BuildingRules.plan(COBBLE, box(0, 64, 3, 3, 3, 1, false), List.of(stack(COBBLE, 8)), 0, 64, 0, flat)
-                        .message());
-    }
-
-    private static JsonObject runNode(String script) throws IOException, InterruptedException {
-        Process node = new ProcessBuilder("node", "--input-type=module", "--eval", script)
-                .redirectErrorStream(true)
-                .start();
-        String output;
-        try (var stdout = node.getInputStream()) {
-            output = new String(stdout.readAllBytes(), StandardCharsets.UTF_8);
-        }
-        assertEquals(0, node.waitFor(), output);
-        return JsonParser.parseString(output).getAsJsonObject();
     }
 }

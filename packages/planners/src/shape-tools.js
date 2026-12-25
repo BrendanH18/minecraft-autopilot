@@ -1,4 +1,5 @@
 import { numeric, positive, count, radians, wrap, sequence, checked } from './spatial-inputs.js';
+import { budgetFits, fitCeil } from './resource-rounding.js';
 
 function polygon(value) {
   const ps = String(value)
@@ -177,14 +178,18 @@ export function shapeCalculation(command, args = []) {
       break;
     }
     case 'convex': {
-      const ps = polygon(a[0]);
+      const ps = polygon(a[0]),
+        reach = Math.max(...ps.flatMap((p) => [Math.abs(p.x), Math.abs(p.z)]));
       result =
         new Set(
           ps
             .map((p, i) => {
               const q = ps[(i + 1) % ps.length],
-                r = ps[(i + 2) % ps.length];
-              return Math.sign((q.x - p.x) * (r.z - q.z) - (q.z - p.z) * (r.x - q.x));
+                r = ps[(i + 2) % ps.length],
+                turn = (q.x - p.x) * (r.z - q.z) - (q.z - p.z) * (r.x - q.x),
+                // The size of the terms the turn was taken from, and so of its roundoff.
+                scale = reach * (Math.abs(q.x - p.x) + Math.abs(q.z - p.z) + Math.abs(r.x - q.x) + Math.abs(r.z - q.z));
+              return budgetFits(Math.abs(turn) + scale, scale) ? 0 : Math.sign(turn);
             })
             .filter(Boolean),
         ).size === 1;
@@ -218,7 +223,13 @@ export function shapeCalculation(command, args = []) {
       break;
     }
     case 'paint-budget': {
-      result = Math.ceil((area(polygon(a[0])) * count(a[1])) / positive(a[2]));
+      const ps = polygon(a[0]),
+        coats = count(a[1]),
+        coverage = positive(a[2]),
+        painted = area(ps) * coats,
+        // The size of the products the area was taken from, and so of its roundoff.
+        scale = coats * edges(ps).reduce((n, e) => n + Math.abs(e.from.x * e.to.z) + Math.abs(e.to.x * e.from.z), 0);
+      result = fitCeil(painted / coverage, (n) => budgetFits(painted + scale, n * coverage + scale));
       break;
     }
     case 'raster-centers': {

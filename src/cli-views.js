@@ -272,6 +272,14 @@ export function maxStackSize(name) {
   if (STACK_16.test(short)) return { maxStack: 16, stackSizeAssumed: false };
   return { maxStack: 64, stackSizeAssumed: !STACK_64.test(short) && !FOOD_VALUES[short] };
 }
+/** Stack size of an item the backend reported, which may come from a mod. */
+export function observedStackSize(name) {
+  try {
+    return maxStackSize(name);
+  } catch {
+    return { maxStack: 64, stackSizeAssumed: true };
+  }
+}
 
 export const MAIN_SLOTS = 36;
 export function freeSlotsView(state, { item } = {}) {
@@ -317,15 +325,6 @@ const snapshotSchema = z.object({
   home: coordinates.extend({ dimension: z.string().optional() }).nullish(),
 });
 
-function validSnapshot(value) {
-  const result = snapshotSchema.safeParse(value);
-  if (!result.success)
-    throw new Error(
-      `Snapshot is not a valid mc-agent snapshot (${result.error.issues[0].path.join('.') || 'root'}: ${result.error.issues[0].message}).`,
-    );
-  return result.data;
-}
-
 export function parseSnapshot(text) {
   let parsed;
   try {
@@ -333,7 +332,12 @@ export function parseSnapshot(text) {
   } catch {
     throw new Error('Snapshot is not valid JSON.');
   }
-  return validSnapshot(parsed);
+  const result = snapshotSchema.safeParse(parsed);
+  if (!result.success)
+    throw new Error(
+      `Snapshot is not a valid mc-agent snapshot (${result.error.issues[0].path.join('.') || 'root'}: ${result.error.issues[0].message}).`,
+    );
+  return result.data;
 }
 
 const delta = (from, to) => ({
@@ -345,8 +349,7 @@ const sameHome = (a, b) =>
   JSON.stringify(a && [a.x, a.y, a.z, a.dimension ?? null]) ===
   JSON.stringify(b && [b.x, b.y, b.z, b.dimension ?? null]);
 
-export function compareView(snapshot, state, now = new Date()) {
-  const before = validSnapshot(snapshot);
+export function compareView(before, state, now = new Date()) {
   return {
     savedAt: before.savedAt,
     ...diffObservations(before, state, playerPosition(state), (now - Date.parse(before.savedAt)) / 1000),
@@ -387,9 +390,7 @@ function diffObservations(before, state, position, elapsedSeconds) {
   };
 }
 
-export function diffSnapshotsView(first, second) {
-  const before = validSnapshot(first),
-    after = validSnapshot(second);
+export function diffSnapshotsView(before, after) {
   return {
     from: before.savedAt,
     to: after.savedAt,
@@ -471,12 +472,12 @@ export function riskView(state) {
   };
 }
 
-const countBy = (entries, key) => {
+export const countBy = (entries, key) => {
   const counts = new Map();
   for (const entry of entries) counts.set(key(entry), (counts.get(key(entry)) || 0) + 1);
   return [...counts]
     .map(([name, count]) => ({ name, count }))
-    .sort((a, b) => b.count - a.count || a.name.localeCompare(b.name));
+    .sort((a, b) => b.count - a.count || String(a.name).localeCompare(String(b.name)));
 };
 
 export function censusView(state, { radius } = {}) {
@@ -502,12 +503,7 @@ export function slotsView(state) {
   const stacks = (state.inventory || [])
     .filter((stack) => stack.count > 0)
     .map((stack) => {
-      let size;
-      try {
-        size = maxStackSize(stack.name);
-      } catch {
-        size = { maxStack: 64, stackSizeAssumed: true };
-      }
+      const size = observedStackSize(stack.name);
       return {
         slot: Number.isInteger(stack.slot) ? stack.slot : null,
         name: stack.name,

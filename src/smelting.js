@@ -1,11 +1,7 @@
 // The bounded smelting allowlist shared by protocol validation, the demo, the server bot, the planner, and criteria.
 // Each output lists the items a plain furnace smelts into it in vanilla 1.21.1. A furnace slot holds one kind of item,
 // so one smelt uses one input type and one fuel type. `SmeltingRecipes.java` mirrors this file for the Fabric mod.
-import { PLANKS, WOODS, describeMissing } from './recipes.js';
-
-const id = (name) => `minecraft:${name}`;
-const short = (name) => name.replace('minecraft:', '');
-const xyz = ({ x, y, z }) => `${x} ${y} ${z}`;
+import { PLANKS, WOODS, describeMissing, id, short, xyz } from './recipes.js';
 
 /** The eight collectible logs: charcoal's inputs, and a fuel. */
 export const LOGS = Object.freeze(WOODS.map((wood) => id(`${wood}_log`)));

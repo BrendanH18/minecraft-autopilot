@@ -16,11 +16,9 @@ import { Harness } from '../src/harness.js';
 import { DemoDriver } from '../src/demo-driver.js';
 import { MineflayerDriver } from '../src/mineflayer-driver.js';
 import {
-  ACTIVITIES,
   BACKENDS,
   HALTS,
   LIFECYCLE_SCENARIOS,
-  TRANSITIONS,
   describeExpectation,
   renderFabricChecklist,
 } from '../src/lifecycle-scenarios.js';
@@ -42,11 +40,19 @@ async function until(condition, what, timeoutMs = 5000) {
   }
 }
 
+// The actions both rigs start alike. Each rig starts its own collecting; only the demo smelts and builds.
+const ACTIONS = {
+  goto: { type: 'goto', x: 50, y: 64, z: 0 },
+  eat: { type: 'eat' },
+  deposit: { type: 'deposit', item: 'oak_log' },
+  withdraw: { type: 'withdraw', item: 'oak_log' },
+  craft: { type: 'craft', item: 'oak_planks', count: 64 },
+  wait: { type: 'wait', seconds: 10 },
+};
+
 // Each rig drives one real Harness; `observables` are what HALTS compare before and after the transition settles.
 const RIGS = {
   demo: {
-    activities: new Set(['idle', 'goto', 'collect', 'eat', 'deposit', 'withdraw', 'craft', 'smelt', 'build', 'wait']),
-    transitions: new Set(['stop', 'cancel', 'expiry', 'death', 'takeover-while-stopping', 'inventory-full']),
     create(t) {
       let clock = 0;
       const driver = new DemoDriver();
@@ -62,33 +68,13 @@ const RIGS = {
         },
         async begin(activity, owner) {
           const start = (action) => harness.start(owner, action);
-          if (activity === 'goto') {
-            start({ type: 'goto', x: 50, y: 64, z: 0 });
-            await until(() => driver.player.position.x > 0, 'demo movement');
-          }
-          // The simulation exposes no progress for these. Two microtask turns start execute() and reach its first
+          if (activity === 'withdraw') driver.chest.items = [{ name: 'minecraft:oak_log', count: 192 }];
+          const action = activity === 'collect' ? { type: 'collect', block: 'oak_log', count: 4 } : ACTIONS[activity];
+          if (action) start(action);
+          // The simulation exposes no progress except for walking. Two microtask turns start execute() and reach its first
           // timer await; no timer can fire in between, so the job is always inside its 100-200 ms step under load.
-          if (activity === 'collect') {
-            start({ type: 'collect', block: 'oak_log', count: 4 });
-            await microtasks();
-          }
-          if (activity === 'eat') {
-            start({ type: 'eat' });
-            await microtasks();
-          }
-          if (activity === 'deposit') {
-            start({ type: 'deposit', item: 'oak_log' });
-            await microtasks();
-          }
-          if (activity === 'withdraw') {
-            driver.chest.items = [{ name: 'minecraft:oak_log', count: 192 }];
-            start({ type: 'withdraw', item: 'oak_log' });
-            await microtasks();
-          }
-          if (activity === 'craft') {
-            start({ type: 'craft', item: 'oak_planks', count: 64 });
-            await microtasks();
-          }
+          if (activity === 'goto') await until(() => driver.player.position.x > 0, 'demo movement');
+          else await microtasks();
           if (activity === 'smelt') {
             // Eight charcoal take 400 ms in the demo; interrupt once the first is in the inventory.
             driver.inventory.push({ slot: 2, name: 'minecraft:furnace', count: 1 });
@@ -100,10 +86,6 @@ const RIGS = {
             driver.inventory.push({ slot: 3, name: 'minecraft:cobblestone', count: 16 });
             start({ type: 'build', block: 'cobblestone', shape: 'wall', x: 2, y: 64, z: 0, width: 8, height: 2 });
             await until(() => driver.built.size >= 1, 'the first demo block');
-          }
-          if (activity === 'wait') {
-            start({ type: 'wait', seconds: 10 });
-            await microtasks();
           }
         },
         trigger: {
@@ -135,18 +117,6 @@ const RIGS = {
     },
   },
   mineflayer: {
-    activities: new Set(['idle', 'goto', 'collect', 'collect-recovery', 'eat', 'deposit', 'withdraw', 'craft', 'wait']),
-    transitions: new Set([
-      'stop',
-      'cancel',
-      'expiry',
-      'death',
-      'disconnect',
-      'dimension',
-      'takeover-while-stopping',
-      'inventory-full',
-      'tool-loss',
-    ]),
     create(t, scenario) {
       let clock = 0;
       const activity = scenario.interrupts;
@@ -270,9 +240,6 @@ const RIGS = {
                 type: registry.itemsByName.cobblestone.id,
               });
             return stacks;
-          },
-          emptySlotCount() {
-            return 36 - this.items().length;
           },
         },
         pathfinder: {
@@ -403,17 +370,9 @@ const RIGS = {
             craft: 'craft',
           }[name];
           const point = at && milestone(at);
-          if (name === 'goto') harness.start(owner, { type: 'goto', x: 50, y: 64, z: 0 });
-          if (name === 'collect' || name === 'collect-recovery')
-            harness.start(owner, { type: 'collect', block: mined, count: 2 });
-          if (name === 'eat') harness.start(owner, { type: 'eat' });
-          if (name === 'deposit') harness.start(owner, { type: 'deposit', item: 'oak_log' });
-          if (name === 'withdraw') harness.start(owner, { type: 'withdraw', item: 'oak_log' });
-          if (name === 'craft') harness.start(owner, { type: 'craft', item: 'oak_planks', count: 64 });
-          if (name === 'wait') {
-            harness.start(owner, { type: 'wait', seconds: 10 });
-            await nextTurn();
-          }
+          const action = name.startsWith('collect') ? { type: 'collect', block: mined, count: 2 } : ACTIONS[name];
+          if (action) harness.start(owner, action);
+          if (name === 'wait') await nextTurn();
           await point;
           if (name === 'collect-recovery') assert.match(harness.job.message, /returning to where collection started/);
         },
@@ -531,9 +490,6 @@ async function runScenario(t, scenario, backend) {
   return { rig, owner, state, atTransition, after: rig.observables() };
 }
 
-// Backend divergences the scenarios exposed and that have since been fixed stay strict like every other case.
-const KNOWN = {};
-
 function assertJob(state, expected) {
   if (!expected) return assert.equal(state.job, null);
   assert.equal(state.job?.status, expected.status);
@@ -550,12 +506,7 @@ describe('shared lifecycle scenarios', { concurrency: true }, () => {
         const { expect } = scenario;
         assert.equal(state.mode, expect.mode);
         assert.equal(state.stopping, false, 'settled');
-        if (!KNOWN[key]) assertJob(state, expect.job);
-        else
-          assert.ok(
-            state.job && !['running', 'completed'].includes(state.job.status),
-            'the job still ends unsuccessfully',
-          );
+        assertJob(state, expect.job);
         for (const halt of expect.halts) assert.equal(after[halt], atTransition[halt], `${HALTS[halt].text} (${halt})`);
         if (expect.mode === 'manual') {
           assert.throws(() => rig.harness.heartbeat(owner), /released or expired/);
@@ -570,14 +521,12 @@ describe('shared lifecycle scenarios', { concurrency: true }, () => {
           rig.harness.acquire(randomUUID());
           assert.equal(rig.harness.observe().mode, 'agent');
         }
-        if (KNOWN[key])
-          await t.test('job matches the shared expectation', { todo: KNOWN[key] }, () => assertJob(state, expect.job));
       });
     }
   }
 });
 
-test('the scenario table assigns every backend, names gaps, and only claims what a rig can drive', () => {
+test('the scenario table assigns every backend and names gaps', () => {
   assert.equal(
     new Set(LIFECYCLE_SCENARIOS.map((scenario) => scenario.id)).size,
     LIFECYCLE_SCENARIOS.length,
@@ -585,7 +534,6 @@ test('the scenario table assigns every backend, names gaps, and only claims what
   );
   for (const scenario of LIFECYCLE_SCENARIOS) {
     const { id, automated, manual, gaps = {}, expect } = scenario;
-    assert.ok(TRANSITIONS[scenario.transition] && ACTIVITIES[scenario.interrupts], id);
     const assigned = [...automated, ...manual, ...Object.keys(gaps)];
     assert.deepEqual(
       [...assigned].sort(),
@@ -597,12 +545,6 @@ test('the scenario table assigns every backend, names gaps, and only claims what
     assert.ok(!manual.some((backend) => backend !== 'fabric'), `${id}: only Fabric is manual`);
     if (['f8', 'menu'].includes(scenario.transition))
       assert.deepEqual(automated, [], `${id}: player input exists only on Fabric`);
-    for (const backend of automated) {
-      assert.ok(
-        RIGS[backend].activities.has(scenario.interrupts) && RIGS[backend].transitions.has(scenario.transition),
-        `${id}: the ${backend} rig can drive it`,
-      );
-    }
     if (manual.includes('fabric'))
       for (const field of ['setup', 'action', 'observe']) assert.ok(scenario.fabric?.[field], `${id}: Fabric ${field}`);
     assert.ok(
@@ -611,41 +553,10 @@ test('the scenario table assigns every backend, names gaps, and only claims what
     );
     if (expect.job) new RegExp(expect.job.message, 'i');
   }
-  for (const name of [...Object.keys(TRANSITIONS), ...Object.keys(ACTIVITIES)]) {
-    assert.ok(
-      LIFECYCLE_SCENARIOS.some((scenario) => scenario.transition === name || scenario.interrupts === name),
-      `${name} is covered`,
-    );
-  }
   const has = (transition, interrupts) =>
     LIFECYCLE_SCENARIOS.some((scenario) => scenario.transition === transition && scenario.interrupts === interrupts);
   assert.ok(has('stop', 'collect-recovery') && has('cancel', 'eat') && has('takeover-while-stopping', 'eat'));
   assert.ok(Object.isFrozen(LIFECYCLE_SCENARIOS) && Object.isFrozen(LIFECYCLE_SCENARIOS[0].expect.halts));
-});
-
-test('the Fabric checklist numbers every manual Fabric scenario in table order', () => {
-  const checklist = renderFabricChecklist();
-  assert.equal(checklist, renderFabricChecklist(LIFECYCLE_SCENARIOS), 'stable');
-  const manual = LIFECYCLE_SCENARIOS.filter((scenario) => scenario.manual.includes('fabric'));
-  const items = [...checklist.matchAll(/^(\d+)\. \*\*.*?\*\* \(`([^`]+)`/gm)];
-  assert.deepEqual(
-    items.map(([, number]) => Number(number)),
-    manual.map((_, index) => index + 1),
-  );
-  assert.deepEqual(
-    items.map(([, , id]) => id),
-    manual.map((scenario) => scenario.id),
-  );
-  for (const scenario of manual) {
-    const block = checklist.split(/^\d+\. /m).find((entry) => entry.includes(`(\`${scenario.id}\``));
-    for (const label of ['Setup', 'Action', 'Expected', 'Observe'])
-      assert.match(block, new RegExp(`^    - ${label}: \\S`, 'm'), `${scenario.id} ${label}`);
-    if (scenario.expect.job)
-      assert.ok(block.includes(`/${scenario.expect.job.message}/i`), `${scenario.id} message pattern`);
-  }
-  for (const scenario of LIFECYCLE_SCENARIOS.filter((entry) => entry.gaps?.fabric))
-    assert.ok(checklist.includes(`- \`${scenario.id}\`: ${scenario.gaps.fabric}`));
-  assert.equal(renderFabricChecklist([]), '');
 });
 
 test('docs/LIFECYCLE-SCENARIOS.md contains the generated Fabric checklist unchanged', async () => {

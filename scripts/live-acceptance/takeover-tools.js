@@ -32,19 +32,6 @@ const windowSearch = (wait) => [
   WINDOW_NAME,
 ];
 
-/**
- * The xdotool commands for one key press: find the client's visible window, then (in one xdotool process, so the
- * order is kept) give it the input focus and press and release the key through XTEST, as a keyboard would.
- */
-export function keyPressCommands(key, window = null) {
-  if (!Object.hasOwn(KEYS, key))
-    throw new Error(`Unknown key ${JSON.stringify(key)}; use one of ${Object.keys(KEYS)}.`);
-  return {
-    search: windowSearch(false),
-    press: window ? ['xdotool', 'windowfocus', String(window), 'key', KEYS[key]] : null,
-  };
-}
-
 const run = (execFileImpl, [command, ...args], timeout = 10_000) =>
   new Promise((resolve, reject) => {
     execFileImpl(command, args, { timeout, encoding: 'utf8' }, (error, stdout, stderr) => {
@@ -96,9 +83,11 @@ export async function focusClientWindow({ env = process.env, execFileImpl = exec
 
 /** Presses one key in the Minecraft client window on $DISPLAY. Returns what was sent, for the results file. */
 export async function pressKey(key, { env = process.env, execFileImpl = execFile } = {}) {
+  if (!Object.hasOwn(KEYS, key))
+    throw new Error(`Unknown key ${JSON.stringify(key)}; use one of ${Object.keys(KEYS)}.`);
   const window = await findWindow(env, execFileImpl);
-  const { press } = keyPressCommands(key, window);
-  await run(execFileImpl, press);
+  // One xdotool process keeps the order: focus the window, then press and release the key through XTEST.
+  await run(execFileImpl, ['xdotool', 'windowfocus', window, 'key', KEYS[key]]);
   return { key, keysym: KEYS[key], window, display: env.DISPLAY };
 }
 
@@ -143,20 +132,6 @@ export function parseWindowGeometry(text) {
   return { width, height };
 }
 
-/**
- * The xdotool commands to read the window's size and to left-click a window-relative point (focus, move, click in
- * one xdotool process, so the order is kept).
- */
-export function clickCommands(window, point = null) {
-  const id = String(window);
-  return {
-    geometry: ['xdotool', 'getwindowgeometry', '--shell', id],
-    click: point
-      ? ['xdotool', 'windowfocus', id, 'mousemove', '--window', id, String(point.x), String(point.y), 'click', '1']
-      : null,
-  };
-}
-
 /** The xdotool command that selects all in the focused text field (Ctrl+A) and types `text` over it. */
 export function typeCommand(window, text) {
   if (!/^[\x20-\x7e]+$/.test(String(text)))
@@ -170,9 +145,11 @@ export async function clickTarget(target, { env = process.env, execFileImpl = ex
   if (!Object.hasOwn(CLICK_TARGETS, target))
     throw new Error(`Unknown click target ${JSON.stringify(target)}; use one of ${Object.keys(CLICK_TARGETS)}.`);
   const window = await findWindow(env, execFileImpl);
-  const size = parseWindowGeometry(await run(execFileImpl, clickCommands(window).geometry));
+  const size = parseWindowGeometry(await run(execFileImpl, ['xdotool', 'getwindowgeometry', '--shell', window]));
   const point = CLICK_TARGETS[target](size);
-  await run(execFileImpl, clickCommands(window, point).click);
+  // One xdotool process keeps the order: focus, move, click.
+  const move = ['mousemove', '--window', window, String(point.x), String(point.y)];
+  await run(execFileImpl, ['xdotool', 'windowfocus', window, ...move, 'click', '1']);
   return { target, window, size, point, display: env.DISPLAY };
 }
 
@@ -235,10 +212,7 @@ export function startCli(args, { bridge, spawnImpl = spawn } = {}) {
  */
 export async function startFakeModel(decisions, { host = '127.0.0.1' } = {}) {
   let requests = 0;
-  let release;
-  const answered = new Promise((resolve) => {
-    release = resolve;
-  });
+  const { promise: answered, resolve: release } = Promise.withResolvers();
   const server = createServer((request, response) => {
     if (request.method !== 'POST' || request.url !== '/api/chat') {
       response.writeHead(404, { 'Content-Type': 'application/json' });

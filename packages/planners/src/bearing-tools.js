@@ -1,4 +1,5 @@
 import { numeric, positive, size, radians, wrap, sequence, checked } from './spatial-inputs.js';
+import { budgetFits, fitCeil, wholeFloor } from './resource-rounding.js';
 
 const NOTE =
   'Offline orientation math. Minecraft yaw zero faces +Z and positive yaw turns toward -X; pitch is positive downward. Does not rotate a player or check visibility.';
@@ -80,7 +81,7 @@ export function bearingCalculation(command, args = []) {
     }
     case 'compass-sector': {
       const s = size(a[1]);
-      result = Math.floor((wrap(numeric(a[0])) + 180 / s) / (360 / s)) % s;
+      result = wholeFloor((wrap(numeric(a[0])) + 180 / s) / (360 / s)) % s;
       break;
     }
     case 'sector-center': {
@@ -112,7 +113,12 @@ export function bearingCalculation(command, args = []) {
       break;
     }
     case 'cone-test': {
-      result = Math.abs(wrap(numeric(a[1]) - numeric(a[0]) + 180) - 180) <= numeric(a[2], 0, 180);
+      const from = numeric(a[0]),
+        to = numeric(a[1]),
+        turn = Math.abs(wrap(to - from + 180) - 180),
+        // The turn carries the roundoff of the headings it was taken from.
+        scale = 360 + Math.abs(from) + Math.abs(to);
+      result = budgetFits(turn + scale, numeric(a[2], 0, 180) + scale);
       break;
     }
     case 'cone-width': {
@@ -169,7 +175,9 @@ export function bearingCalculation(command, args = []) {
       break;
     }
     case 'sweep-count': {
-      result = Math.ceil(360 / (positive(a[0]) * (1 - numeric(a[1], 0, 0.99))));
+      const view = positive(a[0]),
+        overlap = numeric(a[1], 0, 0.99);
+      result = fitCeil(360 / (view * (1 - overlap)), (n) => budgetFits(360 + n * view * overlap, n * view));
       break;
     }
   }

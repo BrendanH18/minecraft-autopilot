@@ -1,5 +1,6 @@
 package dev.minecraftagent;
 
+import dev.minecraftagent.BuildingRules.Cell;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.LinkedHashMap;
@@ -43,14 +44,6 @@ final class SmeltingRecipes {
     record Fuel(List<String> items, int ticks) {}
 
     record Stack(String name, int count) {}
-
-    /** A block position, as the sentences print it. */
-    record At(int x, int y, int z) {
-        @Override
-        public String toString() {
-            return x + " " + y + " " + z;
-        }
-    }
 
     /** An {@code ok} plan names the input and fuel stacks to load; otherwise {@code message} says what is missing. */
     record Plan(boolean ok, Stack input, Stack fuel, String message) {}
@@ -244,24 +237,24 @@ final class SmeltingRecipes {
     }
 
     /** A prefix for every later message of the job, like craft's placed-table prefix. */
-    static String placed(At at) {
+    static String placed(Cell at) {
         return "Placed a furnace at " + at + ". ";
     }
 
-    static String unreachable(At at) {
+    static String unreachable(Cell at) {
         return "Could not reach the furnace at " + at + ".";
     }
 
-    static String gone(At at) {
+    static String gone(Cell at) {
         return "The furnace at " + at + " is gone.";
     }
 
-    static String notOpened(At at) {
+    static String notOpened(Cell at) {
         return "The furnace at " + at + " did not open.";
     }
 
     /** {@code stacks} lists what the input, fuel, and output slots hold, in that order. */
-    static String inUse(At at, List<Stack> stacks) {
+    static String inUse(Cell at, List<Stack> stacks) {
         return "The furnace at " + at + " is in use ("
                 + stacks.stream()
                         .map(stack -> stack.count() + " " + JobMessages.shortId(stack.name()))
@@ -269,7 +262,7 @@ final class SmeltingRecipes {
                 + "). Empty it first.";
     }
 
-    static String started(int count, String item, At at) {
+    static String started(int count, String item, Cell at) {
         return "Smelting " + count + " " + JobMessages.shortId(item) + " in the furnace at " + at + ".";
     }
 
@@ -278,7 +271,7 @@ final class SmeltingRecipes {
     }
 
     /** {@code fuelLeft} when unburned fuel could not be taken back. */
-    static String done(int count, String item, At at, boolean fuelLeft) {
+    static String done(int count, String item, Cell at, boolean fuelLeft) {
         return "Smelted " + count + " " + JobMessages.shortId(item) + " in the furnace at " + at + "."
                 + (fuelLeft ? " Unburned fuel stays in the furnace." : "");
     }
@@ -287,18 +280,18 @@ final class SmeltingRecipes {
         return "Inventory full; smelted " + taken + " of " + count + " " + JobMessages.shortId(item) + ".";
     }
 
-    static String stalled(At at, int taken, int count, String item) {
+    static String stalled(Cell at, int taken, int count, String item) {
         return "The furnace at " + at + " stopped smelting; smelted " + taken + " of " + count + " "
                 + JobMessages.shortId(item) + ".";
     }
 
-    static String closed(At at, int taken, int count, String item) {
+    static String closed(Cell at, int taken, int count, String item) {
         return "The furnace at " + at + " closed unexpectedly; smelted " + taken + " of " + count + " "
                 + JobMessages.shortId(item) + ".";
     }
 
     /** Appended whenever a smelt ends after loading the furnace without taking everything out. */
-    static String keeps(At at, int remaining) {
+    static String keeps(Cell at, int remaining) {
         return remaining > 0
                 ? " The furnace at " + at + " still holds the other " + remaining
                         + ", smelted or not, and any unburned fuel."
@@ -310,7 +303,7 @@ final class SmeltingRecipes {
      * placed} is the position of a furnace this job placed (or null), and {@code loaded} whether items went into the
      * furnace at {@code at}.
      */
-    static String interrupted(At placed, boolean loaded, int taken, int count, String item, At at) {
+    static String interrupted(Cell placed, boolean loaded, int taken, int count, String item, Cell at) {
         return ((placed == null ? "" : placed(placed))
                         + (loaded ? progress(taken, count, item) + keeps(at, count - taken) : ""))
                 .trim();

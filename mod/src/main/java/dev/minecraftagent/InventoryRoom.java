@@ -18,15 +18,6 @@ final class InventoryRoom {
 
     private InventoryRoom() {}
 
-    /** Room means an empty main slot, or a main-slot stack of the drop with space left. Slots past the main 36 are ignored. */
-    static boolean hasRoom(List<Slot> slots) {
-        for (int index = 0; index < Math.min(MAIN_SLOTS, slots.size()); index++) {
-            Slot slot = slots.get(index);
-            if (slot.empty() || (slot.compatible() && slot.count() < slot.maxCount())) return true;
-        }
-        return false;
-    }
-
     /**
      * How many items (stacking to {@code maxCount}) the main slots can still take: an empty slot takes a full
      * stack, a matching stack its remaining space.

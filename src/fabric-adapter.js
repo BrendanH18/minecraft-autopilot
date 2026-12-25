@@ -36,7 +36,11 @@ export class FabricAdapter {
       throw new Error(`Cannot reach the Minecraft bridge: ${error.message}`);
     }
     const result = await response.json();
-    if (!response.ok) throw new Error(result.error || `Bridge returned HTTP ${response.status}`);
+    if (!response.ok)
+      throw Object.assign(new Error(result.error || `Bridge returned HTTP ${response.status}`), {
+        // A 5xx proves nothing: Minecraft may still have been starting the request when the mod gave up on it.
+        refused: response.status < 500,
+      });
     return result;
   }
 
@@ -113,7 +117,9 @@ export class FabricAdapter {
     this.actionInFlight = true;
     const generation = this.generation;
     let leaseId;
-    let submitted = false;
+    // Whether our job may be running. The bridge cancels whatever is active, so a cancel sent after a refusal or after
+    // the job ended would stop an automatic retreat or meal instead.
+    let live = false;
     try {
       if (requireLease && !this.leaseId) throw new Error('Control was released.');
       await this.acquire();
@@ -123,8 +129,11 @@ export class FabricAdapter {
       signal = signal ? AbortSignal.any([signal, this.sessionController.signal]) : this.sessionController.signal;
       signal.throwIfAborted();
       leaseId = this.leaseId;
-      submitted = true;
-      const started = await this.request('/v1/actions', { leaseId, action: parsed }, signal);
+      live = true;
+      const started = await this.request('/v1/actions', { leaseId, action: parsed }, signal).catch((error) => {
+        if (error.refused) live = false;
+        throw error;
+      });
       let previous = '';
       let settleBy = Number.POSITIVE_INFINITY;
       while (true) {
@@ -133,6 +142,7 @@ export class FabricAdapter {
         const state = await this.request('/v1/state', undefined, signal);
         const job = state.job;
         if (job?.id !== started.id) throw new Error('Action was interrupted by another controller.');
+        live = !terminalStatuses.has(job.status);
         if (JSON.stringify(job) !== previous) {
           onProgress(job);
           previous = JSON.stringify(job);
@@ -162,7 +172,7 @@ export class FabricAdapter {
         await delay(250, undefined, { signal });
       }
     } catch (error) {
-      if (submitted) await this.request('/v1/cancel', { leaseId }).catch(() => {});
+      if (live) await this.request('/v1/cancel', { leaseId }).catch(() => {});
       throw signal?.aborted ? signal.reason : error;
     } finally {
       this.actionInFlight = false;

@@ -1,17 +1,26 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { access, readFile, writeFile, mkdir } from 'node:fs/promises';
-import { execFile } from 'node:child_process';
+import { execFile, spawnSync } from 'node:child_process';
 import { join } from 'node:path';
-import { dataDirectory, projectRoot } from '../src/config.js';
+import { projectRoot } from '../src/config.js';
 import { cleanupRuntime } from '../src/runtime.js';
 import { Harness } from '../src/harness.js';
 import { DemoDriver } from '../src/demo-driver.js';
 import { startBridge } from '../src/bridge-server.js';
 import { testDirectory } from './helpers.js';
 
-test('the default CLI runtime is project-local regardless of shell working directory', () => {
-  if (!process.env.MC_AGENT_HOME) assert.equal(dataDirectory, join(projectRoot, '.runtime'));
+test('the default CLI runtime is project-local regardless of shell working directory', async (t) => {
+  const env = { ...process.env };
+  delete env.MC_AGENT_HOME;
+  const config = JSON.stringify(new URL('../src/config.js', import.meta.url));
+  const script = `import { dataDirectory } from ${config}; process.stdout.write(dataDirectory);`;
+  const result = spawnSync(process.execPath, ['--input-type=module', '-e', script], {
+    cwd: await testDirectory(t, 'elsewhere-'),
+    env,
+    encoding: 'utf8',
+  });
+  assert.equal(result.stdout, join(projectRoot, '.runtime'), result.stderr);
 });
 
 test('starting another bridge cannot replace a live bridge’s discovery file', async (t) => {
@@ -22,7 +31,10 @@ test('starting another bridge cannot replace a live bridge’s discovery file', 
   const before = await readFile(discoveryPath, 'utf8');
   const unused = new Harness(new DemoDriver());
   t.after(() => unused.close());
-  await assert.rejects(startBridge(unused, { discoveryPath }), /Close the game|already running/);
+  await assert.rejects(
+    startBridge(unused, { discoveryPath }),
+    /already running for .* Close it before starting another/,
+  );
   assert.equal(await readFile(discoveryPath, 'utf8'), before);
   await assert.rejects(cleanupRuntime({ directory }), /Close the game/);
 });

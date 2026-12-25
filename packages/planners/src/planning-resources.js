@@ -1,8 +1,30 @@
 import { demand, sum, same, sequence, compensatedAdder } from './offline-kit.js';
-import { wholeFloor, wholeCeil, budgetFits } from './resource-rounding.js';
+import {
+  wholeFloor,
+  wholeCeil,
+  budgetFits,
+  difference,
+  differenceFits,
+  fitCeil,
+  stepsToReach,
+  stepsWithin,
+} from './resource-rounding.js';
 
-// Treat only floating-point roundoff at an arithmetic equality as zero.
-const difference = (a, b) => (budgetFits(a, b) && budgetFits(b, a) ? 0 : a - b);
+const oneBased = (index) => (index < 0 ? null : index + 1);
+function products(a, b) {
+  same(a, b);
+  return a.map((v, i) => v * b[i]);
+}
+const dot = (a, b) => sum(products(a, b));
+function weightedMean(weights, values) {
+  const total = dot(weights, values);
+  demand(sum(weights) > 0);
+  return total / sum(weights);
+}
+function sumDue(amounts, times, limit) {
+  same(amounts, times);
+  return sum(amounts.filter((_, i) => times[i] <= limit));
+}
 
 function stockBalances(initial, deliveries, demands) {
   same(deliveries, demands);
@@ -27,7 +49,8 @@ function queue(arrivals, services) {
 function dispatch(services, servers) {
   const loads = sequence(servers, () => 0);
   return services.map((duration, i) => {
-    const server = loads.indexOf(Math.min(...loads)),
+    const earliest = Math.min(...loads),
+      server = loads.findIndex((load) => budgetFits(load, earliest)),
       start = loads[server];
     loads[server] += duration;
     return { job: i + 1, server: server + 1, start, finish: loads[server] };
@@ -70,38 +93,37 @@ function weightCheck(weights, units) {
   demand(sum(weights) > 0, 'Weights need a positive total.');
   demand(units <= 1000, 'Allocations are limited to 1000 units.');
 }
-function divisor(weights, units, method, prefix = false) {
+function quotas(weights, units) {
+  weightCheck(weights, units);
+  const total = sum(weights);
+  return weights.map((v) => (v * units) / total);
+}
+function grantQuotas(weights, grants) {
+  same(weights, grants);
+  return quotas(weights, sum(grants));
+}
+const DIVISORS = {
+  dhondt: (granted) => granted + 1,
+  webster: (granted) => 2 * granted + 1,
+  imperiali: (granted) => granted + 2,
+  modified: (granted) => (granted === 0 ? 1.4 : 2 * granted + 1),
+};
+// Index of the highest priority; ties favor original order.
+function nextRecipient(weights, grants, method, caps) {
+  const priorities = weights.map((w, i) => (caps && grants[i] >= caps[i] ? -1 : w / DIVISORS[method](grants[i]))),
+    highest = Math.max(...priorities);
+  return priorities.findIndex((v) => budgetFits(highest, v));
+}
+function divisor(weights, units, method, caps) {
   weightCheck(weights, units);
   const grants = weights.map(() => 0),
     order = [];
   for (let n = 0; n < units; n++) {
-    const priorities = weights.map(
-      (w, i) =>
-        w /
-        (method === 'dhondt'
-          ? grants[i] + 1
-          : method === 'imperiali'
-            ? grants[i] + 2
-            : method === 'modified' && grants[i] === 0
-              ? 1.4
-              : 2 * grants[i] + 1),
-    );
-    const i = priorities.indexOf(Math.max(...priorities));
+    const i = nextRecipient(weights, grants, method, caps);
     grants[i]++;
     order.push(i + 1);
   }
-  return prefix ? order : grants;
-}
-function cappedDivisor(weights, caps, units) {
-  weightCheck(weights, units);
-  demand(sum(caps.filter((_, i) => weights[i] > 0)) >= units, 'Insufficient positive-weight capacity.');
-  const grants = weights.map(() => 0);
-  for (let n = 0; n < units; n++) {
-    const priorities = weights.map((w, i) => (grants[i] < caps[i] ? w / (grants[i] + 1) : -1)),
-      i = priorities.indexOf(Math.max(...priorities));
-    grants[i]++;
-  }
-  return grants;
+  return { grants, order };
 }
 
 export const RESOURCE_GROUPS = [
@@ -113,25 +135,19 @@ export const RESOURCE_GROUPS = [
         signature: 'fcfs <arrivals> <services>',
         description: 'Schedule a single server in source order; arrivals must be nondecreasing.',
         types: ['L', 'P'],
-        run: (a, b) => {
-          return queue(a, b);
-        },
+        run: queue,
       },
       {
         signature: 'waits <arrivals> <services>',
         description: 'Extract waiting times from the deterministic first-come queue.',
         types: ['L', 'P'],
-        run: (a, b) => {
-          return queue(a, b).map((x) => x.wait);
-        },
+        run: (a, b) => queue(a, b).map((x) => x.wait),
       },
       {
         signature: 'turnaround <arrivals> <services>',
         description: 'Measure elapsed time from each arrival to completion.',
         types: ['L', 'P'],
-        run: (a, b) => {
-          return queue(a, b).map((x, i) => x.finish - a[i]);
-        },
+        run: (a, b) => queue(a, b).map((x, i) => x.finish - a[i]),
       },
       {
         signature: 'idle-gaps <arrivals> <services>',
@@ -139,7 +155,7 @@ export const RESOURCE_GROUPS = [
         types: ['L', 'P'],
         run: (a, b) => {
           const q = queue(a, b);
-          return q.map((x, i) => x.start - (i ? q[i - 1].finish : 0));
+          return q.map((x, i) => difference(x.start, i ? q[i - 1].finish : 0));
         },
       },
       {
@@ -158,9 +174,7 @@ export const RESOURCE_GROUPS = [
         signature: 'mean-wait <arrivals> <services>',
         description: 'Average queue waiting time across supplied jobs.',
         types: ['L', 'P'],
-        run: (a, b) => {
-          return sum(queue(a, b).map((x) => x.wait)) / a.length;
-        },
+        run: (a, b) => sum(queue(a, b).map((x) => x.wait)) / a.length,
       },
       {
         signature: 'busy-fraction <arrivals> <services>',
@@ -184,16 +198,16 @@ export const RESOURCE_GROUPS = [
         signature: 'backlog-at <arrivals> <services> <time>',
         description: 'Count arrived but unfinished jobs at a time; completion wins ties.',
         types: ['L', 'P', 'q'],
-        run: (a, b, c) => {
-          return queue(a, b).filter((x, i) => a[i] <= c && !budgetFits(x.finish, c)).length;
-        },
+        run: (a, b, c) => queue(a, b).filter((x, i) => a[i] <= c && !budgetFits(x.finish, c)).length,
       },
       {
         signature: 'remaining-work <arrivals> <services> <time>',
         description: 'Sum unserved work for jobs already arrived at a time.',
         types: ['L', 'P', 'q'],
         run: (a, b, c) => {
-          return sum(queue(a, b).map((x, i) => (a[i] > c ? 0 : Math.max(0, x.finish - Math.max(x.start, c)))));
+          return sum(
+            queue(a, b).map((x, i) => (a[i] > c ? 0 : Math.max(0, difference(x.finish, Math.max(x.start, c))))),
+          );
         },
       },
       {
@@ -210,18 +224,17 @@ export const RESOURCE_GROUPS = [
         description: 'Find worst waiting time and first one-based job attaining it.',
         types: ['L', 'P'],
         run: (a, b) => {
-          const w = queue(a, b).map((x) => x.wait),
-            v = Math.max(...w);
-          return { wait: v, job: w.indexOf(v) + 1 };
+          const q = queue(a, b),
+            worst = Math.max(...q.map((x) => x.wait)),
+            job = q.findIndex((x) => differenceFits(worst, x.wait, x.start));
+          return { wait: q[job].wait, job: job + 1 };
         },
       },
       {
         signature: 'service-shares <services>',
         description: 'Normalize job service durations to their shares of total work.',
         types: ['P'],
-        run: (a) => {
-          return a.map((v) => v / sum(a));
-        },
+        run: (a) => a.map((v) => v / sum(a)),
       },
       {
         signature: 'shortest-first <services>',
@@ -237,7 +250,9 @@ export const RESOURCE_GROUPS = [
         types: ['P', 'P'],
         run: (a, b) => {
           same(a, b);
-          return a.map((v, i) => ({ job: i + 1, ratio: v / b[i] })).sort((x, y) => x.ratio - y.ratio || x.job - y.job);
+          return a
+            .map((v, i) => ({ job: i + 1, ratio: v / b[i] }))
+            .sort((x, y) => difference(x.ratio, y.ratio) || x.job - y.job);
         },
       },
       {
@@ -261,16 +276,14 @@ export const RESOURCE_GROUPS = [
           same(a, b);
           return a
             .map((v, i) => ({ job: i + 1, slack: b[i] - c - v }))
-            .sort((x, y) => x.slack - y.slack || x.job - y.job);
+            .sort((x, y) => difference(b[x.job - 1] + a[y.job - 1], b[y.job - 1] + a[x.job - 1]) || x.job - y.job);
         },
       },
       {
         signature: 'parallel-dispatch <services> <servers>',
         description: 'Greedily dispatch source-order ready jobs to the first least-busy server.',
         types: ['P', 's'],
-        run: (a, b) => {
-          return dispatch(a, b);
-        },
+        run: dispatch,
       },
       {
         signature: 'parallel-loads <services> <servers>',
@@ -285,9 +298,7 @@ export const RESOURCE_GROUPS = [
         signature: 'parallel-makespan <services> <servers>',
         description: 'Find the completion time of the final greedily dispatched job.',
         types: ['P', 's'],
-        run: (a, b) => {
-          return Math.max(...dispatch(a, b).map((x) => x.finish));
-        },
+        run: (a, b) => Math.max(...dispatch(a, b).map((x) => x.finish)),
       },
       {
         signature: 'longest-first-dispatch <services> <servers>',
@@ -305,17 +316,13 @@ export const RESOURCE_GROUPS = [
         signature: 'batch-arrivals <jobs> <interval> <batch-size>',
         description: 'Generate deterministic equally spaced arrival batches, first at zero.',
         types: ['c', 'p', 's'],
-        run: (a, b, c) => {
-          return sequence(a, (i) => Math.floor(i / c) * b);
-        },
+        run: (a, b, c) => sequence(a, (i) => Math.floor(i / c) * b),
       },
       {
         signature: 'wait-threshold <arrivals> <services> <maximum-wait>',
         description: 'List one-based jobs whose queued wait exceeds a supplied threshold.',
         types: ['L', 'P', 'q'],
-        run: (a, b, c) => {
-          return queue(a, b).flatMap((x, i) => (!budgetFits(x.wait, c) ? [i + 1] : []));
-        },
+        run: (a, b, c) => queue(a, b).flatMap((x, i) => (!budgetFits(x.wait, c) ? [i + 1] : [])),
       },
       {
         signature: 'service-speedup <arrivals> <services> <factor>',
@@ -349,16 +356,14 @@ export const RESOURCE_GROUPS = [
         signature: 'inventory-position <on-hand> <on-order> <backorders>',
         description: 'Compute signed stock position including outstanding orders and backorders.',
         types: ['q', 'q', 'q'],
-        run: (a, b, c) => {
-          return a + b - c;
-        },
+        run: (a, b, c) => a + b - c,
       },
       {
         signature: 'review-order <position> <target> <pack>',
         description: 'Round positive order-up-to shortfall to whole vendor packs.',
         types: ['n', 'q', 's'],
         run: (a, b, c) => {
-          const packs = wholeCeil(Math.max(0, b - a) / c);
+          const packs = stepsToReach(a, c, b);
           return { packs, units: packs * c };
         },
       },
@@ -366,34 +371,25 @@ export const RESOURCE_GROUPS = [
         signature: 'lead-demand <rates> <durations>',
         description: 'Budget variable demand across explicitly supplied lead-time phases.',
         types: ['L', 'L'],
-        run: (a, b) => {
-          same(a, b);
-          return sum(a.map((v, i) => v * b[i]));
-        },
+        run: dot,
       },
       {
         signature: 'review-target <daily-demand> <lead-days> <review-days> <safety-stock>',
         description: 'Compute target covering lead time plus periodic review and a safety amount.',
         types: ['q', 'q', 'q', 'q'],
-        run: (a, b, c, d) => {
-          return a * (b + c) + d;
-        },
+        run: (a, b, c, d) => a * (b + c) + d,
       },
       {
         signature: 'coverage-days <position> <daily-demand>',
         description: 'Report signed coverage duration including backorders.',
         types: ['n', 'p'],
-        run: (a, b) => {
-          return a / b;
-        },
+        run: (a, b) => a / b,
       },
       {
         signature: 'order-trigger <position> <reorder-level>',
         description: 'Test whether signed inventory position has reached the supplied trigger.',
         types: ['n', 'q'],
-        run: (a, b) => {
-          return a <= b;
-        },
+        run: (a, b) => a <= b,
       },
       {
         signature: 'order-gap <on-hand> <deliveries> <demands>',
@@ -405,10 +401,7 @@ export const RESOURCE_GROUPS = [
         signature: 'stockout-period <on-hand> <deliveries> <demands>',
         description: 'Find the first one-based period with negative closing stock, or null.',
         types: ['q', 'L', 'L'],
-        run: (a, b, c) => {
-          const i = stockBalances(a, b, c).findIndex((v) => v < 0);
-          return i < 0 ? null : i + 1;
-        },
+        run: (a, b, c) => oneBased(stockBalances(a, b, c).findIndex((v) => v < 0)),
       },
       {
         signature: 'backorder-area <on-hand> <deliveries> <demands>',
@@ -426,49 +419,37 @@ export const RESOURCE_GROUPS = [
         signature: 'economic-order <annual-demand> <order-cost> <unit-holding-cost>',
         description: 'Compute continuous economic order quantity under constant-demand assumptions.',
         types: ['q', 'p', 'p'],
-        run: (a, b, c) => {
-          return Math.sqrt((2 * a * b) / c);
-        },
+        run: (a, b, c) => Math.sqrt((2 * a * b) / c),
       },
       {
         signature: 'orders-per-year <annual-demand> <order-quantity>',
         description: 'Estimate continuous annual orders at a supplied lot size.',
         types: ['q', 'p'],
-        run: (a, b) => {
-          return a / b;
-        },
+        run: (a, b) => a / b,
       },
       {
         signature: 'order-cycle <order-quantity> <daily-demand>',
         description: 'Estimate constant-demand duration between identical replenishment lots.',
         types: ['q', 'p'],
-        run: (a, b) => {
-          return a / b;
-        },
+        run: (a, b) => a / b,
       },
       {
         signature: 'cycle-stock <order-quantity> <safety-stock>',
         description: 'Estimate mean stock for instantaneous replenishment and linear depletion.',
         types: ['q', 'q'],
-        run: (a, b) => {
-          return a / 2 + b;
-        },
+        run: (a, b) => a / 2 + b,
       },
       {
         signature: 'annual-policy-cost <annual-demand> <lot> <order-cost> <holding-cost>',
         description: 'Sum annual ordering and cycle-stock holding costs, excluding purchase cost.',
         types: ['q', 'p', 'q', 'q'],
-        run: (a, b, c, d) => {
-          return (a / b) * c + (b / 2) * d;
-        },
+        run: (a, b, c, d) => (a / b) * c + (b / 2) * d,
       },
       {
         signature: 'purchase-budget <annual-demand> <unit-price> <policy-cost>',
         description: 'Add annual purchase spend to a separately supplied policy cost.',
         types: ['q', 'q', 'q'],
-        run: (a, b, c) => {
-          return a * b + c;
-        },
+        run: (a, b, c) => a * b + c,
       },
       {
         signature: 'safety-from-errors <forecast-errors> <multiplier>',
@@ -483,25 +464,19 @@ export const RESOURCE_GROUPS = [
         signature: 'lead-variability <daily-sd> <lead-days> <multiplier>',
         description: 'Estimate demand safety stock under independent equal-variance days.',
         types: ['q', 'q', 'q'],
-        run: (a, b, c) => {
-          return a * Math.sqrt(b) * c;
-        },
+        run: (a, b, c) => a * Math.sqrt(b) * c,
       },
       {
         signature: 'lead-time-variability <daily-demand> <lead-sd> <multiplier>',
         description: 'Estimate safety stock from lead-time variability at constant daily demand.',
         types: ['q', 'q', 'q'],
-        run: (a, b, c) => {
-          return a * b * c;
-        },
+        run: (a, b, c) => a * b * c,
       },
       {
         signature: 'combined-variability <daily-mean> <daily-sd> <lead-mean> <lead-sd> <multiplier>',
         description: 'Combine independent demand and lead-time variance assumptions.',
         types: ['q', 'q', 'q', 'q', 'q'],
-        run: (a, b, c, d, e) => {
-          return e * Math.sqrt(c * b * b + a * a * d * d);
-        },
+        run: (a, b, c, d, e) => e * Math.sqrt(c * b * b + a * a * d * d),
       },
       {
         signature: 'service-fill <demand> <immediately-filled>',
@@ -516,34 +491,25 @@ export const RESOURCE_GROUPS = [
         signature: 'shelf-expiry <lot> <daily-demand> <shelf-days>',
         description: 'Estimate units left when a deterministic shelf-life deadline arrives.',
         types: ['q', 'q', 'q'],
-        run: (a, b, c) => {
-          return Math.max(0, a - b * c);
-        },
+        run: (a, b, c) => Math.max(0, difference(a, b * c)),
       },
       {
         signature: 'minimum-lot <wanted> <minimum-order> <increment>',
         description: 'Apply a minimum order only to positive demand and round by increment.',
         types: ['q', 'q', 's'],
-        run: (a, b, c) => {
-          return a === 0 ? 0 : wholeCeil(Math.max(a, b) / c) * c;
-        },
+        run: (a, b, c) => (a === 0 ? 0 : wholeCeil(Math.max(a, b) / c) * c),
       },
       {
         signature: 'open-order-due <quantities> <due-days> <horizon>',
         description: 'Sum outstanding receipts due at or before a supplied horizon.',
         types: ['L', 'L', 'q'],
-        run: (a, b, c) => {
-          same(a, b);
-          return sum(a.filter((_, i) => b[i] <= c));
-        },
+        run: sumDue,
       },
       {
         signature: 'expedite-need <on-hand> <demand-rate> <regular-lead> <safety>',
         description: 'Estimate additional units to bridge regular lead time while retaining safety stock.',
         types: ['q', 'q', 'q', 'q'],
-        run: (a, b, c, d) => {
-          return Math.max(0, b * c + d - a);
-        },
+        run: (a, b, c, d) => Math.max(0, difference(b * c + d, a)),
       },
     ],
   },
@@ -555,25 +521,19 @@ export const RESOURCE_GROUPS = [
         signature: 'round-trip-clock <outbound> <inbound> <speed> <loading> <unloading>',
         description: 'Sum travel and terminal service time for one supplied transport cycle.',
         types: ['q', 'q', 'p', 'q', 'q'],
-        run: (a, b, c, d, e) => {
-          return (a + b) / c + d + e;
-        },
+        run: (a, b, c, d, e) => (a + b) / c + d + e,
       },
       {
         signature: 'fleet-throughput <vehicles> <capacity> <cycle-time>',
         description: 'Estimate ideal steady divisible flow from identical circulating vehicles.',
         types: ['s', 'p', 'p'],
-        run: (a, b, c) => {
-          return (a * b) / c;
-        },
+        run: (a, b, c) => (a * b) / c,
       },
       {
         signature: 'fleet-for-flow <flow> <capacity> <cycle-time>',
         description: 'Find whole identical vehicles for an ideal requested sustained flow.',
         types: ['q', 'p', 'p'],
-        run: (a, b, c) => {
-          return wholeCeil((a * c) / b);
-        },
+        run: (a, b, c) => wholeCeil((a * c) / b),
       },
       {
         signature: 'outbound-loads <units> <capacity>',
@@ -588,26 +548,19 @@ export const RESOURCE_GROUPS = [
         signature: 'return-backhaul <outbound-units> <return-units> <capacity>',
         description: 'Count round trips sharing outbound and return capacity independently.',
         types: ['q', 'q', 'p'],
-        run: (a, b, c) => {
-          return Math.max(wholeCeil(a / c), wholeCeil(b / c));
-        },
+        run: (a, b, c) => Math.max(wholeCeil(a / c), wholeCeil(b / c)),
       },
       {
         signature: 'loaded-distance <loads> <distances>',
         description: 'Sum quantity-distance work across separately supplied legs.',
         types: ['L', 'L'],
-        run: (a, b) => {
-          same(a, b);
-          return sum(a.map((v, i) => v * b[i]));
-        },
+        run: dot,
       },
       {
         signature: 'empty-ratio <loaded-distance> <empty-distance>',
         description: 'Measure empty travel fraction, leaving zero travel undefined.',
         types: ['q', 'q'],
-        run: (a, b) => {
-          return a + b === 0 ? null : b / (a + b);
-        },
+        run: (a, b) => (a + b === 0 ? null : b / (a + b)),
       },
       {
         signature: 'payload-utilization <loads> <capacity>',
@@ -622,25 +575,19 @@ export const RESOURCE_GROUPS = [
         signature: 'vehicle-distance <trips> <outbound> <returning>',
         description: 'Sum route distance over whole round trips.',
         types: ['c', 'q', 'q'],
-        run: (a, b, c) => {
-          return a * (b + c);
-        },
+        run: (a, b, c) => a * (b + c),
       },
       {
         signature: 'trip-cost <distance> <distance-cost> <service-cost>',
         description: 'Estimate one trip cost with distance and fixed terminal charges.',
         types: ['q', 'q', 'q'],
-        run: (a, b, c) => {
-          return a * b + c;
-        },
+        run: (a, b, c) => a * b + c,
       },
       {
         signature: 'shipment-cost <units> <capacity> <trip-charge> <unit-handling>',
         description: 'Estimate whole-trip charges plus per-unit handling for a shipment.',
         types: ['q', 'p', 'q', 'q'],
-        run: (a, b, c, d) => {
-          return wholeCeil(a / b) * c + a * d;
-        },
+        run: (a, b, c, d) => wholeCeil(a / b) * c + a * d,
       },
       {
         signature: 'split-haulers <units> <capacities>',
@@ -650,7 +597,7 @@ export const RESOURCE_GROUPS = [
           let left = a;
           return b.map((v) => {
             const load = Math.min(left, v);
-            left -= load;
+            left = differenceFits(left, load, a) ? 0 : left - load;
             return load;
           });
         },
@@ -659,33 +606,25 @@ export const RESOURCE_GROUPS = [
         signature: 'fleet-capacity-gap <units> <capacities>',
         description: 'Report unshipped quantity after one pass of a heterogeneous fleet.',
         types: ['q', 'P'],
-        run: (a, b) => {
-          return Math.max(0, a - sum(b));
-        },
+        run: (a, b) => Math.max(0, difference(a, sum(b))),
       },
       {
         signature: 'transit-inventory <flow> <travel-time>',
         description: 'Estimate divisible cargo in transit under a steady supplied flow.',
         types: ['q', 'q'],
-        run: (a, b) => {
-          return a * b;
-        },
+        run: (a, b) => a * b,
       },
       {
         signature: 'loading-bottleneck <load-rates> <vehicle-flow>',
         description: 'Compare one vehicle flow against independently required terminal load rates.',
         types: ['P', 'q'],
-        run: (a, b) => {
-          return { maximumFlow: Math.min(...a), overloaded: b > Math.min(...a) };
-        },
+        run: (a, b) => ({ maximumFlow: Math.min(...a), overloaded: b > Math.min(...a) }),
       },
       {
         signature: 'convoy-completion <vehicles> <dispatch-gap> <travel-time>',
         description: 'Compute first and last arrival clocks for a regularly dispatched convoy.',
         types: ['s', 'q', 'q'],
-        run: (a, b, c) => {
-          return { first: c, last: c + (a - 1) * b };
-        },
+        run: (a, b, c) => ({ first: c, last: c + (a - 1) * b }),
       },
       {
         signature: 'arrival-clock <departures> <travel-times>',
@@ -709,18 +648,13 @@ export const RESOURCE_GROUPS = [
         signature: 'staging-need <arrivals> <loads> <departure>',
         description: 'Sum cargo staged by a supplied departure time, including ties.',
         types: ['L', 'L', 'q'],
-        run: (a, b, c) => {
-          same(a, b);
-          return sum(b.filter((_, i) => a[i] <= c));
-        },
+        run: (a, b, c) => sumDue(b, a, c),
       },
       {
         signature: 'handling-clock <units> <load-rate> <unload-rate>',
         description: 'Sum sequential loading and unloading durations for a divisible shipment.',
         types: ['q', 'p', 'p'],
-        run: (a, b, c) => {
-          return a / b + a / c;
-        },
+        run: (a, b, c) => a / b + a / c,
       },
       {
         signature: 'relay-time <distances> <speeds> <transfer-delays>',
@@ -735,9 +669,7 @@ export const RESOURCE_GROUPS = [
         signature: 'rate-distance-penalty <old-cycle> <extra-distance> <speed> <capacity>',
         description: 'Compare ideal flow before and after an added route distance.',
         types: ['p', 'q', 'p', 'p'],
-        run: (a, b, c, d) => {
-          return { before: d / a, after: d / (a + b / c) };
-        },
+        run: (a, b, c, d) => ({ before: d / a, after: d / (a + b / c) }),
       },
       {
         signature: 'shared-departure <ready-times> <cutoff>',
@@ -754,9 +686,7 @@ export const RESOURCE_GROUPS = [
         signature: 'weight-volume-limit <weight-cap> <volume-cap> <unit-weight> <unit-volume>',
         description: 'Find whole identical units limited jointly by weight and volume.',
         types: ['q', 'q', 'p', 'p'],
-        run: (a, b, c, d) => {
-          return Math.min(wholeFloor(a / c), wholeFloor(b / d));
-        },
+        run: (a, b, c, d) => Math.min(wholeFloor(a / c), wholeFloor(b / d)),
       },
       {
         signature: 'partial-departure-cost <loads> <capacity> <fixed-cost>',
@@ -777,51 +707,37 @@ export const RESOURCE_GROUPS = [
         signature: 'trace <initial> <inflows> <withdrawals> <capacity>',
         description: 'Simulate capped storage and unmet demand at each period end.',
         types: ['q', 'L', 'L', 'p'],
-        run: (a, b, c, d) => {
-          return fluid(a, b, c, d);
-        },
+        run: fluid,
       },
       {
         signature: 'closing-stock <initial> <inflows> <withdrawals> <capacity>',
         description: 'Extract closing stock from the bounded buffer trace.',
         types: ['q', 'L', 'L', 'p'],
-        run: (a, b, c, d) => {
-          return fluid(a, b, c, d).map((v) => v.stock);
-        },
+        run: (a, b, c, d) => fluid(a, b, c, d).map((v) => v.stock),
       },
       {
         signature: 'spilled-units <initial> <inflows> <withdrawals> <capacity>',
         description: 'Sum receipts discarded before demand due to capacity limits.',
         types: ['q', 'L', 'L', 'p'],
-        run: (a, b, c, d) => {
-          return sum(fluid(a, b, c, d).map((v) => v.spill));
-        },
+        run: (a, b, c, d) => sum(fluid(a, b, c, d).map((v) => v.spill)),
       },
       {
         signature: 'unmet-units <initial> <inflows> <withdrawals> <capacity>',
         description: 'Sum withdrawals that could not be served from capped storage.',
         types: ['q', 'L', 'L', 'p'],
-        run: (a, b, c, d) => {
-          return sum(fluid(a, b, c, d).map((v) => v.shortage));
-        },
+        run: (a, b, c, d) => sum(fluid(a, b, c, d).map((v) => v.shortage)),
       },
       {
         signature: 'first-shortage <initial> <inflows> <withdrawals> <capacity>',
         description: 'Return first one-based shortage period or null.',
         types: ['q', 'L', 'L', 'p'],
-        run: (a, b, c, d) => {
-          const i = fluid(a, b, c, d).findIndex((v) => v.shortage > 0);
-          return i < 0 ? null : i + 1;
-        },
+        run: (a, b, c, d) => oneBased(fluid(a, b, c, d).findIndex((v) => v.shortage > 0)),
       },
       {
         signature: 'first-overflow <initial> <inflows> <withdrawals> <capacity>',
         description: 'Return first one-based overflow period or null.',
         types: ['q', 'L', 'L', 'p'],
-        run: (a, b, c, d) => {
-          const i = fluid(a, b, c, d).findIndex((v) => v.spill > 0);
-          return i < 0 ? null : i + 1;
-        },
+        run: (a, b, c, d) => oneBased(fluid(a, b, c, d).findIndex((v) => v.spill > 0)),
       },
       {
         signature: 'served-fraction <initial> <inflows> <withdrawals> <capacity>',
@@ -837,25 +753,19 @@ export const RESOURCE_GROUPS = [
         signature: 'mean-closing <initial> <inflows> <withdrawals> <capacity>',
         description: 'Average period-end capped stock levels.',
         types: ['q', 'L', 'L', 'p'],
-        run: (a, b, c, d) => {
-          return sum(fluid(a, b, c, d).map((v) => v.stock)) / b.length;
-        },
+        run: (a, b, c, d) => sum(fluid(a, b, c, d).map((v) => v.stock)) / b.length,
       },
       {
         signature: 'capacity-occupancy <initial> <inflows> <withdrawals> <capacity>',
         description: 'Compute mean closing-stock fraction of supplied capacity.',
         types: ['q', 'L', 'L', 'p'],
-        run: (a, b, c, d) => {
-          return sum(fluid(a, b, c, d).map((v) => v.stock)) / (b.length * d);
-        },
+        run: (a, b, c, d) => sum(fluid(a, b, c, d).map((v) => v.stock)) / (b.length * d),
       },
       {
         signature: 'empty-periods <initial> <inflows> <withdrawals> <capacity>',
         description: 'List one-based periods ending with an empty buffer.',
         types: ['q', 'L', 'L', 'p'],
-        run: (a, b, c, d) => {
-          return fluid(a, b, c, d).flatMap((v, i) => (v.stock === 0 ? [i + 1] : []));
-        },
+        run: (a, b, c, d) => fluid(a, b, c, d).flatMap((v, i) => (v.stock === 0 ? [i + 1] : [])),
       },
       {
         signature: 'reserve-breaches <initial> <inflows> <withdrawals> <capacity> <reserve>',
@@ -899,7 +809,7 @@ export const RESOURCE_GROUPS = [
         description: 'Find initial stock preventing negative balances in an unlimited buffer.',
         types: ['L', 'L'],
         run: (a, b) => {
-          same(a, b);
+          if (stockBalances(0, a, b).every((v) => v >= 0)) return 0;
           let v = 0,
             low = 0;
           a.forEach((x, i) => {
@@ -941,16 +851,14 @@ export const RESOURCE_GROUPS = [
         signature: 'drain-clock <initial> <inflow-rate> <outflow-rate>',
         description: 'Estimate emptying time under negative net flow, or null if never draining.',
         types: ['q', 'q', 'q'],
-        run: (a, b, c) => {
-          return a === 0 ? 0 : c > b ? a / (c - b) : null;
-        },
+        run: (a, b, c) => (a === 0 ? 0 : c > b ? a / (c - b) : null),
       },
       {
         signature: 'outage-bridge <stock> <withdrawal-rate> <outage-time>',
         description: 'Estimate remaining stock and unmet demand across an inflow outage.',
         types: ['q', 'q', 'q'],
         run: (a, b, c) => {
-          return { remaining: Math.max(0, a - b * c), shortage: Math.max(0, b * c - a) };
+          return { remaining: Math.max(0, difference(a, b * c)), shortage: Math.max(0, difference(b * c, a)) };
         },
       },
       {
@@ -966,9 +874,7 @@ export const RESOURCE_GROUPS = [
         signature: 'reserve-clock <stock> <reserve> <net-drain>',
         description: 'Estimate time until reserve is reached under an explicit net withdrawal rate.',
         types: ['q', 'q', 'p'],
-        run: (a, b, c) => {
-          return Math.max(0, a - b) / c;
-        },
+        run: (a, b, c) => Math.max(0, a - b) / c,
       },
       {
         signature: 'burst-room <stock> <capacity> <burst>',
@@ -976,16 +882,14 @@ export const RESOURCE_GROUPS = [
         types: ['q', 'p', 'q'],
         run: (a, b, c) => {
           demand(a <= b);
-          return { room: b - a, spill: Math.max(0, a + c - b) };
+          return { room: b - a, spill: Math.max(0, difference(a + c, b)) };
         },
       },
       {
         signature: 'flow-balance <inflow-rates> <outflow-rates>',
         description: 'Compare total independent input and output flow rates.',
         types: ['L', 'L'],
-        run: (a, b) => {
-          return { inflow: sum(a), outflow: sum(b), net: sum(a) - sum(b) };
-        },
+        run: (a, b) => ({ inflow: sum(a), outflow: sum(b), net: sum(a) - sum(b) }),
       },
       {
         signature: 'working-volume <capacity> <lower-fraction> <upper-fraction>',
@@ -1053,9 +957,7 @@ export const RESOURCE_GROUPS = [
         signature: 'serial-latency <stage-times>',
         description: 'Sum one unit latency through sequential stages.',
         types: ['L'],
-        run: (a) => {
-          return sum(a);
-        },
+        run: sum,
       },
       {
         signature: 'pipeline-cycle <stage-times> <machines>',
@@ -1092,16 +994,14 @@ export const RESOURCE_GROUPS = [
           same(a, b);
           const cap = a.map((v, i) => b[i] / v),
             low = Math.min(...cap);
-          return cap.flatMap((v, i) => (v === low ? [i + 1] : []));
+          return cap.flatMap((v, i) => (budgetFits(v, low) ? [i + 1] : []));
         },
       },
       {
         signature: 'stage-machines <stage-times> <target-rate>',
         description: 'Round required independent machine counts up for each unit-preserving stage.',
         types: ['P', 'q'],
-        run: (a, b) => {
-          return a.map((v) => wholeCeil(v * b));
-        },
+        run: (a, b) => a.map((v) => wholeCeil(v * b)),
       },
       {
         signature: 'cycle-upgrade <stage-times> <machines> <stage> <extra>',
@@ -1119,34 +1019,25 @@ export const RESOURCE_GROUPS = [
         signature: 'first-last <units> <stage-times>',
         description: 'Estimate a no-buffer-blocking serial unit pipeline with one machine per stage.',
         types: ['s', 'P'],
-        run: (a, b) => {
-          return { first: sum(b), last: sum(b) + (a - 1) * Math.max(...b) };
-        },
+        run: (a, b) => ({ first: sum(b), last: sum(b) + (a - 1) * Math.max(...b) }),
       },
       {
         signature: 'transfer-batches <units> <batch-size> <transfer-interval>',
         description: 'Schedule whole-unit transfer lots on a supplied interval, first after one interval.',
         types: ['c', 's', 'q'],
-        run: (a, b, c) => {
-          return sequence(wholeCeil(a / b), (i) => ({ units: Math.min(b, a - i * b), ready: (i + 1) * c }));
-        },
+        run: (a, b, c) => sequence(wholeCeil(a / b), (i) => ({ units: Math.min(b, a - i * b), ready: (i + 1) * c })),
       },
       {
         signature: 'transfer-overhead <units> <batch-size> <overhead>',
         description: 'Estimate repeated transfer setup cost between two stages.',
         types: ['c', 's', 'q'],
-        run: (a, b, c) => {
-          return wholeCeil(a / b) * c;
-        },
+        run: (a, b, c) => wholeCeil(a / b) * c,
       },
       {
         signature: 'stage-wip <stage-rates> <stage-latencies>',
         description: 'Estimate steady work in process at each supplied stage.',
         types: ['L', 'L'],
-        run: (a, b) => {
-          same(a, b);
-          return a.map((v, i) => v * b[i]);
-        },
+        run: products,
       },
       {
         signature: 'yield-adjusted-rates <final-rate> <survival-fractions>',
@@ -1154,32 +1045,20 @@ export const RESOURCE_GROUPS = [
         types: ['q', 'P'],
         run: (a, b) => {
           demand(b.every((v) => v <= 1));
-          let v = a;
-          return b
-            .map(() => 0)
-            .map((_, i) => {
-              v = a;
-              for (let j = i; j < b.length; j++) v /= b[j];
-              return v;
-            });
+          return b.map((_, i) => b.slice(i).reduce((v, x) => v / x, a));
         },
       },
       {
         signature: 'stage-scrap-value <losses> <recovery-values>',
         description: 'Value stage-specific waste using supplied recoverable unit values.',
         types: ['L', 'L'],
-        run: (a, b) => {
-          same(a, b);
-          return { stageValues: a.map((v, i) => v * b[i]), total: sum(a.map((v, i) => v * b[i])) };
-        },
+        run: (a, b) => ({ stageValues: products(a, b), total: dot(a, b) }),
       },
       {
         signature: 'parallel-paths <path-rates> <required-rate>',
         description: 'Assess combined independent parallel path capacity against final flow demand.',
         types: ['L', 'q'],
-        run: (a, b) => {
-          return { capacity: sum(a), shortfall: Math.max(0, b - sum(a)) };
-        },
+        run: (a, b) => ({ capacity: sum(a), shortfall: Math.max(0, difference(b, sum(a))) }),
       },
       {
         signature: 'serial-availability <stage-availability>',
@@ -1257,10 +1136,7 @@ export const RESOURCE_GROUPS = [
         signature: 'phase-material <stage-inputs> <stage-starts> <clock>',
         description: 'Sum supplied stage material committed by a clock, without asserting execution.',
         types: ['L', 'L', 'q'],
-        run: (a, b, c) => {
-          same(a, b);
-          return sum(a.filter((_, i) => b[i] <= c));
-        },
+        run: sumDue,
       },
     ],
   },
@@ -1274,25 +1150,20 @@ export const RESOURCE_GROUPS = [
         types: ['q', 'q', 'q'],
         run: (a, b, c) => {
           demand(b > 0);
-          return wholeFloor(Math.max(0, a - c) / b);
+          return stepsWithin(c, b, a);
         },
       },
       {
         signature: 'wear-phases <actions> <wear-rates>',
         description: 'Compute total durability consumed by multiple explicit action phases.',
         types: ['C', 'L'],
-        run: (a, b) => {
-          same(a, b);
-          return sum(a.map((v, i) => v * b[i]));
-        },
+        run: dot,
       },
       {
         signature: 'remaining-after <remaining> <actions> <wear>',
         description: 'Project signed durability after a whole-action workload.',
         types: ['q', 'c', 'q'],
-        run: (a, b, c) => {
-          return a - b * c;
-        },
+        run: (a, b, c) => a - b * c,
       },
       {
         signature: 'replacement-tools <actions> <durability> <wear> <reserve>',
@@ -1300,7 +1171,7 @@ export const RESOURCE_GROUPS = [
         types: ['c', 'p', 'q', 'q'],
         run: (a, b, c, d) => {
           demand(d < b && c > 0);
-          const uses = wholeFloor((b - d) / c);
+          const uses = stepsWithin(d, c, b);
           demand(uses > 0 || a === 0);
           return a ? wholeCeil(a / uses) : 0;
         },
@@ -1309,9 +1180,7 @@ export const RESOURCE_GROUPS = [
         signature: 'fleet-actions <durabilities> <wear> <reserve>',
         description: 'Sum whole actions possible across separately consumed tools.',
         types: ['L', 'p', 'q'],
-        run: (a, b, c) => {
-          return sum(a.map((v) => wholeFloor(Math.max(0, v - c) / b)));
-        },
+        run: (a, b, c) => sum(a.map((v) => stepsWithin(c, b, v))),
       },
       {
         signature: 'weakest-tool <durabilities>',
@@ -1326,9 +1195,7 @@ export const RESOURCE_GROUPS = [
         signature: 'repair-gap <remaining> <target> <repair-per-unit>',
         description: 'Round repair material need up to a whole supplied repair unit.',
         types: ['q', 'q', 'p'],
-        run: (a, b, c) => {
-          return wholeCeil(Math.max(0, b - a) / c);
-        },
+        run: (a, b, c) => stepsToReach(a, c, b),
       },
       {
         signature: 'repair-overflow <remaining> <maximum> <repair-units> <repair-per-unit>',
@@ -1337,24 +1204,20 @@ export const RESOURCE_GROUPS = [
         run: (a, b, c, d) => {
           demand(a <= b);
           const gain = Math.min(b - a, c * d);
-          return { restored: gain, wasted: c * d - gain };
+          return { restored: gain, wasted: budgetFits(a + c * d, b) ? 0 : c * d - gain };
         },
       },
       {
         signature: 'wear-efficiency <work-units> <wear-used>',
         description: 'Compute supplied completed work per unit of consumed durability.',
         types: ['q', 'p'],
-        run: (a, b) => {
-          return a / b;
-        },
+        run: (a, b) => a / b,
       },
       {
         signature: 'wear-comparison <work> <old-wear> <new-wear>',
         description: 'Compare durability cost for a fixed divisible workload.',
         types: ['q', 'q', 'q'],
-        run: (a, b, c) => {
-          return { before: a * b, after: a * c, saved: a * (b - c) };
-        },
+        run: (a, b, c) => ({ before: a * b, after: a * c, saved: a * (b - c) }),
       },
       {
         signature: 'phase-checkpoints <remaining> <actions> <wear-rates>',
@@ -1373,8 +1236,7 @@ export const RESOURCE_GROUPS = [
         run: (a, b, c) => {
           same(b, c);
           let v = a;
-          const i = b.findIndex((x, i) => (v = difference(v, x * c[i])) <= 0);
-          return i < 0 ? null : i + 1;
+          return oneBased(b.findIndex((x, i) => (v = difference(v, x * c[i])) <= 0));
         },
       },
       {
@@ -1390,9 +1252,7 @@ export const RESOURCE_GROUPS = [
         signature: 'wear-margin <remaining> <required-wear> <reserve>',
         description: 'Compute signed durability margin over workload and reserve.',
         types: ['q', 'q', 'q'],
-        run: (a, b, c) => {
-          return a - b - c;
-        },
+        run: (a, b, c) => a - b - c,
       },
       {
         signature: 'repair-interval <maximum> <repair-trigger> <wear-rate>',
@@ -1416,27 +1276,22 @@ export const RESOURCE_GROUPS = [
         signature: 'loss-adjusted-wear <actions> <wear> <extra-fraction>',
         description: 'Inflate deterministic expected wear by an explicit additional-loss fraction.',
         types: ['c', 'q', 'r'],
-        run: (a, b, c) => {
-          return a * b * (1 + c);
-        },
+        run: (a, b, c) => a * b * (1 + c),
       },
       {
         signature: 'weighted-wear <action-counts> <wear-rates>',
         description: 'Compute average durability cost per action over a mixed workload.',
         types: ['C', 'L'],
         run: (a, b) => {
-          same(a, b);
-          const n = sum(a);
-          return n ? sum(a.map((v, i) => v * b[i])) / n : null;
+          const total = dot(a, b);
+          return sum(a) ? total / sum(a) : null;
         },
       },
       {
         signature: 'shared-spares <needed-tools> <already-held> <spare-reserve>',
         description: 'Compute additional whole tools after accounting for held tools and protected spares.',
         types: ['c', 'c', 'c'],
-        run: (a, b, c) => {
-          return Math.max(0, a + c - b);
-        },
+        run: (a, b, c) => Math.max(0, a + c - b),
       },
       {
         signature: 'salvage-value <remaining> <maximum> <full-value>',
@@ -1460,17 +1315,13 @@ export const RESOURCE_GROUPS = [
         signature: 'mission-return-reserve <outbound-actions> <return-actions> <wear> <contingency>',
         description: 'Separate mission and return wear with an explicit contingency.',
         types: ['c', 'c', 'q', 'q'],
-        run: (a, b, c, d) => {
-          return { mission: a * c, returning: b * c, total: (a + b) * c + d };
-        },
+        run: (a, b, c, d) => ({ mission: a * c, returning: b * c, total: (a + b) * c + d }),
       },
       {
         signature: 'first-insufficient-tool <durabilities> <required-wear>',
         description: 'List one-based tools unable to cover a supplied wear budget.',
         types: ['L', 'q'],
-        run: (a, b) => {
-          return a.flatMap((v, i) => (v < b ? [i + 1] : []));
-        },
+        run: (a, b) => a.flatMap((v, i) => (v < b ? [i + 1] : [])),
       },
       {
         signature: 'repair-kit-budget <durabilities> <targets> <repair-unit>',
@@ -1478,10 +1329,8 @@ export const RESOURCE_GROUPS = [
         types: ['L', 'L', 'p'],
         run: (a, b, c) => {
           same(a, b);
-          return {
-            units: a.map((v, i) => wholeCeil(Math.max(0, b[i] - v) / c)),
-            total: sum(a.map((v, i) => wholeCeil(Math.max(0, b[i] - v) / c))),
-          };
+          const units = a.map((v, i) => stepsToReach(v, c, b[i]));
+          return { units, total: sum(units) };
         },
       },
       {
@@ -1495,11 +1344,11 @@ export const RESOURCE_GROUPS = [
             n = 0;
           for (const v of b) {
             const next = add(v);
-            if (!budgetFits(next, available)) break;
+            if (!differenceFits(next, available, a, c)) break;
             used = next;
             n++;
           }
-          return { actions: n, unused: Math.max(0, difference(available, used)) };
+          return { actions: n, unused: differenceFits(available, used, a, c) ? 0 : available - used };
         },
       },
     ],
@@ -1512,106 +1361,79 @@ export const RESOURCE_GROUPS = [
         signature: 'net-cycle-yield <gross> <replant> <loss>',
         description: 'Compute signed net harvest after per-cycle replant and explicit loss.',
         types: ['q', 'q', 'q'],
-        run: (a, b, c) => {
-          return a - b - c;
-        },
+        run: (a, b, c) => a - b - c,
       },
       {
         signature: 'plot-cycle-output <plots> <yield-per-plot> <survival>',
         description: 'Estimate expected gross output from plots under an explicit surviving fraction.',
         types: ['c', 'q', 'r'],
-        run: (a, b, c) => {
-          return a * b * c;
-        },
+        run: (a, b, c) => a * b * c,
       },
       {
         signature: 'replant-shortfall <harvested-seeds> <plots> <seeds-per-plot>',
         description: 'Compute missing replant seed quantity after a harvest.',
         types: ['q', 'c', 'q'],
-        run: (a, b, c) => {
-          return Math.max(0, b * c - a);
-        },
+        run: (a, b, c) => Math.max(0, difference(b * c, a)),
       },
       {
         signature: 'mature-count <ages> <maturity>',
         description: 'Count supplied plot ages at or above one explicit maturity threshold.',
         types: ['L', 'p'],
-        run: (a, b) => {
-          return a.filter((v) => v >= b).length;
-        },
+        run: (a, b) => a.filter((v) => v >= b).length,
       },
       {
         signature: 'next-ready <ages> <maturity>',
         description: 'Report time until each supplied plot becomes mature.',
         types: ['L', 'p'],
-        run: (a, b) => {
-          return a.map((v) => Math.max(0, b - v));
-        },
+        run: (a, b) => a.map((v) => Math.max(0, b - v)),
       },
       {
         signature: 'window-yield <ready-times> <yields> <horizon>',
         description: 'Sum supplied harvest outputs whose readiness lies inside a horizon.',
         types: ['L', 'L', 'q'],
-        run: (a, b, c) => {
-          same(a, b);
-          return sum(b.filter((_, i) => a[i] <= c));
-        },
+        run: (a, b, c) => sumDue(b, a, c),
       },
       {
         signature: 'repeat-cycles <horizon> <first-ready> <regrow-time>',
         description: 'Count harvests from first readiness through an inclusive horizon.',
         types: ['q', 'q', 'p'],
-        run: (a, b, c) => {
-          return a < b ? 0 : wholeFloor((a - b) / c) + 1;
-        },
+        run: (a, b, c) => (a < b ? 0 : stepsWithin(b, c, a) + 1),
       },
       {
         signature: 'repeat-clock <horizon> <first-ready> <regrow-time>',
         description: 'List bounded harvest timestamps including a ready event exactly at the horizon.',
         types: ['q', 'q', 'p'],
-        run: (a, b, c) => {
-          return a < b ? [] : sequence(wholeFloor((a - b) / c) + 1, (i) => b + i * c);
-        },
+        run: (a, b, c) => (a < b ? [] : sequence(stepsWithin(b, c, a) + 1, (i) => b + i * c)),
       },
       {
         signature: 'repeat-total <cycles> <gross-per-cycle> <replant-per-cycle>',
         description: 'Account for aggregate gross, replant commitment, and signed usable output.',
         types: ['c', 'q', 'q'],
-        run: (a, b, c) => {
-          return { gross: a * b, replant: a * c, usable: a * (b - c) };
-        },
+        run: (a, b, c) => ({ gross: a * b, replant: a * c, usable: a * (b - c) }),
       },
       {
         signature: 'last-cycle-release <cycles> <gross-per-cycle> <replant-per-cycle>',
         description: 'Budget a finite campaign with no replant after its final harvest.',
         types: ['c', 'q', 'q'],
-        run: (a, b, c) => {
-          return a * b - Math.max(0, a - 1) * c;
-        },
+        run: (a, b, c) => a * b - Math.max(0, a - 1) * c,
       },
       {
         signature: 'stagger-offsets <plots> <cycle-time>',
         description: 'Spread plot readiness offsets evenly across one supplied growth cycle.',
         types: ['s', 'p'],
-        run: (a, b) => {
-          return sequence(a, (i) => (i * b) / a);
-        },
+        run: (a, b) => sequence(a, (i) => (i * b) / a),
       },
       {
         signature: 'stagger-flow <plots> <net-yield> <cycle-time>',
         description: 'Estimate ideal long-run staggered usable output rate.',
         types: ['s', 'q', 'p'],
-        run: (a, b, c) => {
-          return (a * b) / c;
-        },
+        run: (a, b, c) => (a * b) / c,
       },
       {
         signature: 'labor-demand <plots> <harvest-time> <replant-time>',
         description: 'Budget per-cycle harvest and replant labor for all plots.',
         types: ['c', 'q', 'q'],
-        run: (a, b, c) => {
-          return a * (b + c);
-        },
+        run: (a, b, c) => a * (b + c),
       },
       {
         signature: 'labor-limit <available-time> <harvest-time> <replant-time>',
@@ -1639,9 +1461,7 @@ export const RESOURCE_GROUPS = [
         signature: 'spoilage-budget <gross> <spoil-fraction> <replant>',
         description: 'Estimate usable output after explicit spoilage and seed retention.',
         types: ['q', 'r', 'q'],
-        run: (a, b, c) => {
-          return a * (1 - b) - c;
-        },
+        run: (a, b, c) => a * (1 - b) - c,
       },
       {
         signature: 'seed-growth <initial-plots> <seed-multiplier> <cycles> <plot-cap>',
@@ -1657,17 +1477,13 @@ export const RESOURCE_GROUPS = [
         signature: 'seed-reserve <plots> <seeds-per-plot> <extra-cycles>',
         description: 'Budget seeds for supplied full replant cycles without recovery credit.',
         types: ['c', 'q', 'c'],
-        run: (a, b, c) => {
-          return a * b * c;
-        },
+        run: (a, b, c) => a * b * c,
       },
       {
         signature: 'rotation-land <active-plots> <growing-time> <rest-time>',
         description: 'Estimate whole total plots to sustain active plots with a supplied rest period.',
         types: ['c', 'p', 'p'],
-        run: (a, b, c) => {
-          return wholeCeil((a * (b + c)) / b);
-        },
+        run: (a, b, c) => wholeCeil((a * (b + c)) / b),
       },
       {
         signature: 'fertilizer-budget <plots> <dose> <campaign-time> <application-interval>',
@@ -1710,7 +1526,7 @@ export const RESOURCE_GROUPS = [
         types: ['q', 'q', 'q'],
         run: (a, b, c) => {
           demand(b > c);
-          return wholeCeil(a / (b - c));
+          return fitCeil(a / (b - c), (n) => budgetFits(a + n * c, n * b));
         },
       },
       {
@@ -1728,9 +1544,7 @@ export const RESOURCE_GROUPS = [
         signature: 'missed-cycle-loss <gross-per-cycle> <missed-cycles> <recoverable-fraction>',
         description: 'Estimate unrecoverable output after crediting a supplied fraction of missed harvests.',
         types: ['q', 'c', 'r'],
-        run: (a, b, c) => {
-          return { missed: a * b, recovered: a * b * c, netLoss: a * b * (1 - c) };
-        },
+        run: (a, b, c) => ({ missed: a * b, recovered: a * b * c, netLoss: a * b * (1 - c) }),
       },
     ],
   },
@@ -1742,11 +1556,7 @@ export const RESOURCE_GROUPS = [
         signature: 'weighted-property <quantities> <properties>',
         description: 'Compute quantity-weighted scalar mixture property.',
         types: ['L', 'l'],
-        run: (a, b) => {
-          same(a, b);
-          demand(sum(a) > 0);
-          return sum(a.map((v, i) => v * b[i])) / sum(a);
-        },
+        run: weightedMean,
       },
       {
         signature: 'component-shares <quantities>',
@@ -1800,29 +1610,23 @@ export const RESOURCE_GROUPS = [
         signature: 'blend-cost <quantities> <unit-costs>',
         description: 'Compute total and per-unit cost of a positive-total mixture.',
         types: ['L', 'L'],
-        run: (a, b) => {
-          same(a, b);
-          demand(sum(a) > 0);
-          const total = sum(a.map((v, i) => v * b[i]));
-          return { total, perUnit: total / sum(a) };
-        },
+        run: (a, b) => ({ total: dot(a, b), perUnit: weightedMean(a, b) }),
       },
       {
         signature: 'property-contribution <quantities> <properties>',
         description: 'List each component contribution to the total extensive property.',
         types: ['L', 'l'],
-        run: (a, b) => {
-          same(a, b);
-          return a.map((v, i) => v * b[i]);
-        },
+        run: products,
       },
       {
         signature: 'remove-proportional <quantities> <removed-total>',
         description: 'Remove a homogeneous sample while preserving component fractions.',
         types: ['L', 'q'],
         run: (a, b) => {
-          demand(sum(a) > 0 && b <= sum(a));
-          return a.map((v) => v * (1 - b / sum(a)));
+          const total = sum(a);
+          demand(total > 0 && budgetFits(b, total));
+          const kept = budgetFits(total, b) ? 0 : 1 - b / total;
+          return a.map((v) => v * kept);
         },
       },
       {
@@ -1856,28 +1660,21 @@ export const RESOURCE_GROUPS = [
         signature: 'property-bounds <properties> <minimum-shares> <maximum-shares>',
         description: 'Bound scalar blend property under component share intervals summing to one.',
         types: ['l', 'L', 'L'],
-        run: (a, b, c) => {
-          return blendBounds(a, b, c);
-        },
+        run: blendBounds,
       },
       {
         signature: 'minimum-compliance <quantities> <properties> <minimum>',
         description: 'Report signed weighted-property margin above a supplied lower specification.',
         types: ['L', 'l', 'n'],
-        run: (a, b, c) => {
-          same(a, b);
-          demand(sum(a) > 0);
-          return sum(a.map((v, i) => v * b[i])) / sum(a) - c;
-        },
+        run: (a, b, c) => weightedMean(a, b) - c,
       },
       {
         signature: 'range-compliance <quantities> <properties> <minimum> <maximum>',
         description: 'Check whether linear mixture property lies in an inclusive supplied specification.',
         types: ['L', 'l', 'n', 'n'],
         run: (a, b, c, d) => {
-          same(a, b);
-          demand(sum(a) > 0 && c <= d);
-          const v = sum(a.map((x, i) => x * b[i])) / sum(a);
+          demand(c <= d);
+          const v = weightedMean(a, b);
           return { property: v, within: budgetFits(c, v) && budgetFits(v, d) };
         },
       },
@@ -1888,8 +1685,8 @@ export const RESOURCE_GROUPS = [
         run: (a, b, c, d) => {
           demand(c !== b);
           const amount = (a * (d - b)) / (c - b);
-          demand(amount >= 0 && amount <= a);
-          return amount;
+          demand(amount >= 0 && budgetFits(amount, a));
+          return Math.min(amount, a);
         },
       },
       {
@@ -1906,9 +1703,8 @@ export const RESOURCE_GROUPS = [
         description: 'Project retained component quantities and total after differential loss.',
         types: ['L', 'L'],
         run: (a, b) => {
-          same(a, b);
           demand(b.every((v) => v <= 1));
-          const retained = a.map((v, i) => v * b[i]);
+          const retained = products(a, b);
           return { retained, total: sum(retained) };
         },
       },
@@ -1917,11 +1713,8 @@ export const RESOURCE_GROUPS = [
         description: 'Compute weighted property after component-specific retained fractions.',
         types: ['L', 'l', 'L'],
         run: (a, b, c) => {
-          same(a, b, c);
           demand(c.every((v) => v <= 1));
-          const q = a.map((v, i) => v * c[i]);
-          demand(sum(q) > 0);
-          return sum(q.map((v, i) => v * b[i])) / sum(q);
+          return weightedMean(products(a, c), b);
         },
       },
       {
@@ -1938,25 +1731,23 @@ export const RESOURCE_GROUPS = [
         description: 'Sum impurity mass under explicit per-component impurity fractions.',
         types: ['L', 'L'],
         run: (a, b) => {
-          same(a, b);
           demand(b.every((v) => v <= 1));
-          return sum(a.map((v, i) => v * b[i]));
+          return dot(a, b);
         },
       },
       {
         signature: 'purification-loss <input> <impurity-fraction> <good-retained>',
         description: 'Estimate retained good material and removed impurity for a one-pass separation.',
         types: ['q', 'r', 'r'],
-        run: (a, b, c) => {
-          return { good: a * (1 - b) * c, impurityRemoved: a * b, goodLost: a * (1 - b) * (1 - c) };
-        },
+        run: (a, b, c) => ({ good: a * (1 - b) * c, impurityRemoved: a * b, goodLost: a * (1 - b) * (1 - c) }),
       },
       {
         signature: 'ratio-adjustment <current-a> <current-b> <target-a-to-b>',
         description: 'Solve nonnegative additions to whichever component is deficient for a target ratio.',
         types: ['q', 'q', 'p'],
         run: (a, b, c) => {
-          return a < b * c ? { addA: b * c - a, addB: 0 } : { addA: 0, addB: a / c - b };
+          const gap = difference(b * c, a);
+          return gap > 0 ? { addA: gap, addB: 0 } : { addA: 0, addB: gap ? a / c - b : 0 };
         },
       },
       {
@@ -1975,10 +1766,8 @@ export const RESOURCE_GROUPS = [
         description: 'Compute derivative of weighted property with respect to adding one component.',
         types: ['L', 'l', 's'],
         run: (a, b, c) => {
-          same(a, b);
-          demand(sum(a) > 0 && c <= a.length);
-          const mean = sum(a.map((v, i) => v * b[i])) / sum(a);
-          return (b[c - 1] - mean) / sum(a);
+          demand(c <= a.length);
+          return (b[c - 1] - weightedMean(a, b)) / sum(a);
         },
       },
     ],
@@ -1991,131 +1780,87 @@ export const RESOURCE_GROUPS = [
         signature: 'exact-quotas <weights> <units>',
         description: 'Compute ideal continuous quotas underlying a discrete allocation.',
         types: ['L', 'c'],
-        run: (a, b) => {
-          weightCheck(a, b);
-          return a.map((v) => (v * b) / sum(a));
-        },
+        run: quotas,
       },
       {
         signature: 'lower-quotas <weights> <units>',
         description: 'Round each ideal quota downward without distributing residual units.',
         types: ['L', 'c'],
-        run: (a, b) => {
-          weightCheck(a, b);
-          return a.map((v) => wholeFloor((v * b) / sum(a)));
-        },
+        run: (a, b) => quotas(a, b).map(wholeFloor),
       },
       {
         signature: 'upper-quotas <weights> <units>',
         description: 'Round each ideal quota upward, without forcing their sum to available units.',
         types: ['L', 'c'],
-        run: (a, b) => {
-          weightCheck(a, b);
-          return a.map((v) => wholeCeil((v * b) / sum(a)));
-        },
+        run: (a, b) => quotas(a, b).map(wholeCeil),
       },
       {
         signature: 'quota-remainders <weights> <units>',
         description: 'List fractional residuals after quota floors.',
         types: ['L', 'c'],
-        run: (a, b) => {
-          weightCheck(a, b);
-          return a.map((v) => (v * b) / sum(a) - wholeFloor((v * b) / sum(a)));
-        },
+        run: (a, b) => quotas(a, b).map((q) => difference(q, wholeFloor(q))),
       },
       {
         signature: 'floor-residual <weights> <units>',
         description: 'Count units remaining after assigning all lower quotas.',
         types: ['L', 'c'],
-        run: (a, b) => {
-          weightCheck(a, b);
-          return b - sum(a.map((v) => wholeFloor((v * b) / sum(a))));
-        },
+        run: (a, b) => b - sum(quotas(a, b).map(wholeFloor)),
       },
       {
         signature: 'dhondt <weights> <units>',
         description: 'Allocate units by descending weight divided by next whole unit count.',
         types: ['L', 'c'],
-        run: (a, b) => {
-          return divisor(a, b, 'dhondt');
-        },
+        run: (a, b) => divisor(a, b, 'dhondt').grants,
       },
       {
         signature: 'webster <weights> <units>',
         description: 'Allocate units by odd-divisor highest averages with source-order ties.',
         types: ['L', 'c'],
-        run: (a, b) => {
-          return divisor(a, b, 'webster');
-        },
+        run: (a, b) => divisor(a, b, 'webster').grants,
       },
       {
         signature: 'imperiali <weights> <units>',
         description: 'Allocate by divisors 2, 3, 4 and onward, favoring larger weights.',
         types: ['L', 'c'],
-        run: (a, b) => {
-          return divisor(a, b, 'imperiali');
-        },
+        run: (a, b) => divisor(a, b, 'imperiali').grants,
       },
       {
         signature: 'modified-webster <weights> <units>',
         description: 'Use first divisor 1.4 followed by 3, 5, 7 to reduce tiny first grants.',
         types: ['L', 'c'],
-        run: (a, b) => {
-          return divisor(a, b, 'modified');
-        },
+        run: (a, b) => divisor(a, b, 'modified').grants,
       },
       {
         signature: 'allocation-errors <weights> <grants>',
         description: 'Compute grant minus ideal quota for the supplied total grant.',
         types: ['L', 'C'],
-        run: (a, b) => {
-          weightCheck(a, sum(b));
-          same(a, b);
-          return b.map((v, i) => v - (sum(b) * a[i]) / sum(a));
-        },
+        run: (a, b) => grantQuotas(a, b).map((q, i) => b[i] - q),
       },
       {
         signature: 'relative-errors <weights> <grants>',
         description: 'Compute relative over- or under-allocation; zero weight has null relative error.',
         types: ['L', 'C'],
-        run: (a, b) => {
-          weightCheck(a, sum(b));
-          same(a, b);
-          return b.map((v, i) => (a[i] && sum(b) ? v / ((sum(b) * a[i]) / sum(a)) - 1 : null));
-        },
+        run: (a, b) => grantQuotas(a, b).map((q, i) => (a[i] && sum(b) ? b[i] / q - 1 : null)),
       },
       {
         signature: 'quota-violations <weights> <grants>',
         description: 'List recipients outside their inclusive floor-to-ceiling quota band.',
         types: ['L', 'C'],
         run: (a, b) => {
-          weightCheck(a, sum(b));
-          same(a, b);
-          return b.flatMap((v, i) => {
-            const q = (sum(b) * a[i]) / sum(a);
-            return v < wholeFloor(q) || v > wholeCeil(q) ? [i + 1] : [];
-          });
+          return grantQuotas(a, b).flatMap((q, i) => (b[i] < wholeFloor(q) || b[i] > wholeCeil(q) ? [i + 1] : []));
         },
       },
       {
         signature: 'absolute-error <weights> <grants>',
         description: 'Sum absolute deviation of discrete grants from their ideal quotas.',
         types: ['L', 'C'],
-        run: (a, b) => {
-          weightCheck(a, sum(b));
-          same(a, b);
-          return sum(b.map((v, i) => Math.abs(v - (sum(b) * a[i]) / sum(a))));
-        },
+        run: (a, b) => sum(grantQuotas(a, b).map((q, i) => Math.abs(b[i] - q))),
       },
       {
         signature: 'squared-error <weights> <grants>',
         description: 'Sum squared discrete-grant deviations from ideal quotas.',
         types: ['L', 'C'],
-        run: (a, b) => {
-          weightCheck(a, sum(b));
-          same(a, b);
-          return sum(b.map((v, i) => (v - (sum(b) * a[i]) / sum(a)) ** 2));
-        },
+        run: (a, b) => sum(grantQuotas(a, b).map((q, i) => (b[i] - q) ** 2)),
       },
       {
         signature: 'representation <weights> <grants>',
@@ -2144,8 +1889,7 @@ export const RESOURCE_GROUPS = [
         run: (a, b) => {
           same(a, b);
           weightCheck(a, sum(b));
-          const priorities = a.map((v, i) => v / (b[i] + 1));
-          return priorities.indexOf(Math.max(...priorities)) + 1;
+          return nextRecipient(a, b, 'dhondt') + 1;
         },
       },
       {
@@ -2155,33 +1899,26 @@ export const RESOURCE_GROUPS = [
         run: (a, b) => {
           same(a, b);
           weightCheck(a, sum(b));
-          const priorities = a.map((v, i) => v / (2 * b[i] + 1));
-          return priorities.indexOf(Math.max(...priorities)) + 1;
+          return nextRecipient(a, b, 'webster') + 1;
         },
       },
       {
         signature: 'dhondt-prefix <weights> <units>',
         description: "List source-order recipient identities for each sequential D'Hondt unit.",
         types: ['L', 'c'],
-        run: (a, b) => {
-          return divisor(a, b, 'dhondt', true);
-        },
+        run: (a, b) => divisor(a, b, 'dhondt').order,
       },
       {
         signature: 'webster-prefix <weights> <units>',
         description: 'List source-order recipient identities for each sequential odd-divisor unit.',
         types: ['L', 'c'],
-        run: (a, b) => {
-          return divisor(a, b, 'webster', true);
-        },
+        run: (a, b) => divisor(a, b, 'webster').order,
       },
       {
         signature: 'method-comparison <weights> <units>',
         description: "Compare D'Hondt and Webster whole-unit results at one fixed total.",
         types: ['L', 'c'],
-        run: (a, b) => {
-          return { dhondt: divisor(a, b, 'dhondt'), webster: divisor(a, b, 'webster') };
-        },
+        run: (a, b) => ({ dhondt: divisor(a, b, 'dhondt').grants, webster: divisor(a, b, 'webster').grants }),
       },
       {
         signature: 'protected-grants <minimums> <weights> <units>',
@@ -2190,7 +1927,7 @@ export const RESOURCE_GROUPS = [
         run: (a, b, c) => {
           same(a, b);
           demand(sum(a) <= c);
-          const extra = divisor(b, c - sum(a), 'dhondt');
+          const extra = divisor(b, c - sum(a), 'dhondt').grants;
           return a.map((v, i) => v + extra[i]);
         },
       },
@@ -2200,7 +1937,9 @@ export const RESOURCE_GROUPS = [
         types: ['L', 'C', 'c'],
         run: (a, b, c) => {
           same(a, b);
-          return cappedDivisor(a, b, c);
+          weightCheck(a, c);
+          demand(sum(b.filter((_, i) => a[i] > 0)) >= c, 'Insufficient positive-weight capacity.');
+          return divisor(a, c, 'dhondt', b).grants;
         },
       },
       {
@@ -2218,8 +1957,8 @@ export const RESOURCE_GROUPS = [
         description: "Compare D'Hondt allocations before and after expanding the total house.",
         types: ['L', 'c', 'c'],
         run: (a, b, c) => {
-          const before = divisor(a, b, 'dhondt'),
-            after = divisor(a, b + c, 'dhondt');
+          const before = divisor(a, b, 'dhondt').grants,
+            after = divisor(a, b + c, 'dhondt').grants;
           return after.map((v, i) => v - before[i]);
         },
       },
@@ -2233,19 +1972,13 @@ export const RESOURCE_GROUPS = [
         signature: 'line-items <quantities> <unit-costs>',
         description: 'Price independently supplied project quantities.',
         types: ['L', 'L'],
-        run: (a, b) => {
-          same(a, b);
-          return a.map((v, i) => v * b[i]);
-        },
+        run: products,
       },
       {
         signature: 'subtotal <quantities> <unit-costs>',
         description: 'Sum explicit project material line-item costs.',
         types: ['L', 'L'],
-        run: (a, b) => {
-          same(a, b);
-          return sum(a.map((v, i) => v * b[i]));
-        },
+        run: dot,
       },
       {
         signature: 'fixed-variable <fixed-cost> <units> <unit-cost>',
@@ -2260,17 +1993,13 @@ export const RESOURCE_GROUPS = [
         signature: 'overhead <direct-cost> <overhead-fraction> <fixed-overhead>',
         description: 'Add proportional and fixed overhead to a direct cost estimate.',
         types: ['q', 'r', 'q'],
-        run: (a, b, c) => {
-          return { overhead: a * b + c, total: a * (1 + b) + c };
-        },
+        run: (a, b, c) => ({ overhead: a * b + c, total: a * (1 + b) + c }),
       },
       {
         signature: 'contingency <base-cost> <contingency-fraction>',
         description: 'Separate a percentage project contingency from its resulting budget cap.',
         types: ['q', 'r'],
-        run: (a, b) => {
-          return { reserve: a * b, budget: a * (1 + b) };
-        },
+        run: (a, b) => ({ reserve: a * b, budget: a * (1 + b) }),
       },
       {
         signature: 'stacked-discounts <base-cost> <discount-fractions>',
@@ -2285,17 +2014,13 @@ export const RESOURCE_GROUPS = [
         signature: 'shipping-threshold <goods-cost> <free-threshold> <shipping-charge>',
         description: 'Apply a supplied delivery charge only below a free-shipping threshold.',
         types: ['q', 'q', 'q'],
-        run: (a, b, c) => {
-          return { shipping: a >= b ? 0 : c, total: a + (a >= b ? 0 : c) };
-        },
+        run: (a, b, c) => ({ shipping: a >= b ? 0 : c, total: a + (a >= b ? 0 : c) }),
       },
       {
         signature: 'price-break <quantity> <break-quantity> <regular-unit-cost> <discount-unit-cost>',
         description: 'Apply an all-unit supplied price break at a quantity threshold.',
         types: ['q', 'q', 'q', 'q'],
-        run: (a, b, c, d) => {
-          return a * (a >= b ? d : c);
-        },
+        run: (a, b, c, d) => a * (a >= b ? d : c),
       },
       {
         signature: 'marginal-tiers <quantity> <tier-widths> <unit-costs>',
@@ -2303,7 +2028,7 @@ export const RESOURCE_GROUPS = [
         types: ['q', 'P', 'L'],
         run: (a, b, c) => {
           same(b, c);
-          demand(a <= sum(b));
+          demand(budgetFits(a, sum(b)));
           let left = a;
           return sum(
             b.map((w, i) => {
@@ -2318,10 +2043,7 @@ export const RESOURCE_GROUPS = [
         signature: 'labor-budget <hours> <hourly-rates>',
         description: 'Price separate supplied labor tasks with matching hourly rates.',
         types: ['L', 'L'],
-        run: (a, b) => {
-          same(a, b);
-          return sum(a.map((v, i) => v * b[i]));
-        },
+        run: dot,
       },
       {
         signature: 'rent-or-buy <purchase-cost> <rental-per-period> <periods> <resale-value>',
@@ -2340,32 +2062,26 @@ export const RESOURCE_GROUPS = [
         types: ['q', 'p', 'p'],
         run: (a, b, c) => {
           demand(b > c);
-          return wholeCeil(a / (b - c));
+          return fitCeil(a / (b - c), (n) => budgetFits(a + n * c, n * b));
         },
       },
       {
         signature: 'unit-margin <price> <unit-cost>',
         description: 'Report signed unit contribution and its fraction of supplied price.',
         types: ['p', 'q'],
-        run: (a, b) => {
-          return { margin: a - b, fraction: (a - b) / a };
-        },
+        run: (a, b) => ({ margin: a - b, fraction: (a - b) / a }),
       },
       {
         signature: 'budget-variance <planned> <actual>',
         description: 'Report signed actual cost variance and relative variance, null when plan is zero.',
         types: ['q', 'q'],
-        run: (a, b) => {
-          return { variance: b - a, fraction: a ? (b - a) / a : null };
-        },
+        run: (a, b) => ({ variance: b - a, fraction: a ? (b - a) / a : null }),
       },
       {
         signature: 'remaining-budget <budget> <spent> <committed>',
         description: 'Compute signed uncommitted budget after actual and obligated costs.',
         types: ['q', 'q', 'q'],
-        run: (a, b, c) => {
-          return a - b - c;
-        },
+        run: (a, b, c) => a - b - c,
       },
       {
         signature: 'cost-to-complete <total-units> <completed> <remaining-unit-cost>',
@@ -2380,9 +2096,7 @@ export const RESOURCE_GROUPS = [
         signature: 'estimate-at-completion <spent> <remaining-units> <unit-cost> <fixed-remaining>',
         description: 'Combine observed spend with explicit remaining variable and fixed costs.',
         types: ['q', 'q', 'q', 'q'],
-        run: (a, b, c, d) => {
-          return a + b * c + d;
-        },
+        run: (a, b, c, d) => a + b * c + d,
       },
       {
         signature: 'phase-cashflow <phase-costs> <initial-budget>',
@@ -2399,28 +2113,20 @@ export const RESOURCE_GROUPS = [
         types: ['L', 'q'],
         run: (a, b) => {
           let v = 0;
-          const i = a.findIndex((x) => !budgetFits((v += x), b));
-          return i < 0 ? null : i + 1;
+          return oneBased(a.findIndex((x) => !budgetFits((v += x), b)));
         },
       },
       {
         signature: 'weighted-unit-cost <quantities> <costs>',
         description: 'Compute blended supplied procurement unit cost for a positive quantity total.',
         types: ['L', 'L'],
-        run: (a, b) => {
-          same(a, b);
-          demand(sum(a) > 0);
-          return sum(a.map((v, i) => v * b[i])) / sum(a);
-        },
+        run: weightedMean,
       },
       {
         signature: 'price-sensitivity <quantities> <unit-price-changes>',
         description: 'Estimate signed project-cost change from per-item price changes.',
         types: ['L', 'l'],
-        run: (a, b) => {
-          same(a, b);
-          return sum(a.map((v, i) => v * b[i]));
-        },
+        run: dot,
       },
       {
         signature: 'waste-adjustment <needed> <usable-fraction> <unit-cost>',
@@ -2437,8 +2143,7 @@ export const RESOURCE_GROUPS = [
         description: 'Subtract explicit reuse credits while preserving signed net cost.',
         types: ['q', 'L', 'L'],
         run: (a, b, c) => {
-          same(b, c);
-          const credit = sum(b.map((v, i) => v * c[i]));
+          const credit = dot(b, c);
           return { credit, net: a - credit };
         },
       },
@@ -2460,7 +2165,7 @@ export const RESOURCE_GROUPS = [
           same(a, b);
           return a
             .map((v, i) => ({ option: i + 1, ratio: b[i] / v }))
-            .sort((x, y) => y.ratio - x.ratio || x.option - y.option);
+            .sort((x, y) => difference(y.ratio, x.ratio) || x.option - y.option);
         },
       },
     ],

@@ -1,7 +1,4 @@
-import { demand, same, sequence, sum } from './offline-kit.js';
-
-const command = (signature, types, description, run) => ({ signature, types, description, run });
-const mod = (value, period) => ((value % period) + period) % period;
+import { command, demand, same, sequence, sum, mod } from './offline-kit.js';
 
 function colors(ids) {
   demand(
@@ -20,15 +17,11 @@ function grid(width, height, colorAt) {
   return sequence(width * height, (i) => colorAt(i % width, Math.floor(i / width)));
 }
 
-function countColors(cells) {
+function compactCounts(cells) {
   colors(cells);
   const totals = Array(16).fill(0);
   for (const id of cells) totals[id - 1]++;
-  return totals;
-}
-
-function compactCounts(cells) {
-  return countColors(cells).flatMap((count, i) => (count ? [{ color: i + 1, count }] : []));
+  return totals.flatMap((count, i) => (count ? [{ color: i + 1, count }] : []));
 }
 
 function alignedShift(left, right) {

@@ -2,14 +2,6 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { OperationGate } from '../src/operation-gate.js';
 
-function deferred() {
-  let resolve;
-  const promise = new Promise((done) => {
-    resolve = done;
-  });
-  return { promise, resolve };
-}
-
 test('a queued operation never dispatches after cancellation', async () => {
   const gate = new OperationGate();
   const controller = new AbortController();
@@ -26,8 +18,8 @@ test('a queued operation never dispatches after cancellation', async () => {
 test('cancelled native work blocks follow-on operations until it settles', async () => {
   const gate = new OperationGate();
   const controller = new AbortController();
-  const started = deferred();
-  const native = deferred();
+  const started = Promise.withResolvers();
+  const native = Promise.withResolvers();
   let stops = 0;
   const result = gate.run(
     () => {
@@ -59,8 +51,8 @@ test('cancelled native work blocks follow-on operations until it settles', async
 test('simultaneous callers cannot start overlapping native operations', async () => {
   const gate = new OperationGate();
   const signal = new AbortController().signal;
-  const native = deferred();
-  const started = deferred();
+  const native = Promise.withResolvers();
+  const started = Promise.withResolvers();
   const order = [];
   const first = gate.run(() => {
     order.push('first');

@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { Command } from 'commander';
-import { TERRAIN_COMMANDS, terrainReport, registerTerrainTools } from '../src/terrain-tools.js';
+import { terrainReport, registerTerrainTools } from '../src/terrain-tools.js';
 
 const state = () => ({
   connected: true,
@@ -191,5 +191,3 @@ test('validates every parameter family and refuses disconnected players', () => 
   s.connected = false;
   assert.throws(() => terrainReport(s, 'blocks-spread'), /Enter a world/);
 });
-test('exactly 25 distinct terrain commands', () =>
-  assert.equal(new Set(TERRAIN_COMMANDS.map(([signature]) => signature.split(' ')[0])).size, 25));

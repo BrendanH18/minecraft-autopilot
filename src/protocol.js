@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { MAX_CRAFT_COUNT, RECIPES } from './recipes.js';
+import { MAX_CRAFT_COUNT, RECIPES, id } from './recipes.js';
 import { MAX_SMELT_COUNT, SMELTS } from './smelting.js';
 import { BUILD_SHAPES, MAX_BUILD_CELLS, buildMessages, isBuildable, shapeCells } from './building.js';
 
@@ -22,6 +22,12 @@ const containerPositionSchema = z
   })
   .strict();
 
+const itemName = z
+  .string()
+  .regex(/^(?:minecraft:)?[a-z0-9_]+$/)
+  .max(100);
+const namespaced = (name) => (name.includes(':') ? name : id(name));
+
 export const actionSchema = z.discriminatedUnion('type', [
   positionSchema.extend({ type: z.literal('goto') }),
   z.object({ type: z.literal('home') }).strict(),
@@ -29,10 +35,7 @@ export const actionSchema = z.discriminatedUnion('type', [
   z
     .object({
       type: z.literal('collect'),
-      block: z
-        .string()
-        .regex(/^(?:minecraft:)?[a-z0-9_]+$/)
-        .max(100),
+      block: itemName,
       count: z.number().int().min(1).max(64),
     })
     .strict(),
@@ -47,10 +50,7 @@ export const actionSchema = z.discriminatedUnion('type', [
   z
     .object({
       type: z.literal('deposit'),
-      item: z
-        .string()
-        .regex(/^(?:minecraft:)?[a-z0-9_]+$/)
-        .max(100),
+      item: itemName,
       // Omitted count deposits every matching item; a full inventory holds at most 36 stacks of 64.
       count: z.number().int().min(1).max(2304).optional(),
     })
@@ -58,10 +58,7 @@ export const actionSchema = z.discriminatedUnion('type', [
   z
     .object({
       type: z.literal('withdraw'),
-      item: z
-        .string()
-        .regex(/^(?:minecraft:)?[a-z0-9_]+$/)
-        .max(100),
+      item: itemName,
       // Omitted count takes every matching item from the chosen container.
       count: z.number().int().min(1).max(2304).optional(),
     })
@@ -69,13 +66,7 @@ export const actionSchema = z.discriminatedUnion('type', [
   z
     .object({
       type: z.literal('craft'),
-      item: z
-        .string()
-        .regex(/^(?:minecraft:)?[a-z0-9_]+$/)
-        .max(100)
-        .refine((item) => !!RECIPES[item.includes(':') ? item : `minecraft:${item}`], {
-          message: 'Not a supported crafting output.',
-        }),
+      item: itemName.refine((item) => !!RECIPES[namespaced(item)], { message: 'Not a supported crafting output.' }),
       // The number of output items wanted; whole crafts run until at least this many are made.
       count: z.number().int().min(1).max(MAX_CRAFT_COUNT),
     })
@@ -83,13 +74,7 @@ export const actionSchema = z.discriminatedUnion('type', [
   z
     .object({
       type: z.literal('smelt'),
-      item: z
-        .string()
-        .regex(/^(?:minecraft:)?[a-z0-9_]+$/)
-        .max(100)
-        .refine((item) => !!SMELTS[item.includes(':') ? item : `minecraft:${item}`], {
-          message: 'Not a supported smelting output.',
-        }),
+      item: itemName.refine((item) => !!SMELTS[namespaced(item)], { message: 'Not a supported smelting output.' }),
       // The number of output items wanted; a furnace takes 10 s for each.
       count: z.number().int().min(1).max(MAX_SMELT_COUNT),
     })
@@ -99,16 +84,10 @@ export const actionSchema = z.discriminatedUnion('type', [
   z
     .object({
       type: z.literal('build'),
-      block: z
-        .string()
-        .regex(/^(?:minecraft:)?[a-z0-9_]+$/)
-        .max(100)
-        .refine(isBuildable, { error: (issue) => buildMessages.notBuildable(String(issue.input)) }),
+      block: itemName.refine(isBuildable, { error: (issue) => buildMessages.notBuildable(String(issue.input)) }),
       cells: z.array(containerPositionSchema).min(1).max(MAX_BUILD_CELLS).optional(),
       shape: z.enum(BUILD_SHAPES).optional(),
-      x: z.number().int().min(-29_999_984).max(29_999_984).optional(),
-      y: z.number().int().min(-64).max(320).optional(),
-      z: z.number().int().min(-29_999_984).max(29_999_984).optional(),
+      ...containerPositionSchema.partial().shape,
       width: z.number().int().min(1).max(MAX_BUILD_CELLS).optional(),
       depth: z.number().int().min(1).max(MAX_BUILD_CELLS).optional(),
       height: z.number().int().min(1).max(MAX_BUILD_CELLS).optional(),
@@ -155,13 +134,10 @@ export const terminalStatuses = new Set(['completed', 'failed', 'cancelled']);
 
 export function normalizeAction(action) {
   const parsed = actionSchema.parse(action);
-  if (parsed.type === 'collect' && !parsed.block.includes(':')) parsed.block = `minecraft:${parsed.block}`;
-  if (['deposit', 'withdraw', 'craft', 'smelt'].includes(parsed.type) && !parsed.item.includes(':'))
-    parsed.item = `minecraft:${parsed.item}`;
-  if (parsed.type === 'build') {
-    const block = parsed.block.includes(':') ? parsed.block : `minecraft:${parsed.block}`;
-    return { type: 'build', block, cells: parsed.cells ?? shapeCells(parsed, parsed) };
-  }
+  if (parsed.block) parsed.block = namespaced(parsed.block);
+  if (parsed.item) parsed.item = namespaced(parsed.item);
+  if (parsed.type === 'build')
+    return { type: 'build', block: parsed.block, cells: parsed.cells ?? shapeCells(parsed, parsed) };
   return parsed;
 }
 export function assertPlayable(state) {

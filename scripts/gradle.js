@@ -1,7 +1,8 @@
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { join } from 'node:path';
-import { readdir, access, readFile, stat, mkdir } from 'node:fs/promises';
+import { existsSync } from 'node:fs';
+import { readdir, readFile, stat, mkdir } from 'node:fs/promises';
 
 // Keep downloaded tools, game assets, and development runtime files in this project.
 const root = fileURLToPath(new URL('../', import.meta.url));
@@ -18,16 +19,9 @@ if (!downloadsAllowed) {
     throw new Error('Could not read the Gradle version from mod/gradle/wrapper/gradle-wrapper.properties.');
   const [, distributionName, gradleVersion] = distribution;
   const distributions = join(root, '.gradle-user/wrapper/dists', distributionName);
-  let cached = false;
-  try {
-    for (const directory of await readdir(distributions)) {
-      try {
-        await access(join(distributions, directory, `gradle-${gradleVersion}/bin`, windows ? 'gradle.bat' : 'gradle'));
-        cached = true;
-      } catch {}
-    }
-  } catch {}
-  if (!cached)
+  const executable = join(`gradle-${gradleVersion}/bin`, windows ? 'gradle.bat' : 'gradle');
+  const hashes = await readdir(distributions).catch(() => []);
+  if (!hashes.some((hash) => existsSync(join(distributions, hash, executable))))
     throw new Error(
       `Gradle ${gradleVersion} is not cached in this project. No download was made. Use --allow-downloads only after approving the download.`,
     );
@@ -42,10 +36,7 @@ if (!downloadsAllowed) {
       throw new Error('Minecraft asset index is not cached. No download was made.');
     }
     for (const object of Object.values(index.objects)) {
-      let metadata;
-      try {
-        metadata = await stat(join(assetsRoot, 'objects', object.hash.slice(0, 2), object.hash));
-      } catch {}
+      const metadata = await stat(join(assetsRoot, 'objects', object.hash.slice(0, 2), object.hash)).catch(() => null);
       if (!metadata || metadata.size !== object.size)
         throw new Error(`Minecraft asset ${object.hash} is missing or incomplete. No download was made.`);
     }

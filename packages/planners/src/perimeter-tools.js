@@ -1,4 +1,5 @@
 import { numeric, positive, count, size, sequence, checked } from './spatial-inputs.js';
+import { budgetFits, excess, fitCeil, wholeCeil, wholeFloor } from './resource-rounding.js';
 
 const NOTE =
   'Offline continuous boundary and material estimates with supplied rates and dimensions. Cell quantities and counts are integers where stated; lengths measure intervals. Gates and openings must be nonoverlapping. No fences are placed or containment, visibility, safety, collision, and construction feasibility checked.';
@@ -72,8 +73,8 @@ export function perimeterCalculation(command, args = []) {
       const n = numeric(a[0], 0),
         w = numeric(a[1], 0),
         g = count(a[2]);
-      if (g * w > n) throw new Error('Gates exceed boundary.');
-      result = n - g * w;
+      if (!budgetFits(g * w, n)) throw new Error('Gates exceed boundary.');
+      result = excess(n, g * w);
       break;
     }
     case 'fence-layers': {
@@ -81,16 +82,16 @@ export function perimeterCalculation(command, args = []) {
       break;
     }
     case 'post-count-open': {
-      result = Math.ceil(numeric(a[0], 0) / positive(a[1])) + 1;
+      result = wholeCeil(numeric(a[0], 0) / positive(a[1])) + 1;
       break;
     }
     case 'post-count-closed': {
-      result = Math.max(1, Math.ceil(positive(a[0]) / positive(a[1])));
+      result = Math.max(1, wholeCeil(positive(a[0]) / positive(a[1])));
       break;
     }
     case 'slope-post-tops': {
       const l = positive(a[0]),
-        n = Math.ceil(l / positive(a[1])),
+        n = wholeCeil(l / positive(a[1])),
         lo = numeric(a[2]),
         hi = numeric(a[3]),
         h = positive(a[4]);
@@ -99,16 +100,16 @@ export function perimeterCalculation(command, args = []) {
     }
     case 'post-loop': {
       const l = positive(a[0]),
-        n = Math.max(1, Math.ceil(l / positive(a[1])));
+        n = Math.max(1, wholeCeil(l / positive(a[1])));
       result = sequence(n, (i) => (l * i) / n);
       break;
     }
     case 'wire-rolls': {
-      result = Math.ceil((numeric(a[0], 0) * count(a[1])) / positive(a[2]));
+      result = wholeCeil((numeric(a[0], 0) * count(a[1])) / positive(a[2]));
       break;
     }
     case 'mesh-rolls': {
-      result = Math.ceil(numeric(a[0], 0) / positive(a[2])) * Math.ceil(numeric(a[1], 0) / positive(a[3]));
+      result = wholeCeil(numeric(a[0], 0) / positive(a[2])) * wholeCeil(numeric(a[1], 0) / positive(a[3]));
       break;
     }
     case 'paint-area': {
@@ -128,7 +129,7 @@ export function perimeterCalculation(command, args = []) {
       break;
     }
     case 'panel-count': {
-      result = Math.ceil(numeric(a[0], 0) / positive(a[1]));
+      result = wholeCeil(numeric(a[0], 0) / positive(a[1]));
       break;
     }
     case 'panel-width': {
@@ -140,20 +141,21 @@ export function perimeterCalculation(command, args = []) {
         w = positive(a[1]),
         o = numeric(a[2], 0);
       if (o >= w) throw new Error('Overlap must be smaller than panel width.');
-      result = l === 0 ? 0 : l <= w ? 1 : 1 + Math.ceil((l - w) / (w - o));
+      result =
+        l === 0 ? 0 : budgetFits(l, w) ? 1 : 1 + fitCeil((l - w) / (w - o), (n) => budgetFits(l + n * o, w + n * w));
       break;
     }
     case 'picket-count': {
       const g = numeric(a[2], 0);
-      result = Math.floor((numeric(a[0], 0) + g) / (positive(a[1]) + g));
+      result = wholeFloor((numeric(a[0], 0) + g) / (positive(a[1]) + g));
       break;
     }
     case 'picket-gap': {
       const l = numeric(a[0], 0),
         n = numeric(a[1], 2, 1e6, true),
         w = positive(a[2]);
-      if (n * w > l) throw new Error('Pickets exceed run.');
-      result = (l - n * w) / (n - 1);
+      if (!budgetFits(n * w, l)) throw new Error('Pickets exceed run.');
+      result = excess(l, n * w) / (n - 1);
       break;
     }
     case 'corner-diagonal': {
@@ -175,7 +177,7 @@ export function perimeterCalculation(command, args = []) {
       const l = positive(a[0]),
         n = size(a[1]),
         r = numeric(a[2], 0);
-      result = { separation: l / n, covered: l / n <= 2 * r };
+      result = { separation: l / n, covered: budgetFits(l / n, 2 * r) };
       break;
     }
     case 'gate-throughput': {
@@ -183,11 +185,11 @@ export function perimeterCalculation(command, args = []) {
       break;
     }
     case 'maintenance-sections': {
-      result = Math.ceil(numeric(a[0], 0) / positive(a[1]));
+      result = wholeCeil(numeric(a[0], 0) / positive(a[1]));
       break;
     }
     case 'repair-stock': {
-      result = Math.ceil(((count(a[0]) * numeric(a[1], 0, 100)) / 100) * (1 + numeric(a[2], 0, 1000) / 100));
+      result = wholeCeil(((count(a[0]) * numeric(a[1], 0, 100)) / 100) * (1 + numeric(a[2], 0, 1000) / 100));
       break;
     }
     case 'cost-estimate': {

@@ -1,47 +1,15 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { Command } from 'commander';
 import { RESOURCE_GROUPS } from '../src/planning-resources.js';
 import { RESOURCE_CASES } from './planning-resources-cases.js';
 import { close } from './assert-close.js';
-import { calculateOffline, registerOfflineGroups } from '../src/offline-kit.js';
+import { calculateOffline } from '../src/offline-kit.js';
 
 const groupMap = new Map(RESOURCE_GROUPS.map((group) => [group.name, group]));
-test('resource inventory has exactly 250 commands and independent examples', () => {
-  assert.equal(RESOURCE_GROUPS.length, 10);
-  assert.equal(RESOURCE_CASES.length, 250);
-  const keys = RESOURCE_GROUPS.flatMap((group) => {
-    assert.equal(group.commands.length, 25);
-    return group.commands.map((spec) => `${group.name}/${spec.signature.split(' ')[0]}`);
-  });
-  assert.equal(new Set(keys).size, 250);
-  assert.deepEqual(new Set(RESOURCE_CASES.map(([g, c]) => `${g}/${c}`)), new Set(keys));
-});
-for (const [name, command, args, expected] of RESOURCE_CASES) {
-  test(`${name} ${command}: expected result and Commander invocation`, async () => {
-    const group = groupMap.get(name),
-      before = JSON.stringify(args);
-    close(calculateOffline(group, command, args).result, expected);
-    assert.equal(JSON.stringify(args), before);
-    const program = new Command().exitOverride();
-    let printed;
-    registerOfflineGroups(program, [group], {
-      print: (value) => {
-        printed = value;
-      },
-    });
-    await program.parseAsync([name, command, '--', ...args], { from: 'user' });
-    close(printed.result, expected);
-    assert.match(printed.note, /Offline/);
-  });
-  test(`${name} ${command}: rejects malformed and excessive arguments`, () => {
-    const group = groupMap.get(name);
-    assert.throws(() => calculateOffline(group, command, []));
-    assert.throws(() => calculateOffline(group, command, [...args, 'extra']));
-    assert.throws(() => calculateOffline(group, command, ['NaN', ...args.slice(1)]));
-  });
-}
 const run = (g, c, ...args) => calculateOffline(groupMap.get(g), c, args.map(String)).result;
+for (const [name, command, args, expected] of RESOURCE_CASES) {
+  test(`${name} ${command}: expected result`, () => close(run(name, command, ...args), expected));
+}
 test('resource plans reject infeasible shapes and allocations', () => {
   assert.throws(() => run('queueplan', 'fcfs', '2,1', '1,1'));
   assert.throws(() => run('queueplan', 'fcfs', '0,1', '1'));

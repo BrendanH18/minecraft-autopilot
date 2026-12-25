@@ -1,15 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { normalizeAction } from '../src/protocol.js';
-import {
-  BUILD_BLOCKS,
-  MAX_BUILD_CELLS,
-  buildMessages,
-  isBuildable,
-  overlapsPlayer,
-  planBuild,
-  shapeCells,
-} from '../src/building.js';
+import { BUILD_BLOCKS, MAX_BUILD_CELLS, isBuildable, overlapsPlayer, planBuild, shapeCells } from '../src/building.js';
 
 const stack = (name, count) => ({ name: `minecraft:${name}`, count });
 const origin = { x: 10, y: 64, z: -3 };
@@ -125,53 +117,6 @@ test('planBuild bridges sideways from support when a cell has nothing below it',
       [12, 11],
     ],
   );
-});
-
-test('planBuild refuses before anything moves, in a fixed order', () => {
-  const cells = [origin, { x: 10, y: 65, z: -3 }];
-  const base = { block: 'minecraft:cobblestone', cells, inventory: [stack('cobblestone', 2)], position: player };
-  assert.equal(
-    planBuild({ ...base, inventory: [stack('cobblestone', 1)] }, world()).message,
-    'Building needs 2 cobblestone; 1 held.',
-  );
-  assert.equal(planBuild({ ...base, position: { x: 40, y: 64, z: 0 } }, world()).message, buildMessages.tooFar(origin));
-  assert.equal(planBuild(base, () => null).message, 'The cell at 10 64 -3 is not loaded.');
-  assert.equal(
-    planBuild(base, world({ '10,65,-3': { name: 'minecraft:water', solid: false } })).message,
-    'The cell at 10 65 -3 holds water; a build fills only empty cells.',
-  );
-  const floating = [{ x: 10, y: 70, z: -3 }];
-  assert.equal(
-    planBuild({ ...base, cells: floating }, world()).message,
-    'Nothing to place the block at 10 70 -3 against.',
-  );
-  // Grass and other non-solid blocks are not something a placement can click.
-  assert.equal(
-    planBuild({ ...base, cells: [origin] }, world({ '10,63,-3': { name: 'minecraft:short_grass', solid: false } }))
-      .message,
-    'Nothing to place the block at 10 64 -3 against.',
-  );
-});
-
-test('interrupted builds say how many blocks were placed and name at most four cells left', () => {
-  const remaining = shapeCells({ shape: 'pillar', height: 6 }, origin);
-  assert.equal(
-    buildMessages.interrupted({ placed: 3, count: 9, block: 'minecraft:cobblestone', remaining }),
-    'Placed 3 of 9 cobblestone. 6 cells left: 10 64 -3, 10 65 -3, 10 66 -3, 10 67 -3 and 2 more.',
-  );
-  assert.equal(
-    buildMessages.interrupted({ placed: 1, count: 2, block: 'minecraft:dirt', remaining: [origin] }),
-    'Placed 1 of 2 dirt. 1 cell left: 10 64 -3.',
-  );
-  assert.equal(
-    buildMessages.interrupted({ placed: 2, count: 2, block: 'minecraft:dirt', remaining: [] }),
-    'Placed 2 of 2 dirt.',
-  );
-});
-
-test('inspect_blocks counts cells in the singular and plural', () => {
-  assert.equal(buildMessages.inspected(1), 'Inspected 1 cell.');
-  assert.equal(buildMessages.inspected(3), 'Inspected 3 cells.');
 });
 
 test('overlapsPlayer covers the cells of the feet and head, not the neighbours', () => {

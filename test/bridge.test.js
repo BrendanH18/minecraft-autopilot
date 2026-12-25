@@ -1,26 +1,19 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { access, rm, stat } from 'node:fs/promises';
+import { access, stat } from 'node:fs/promises';
+import { createServer } from 'node:http';
 import { join } from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
 import { Harness } from '../src/harness.js';
 import { DemoDriver } from '../src/demo-driver.js';
 import { startBridge } from '../src/bridge-server.js';
 import { FabricAdapter } from '../src/fabric-adapter.js';
+import { demoBridge } from './cli-fixture.js';
 import { testDirectory } from './helpers.js';
 
 async function fixture(t) {
-  const directory = await testDirectory(t, 'bridge-');
-  const discoveryPath = join(directory, 'bridge.json');
-  const driver = new DemoDriver();
-  const harness = new Harness(driver);
-  const bridge = await startBridge(harness, { discoveryPath });
-  const adapter = await FabricAdapter.connect(discoveryPath);
-  t.after(async () => {
-    await adapter.close();
-    await bridge.close();
-    await rm(directory, { recursive: true, force: true });
-  });
-  return { bridge, adapter, driver, harness, discoveryPath };
+  const demo = await demoBridge(t);
+  return { ...demo, adapter: await demo.connect() };
 }
 
 test('bridge rejects missing credentials, browser origins, wrong methods, and oversized requests', async (t) => {
@@ -41,11 +34,8 @@ test('bridge stops accepting requests and releases ownership even when its drive
   const directory = await testDirectory(t, 'bridge-close-');
   const discoveryPath = join(directory, 'bridge.json');
   const driver = new DemoDriver();
-  let finishClose;
-  const driverClosing = new Promise((_, reject) => {
-    finishClose = () => reject(new Error('Driver failed to close.'));
-  });
-  driver.close = () => driverClosing;
+  const driverClosing = Promise.withResolvers();
+  driver.close = () => driverClosing.promise;
   const bridge = await startBridge(new Harness(driver), { discoveryPath });
   const adapter = await FabricAdapter.connect(discoveryPath);
   assert.equal((await adapter.observe()).mode, 'manual');
@@ -53,7 +43,7 @@ test('bridge stops accepting requests and releases ownership even when its drive
   try {
     await assert.rejects(adapter.observe(), /Cannot reach the Minecraft bridge/);
   } finally {
-    finishClose();
+    driverClosing.reject(new Error('Driver failed to close.'));
     await closing;
   }
   await assert.rejects(access(discoveryPath), { code: 'ENOENT' });
@@ -80,14 +70,7 @@ test('a second process can stop the owner and the owner cannot resume', async (t
   const { adapter, bridge, harness } = await fixture(t);
   const second = new FabricAdapter(bridge.config);
   const executing = adapter.execute({ type: 'wait', seconds: 30 });
-  await new Promise((resolve) => {
-    const timer = setInterval(() => {
-      if (harness.job) {
-        clearInterval(timer);
-        resolve();
-      }
-    }, 10);
-  });
+  while (!harness.job) await delay(10);
   await second.emergencyStop();
   await assert.rejects(executing, /stop|cancelled|released/i);
   await assert.rejects(adapter.execute({ type: 'eat' }), /released or expired|control/i);
@@ -97,27 +80,21 @@ test('a second process can stop the owner and the owner cannot resume', async (t
 test('closing during a slow takeover releases the late lease without starting a heartbeat', async (t) => {
   const { adapter, harness } = await fixture(t);
   const request = adapter.request.bind(adapter);
-  let acquired;
-  const ready = new Promise((resolve) => {
-    acquired = resolve;
-  });
-  let reply;
-  const response = new Promise((resolve) => {
-    reply = resolve;
-  });
+  const acquired = Promise.withResolvers();
+  const reply = Promise.withResolvers();
   adapter.request = async (path, body, signal) => {
     const result = await request(path, body, signal);
     if (body?.action === 'acquire') {
-      acquired();
-      await response;
+      acquired.resolve();
+      await reply.promise;
     }
     return result;
   };
   const rejected = assert.rejects(adapter.acquire(), /cancelled/);
-  await ready;
+  await acquired.promise;
   assert.equal(harness.observe().mode, 'agent');
   const closing = adapter.close();
-  reply();
+  reply.resolve();
   await Promise.all([rejected, closing]);
   assert.equal(adapter.leaseId, null);
   assert.equal(adapter.timer, null);
@@ -127,25 +104,93 @@ test('closing during a slow takeover releases the late lease without starting a 
 
 test('closing an adapter interrupts its action and rejects overlapping submissions', async (t) => {
   const { adapter, harness } = await fixture(t);
-  let running;
-  const started = new Promise((resolve) => {
-    running = resolve;
-  });
+  const started = Promise.withResolvers();
   const rejected = assert.rejects(
     adapter.execute(
       { type: 'wait', seconds: 30 },
       {
-        onProgress: () => running(),
+        onProgress: () => started.resolve(),
       },
     ),
     /released/,
   );
-  await started;
+  await started.promise;
   await assert.rejects(adapter.execute({ type: 'eat' }), /already running/);
   await adapter.close();
   await rejected;
   assert.equal(harness.observe().mode, 'manual');
   assert.equal(harness.observe().job.status, 'cancelled');
+});
+
+test('an action is cancelled only when it may be running, so a refusal leaves an automatic retreat alone', async (t) => {
+  const { adapter, driver, harness } = await fixture(t);
+  let cancels = 0;
+  const cancel = harness.cancel.bind(harness);
+  harness.cancel = (message) => {
+    cancels++;
+    return cancel(message);
+  };
+  const count = async (run) => {
+    cancels = 0;
+    await run();
+    return cancels;
+  };
+  await adapter.acquire();
+
+  // The bridge refuses an action while a retreat or meal is under way.
+  driver.isBusy = () => true;
+  assert.equal(await count(() => assert.rejects(adapter.execute({ type: 'eat' }), /already running or stopping/)), 0);
+  driver.isBusy = () => false;
+
+  // The job ended by itself, so a cancel could only reach a retreat that began afterwards.
+  driver.execute = async () => {
+    throw new Error('No path.');
+  };
+  assert.equal(await count(() => assert.rejects(adapter.execute({ type: 'eat' }), /No path/)), 0);
+
+  const waiting = (_action, { signal }) =>
+    new Promise((_, reject) => signal.addEventListener('abort', () => reject(signal.reason), { once: true }));
+  const request = adapter.request.bind(adapter);
+  for (const [lost, message] of [
+    [new Error('Cannot reach the Minecraft bridge: socket hang up'), /socket hang up/],
+    [Object.assign(new Error('Minecraft did not answer.'), { refused: false }), /did not answer/],
+  ]) {
+    driver.execute = waiting;
+    adapter.request = async (path, body, signal) => {
+      const result = await request(path, body, signal);
+      if (path === '/v1/actions') throw lost;
+      return result;
+    };
+    assert.equal(await count(() => assert.rejects(adapter.execute({ type: 'wait', seconds: 30 }), message)), 1);
+    assert.equal(harness.observe().job.status, 'cancelled');
+    adapter.request = request;
+    await harness.task;
+  }
+
+  const controller = new AbortController();
+  const aborted = adapter.execute(
+    { type: 'wait', seconds: 30 },
+    { signal: controller.signal, onProgress: () => controller.abort(new Error('Stopped by user.')) },
+  );
+  assert.equal(await count(() => assert.rejects(aborted, /Stopped by user/)), 1);
+  assert.equal(harness.observe().job.status, 'cancelled');
+});
+
+test('only a 4xx reply counts as a refusal, since a timed-out Minecraft may still start the action', async (t) => {
+  let status;
+  const server = createServer((_request, response) => {
+    response.writeHead(status, { 'Content-Type': 'application/json' }).end('{"error":"No."}');
+  });
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => server.close());
+  const adapter = new FabricAdapter({ url: `http://127.0.0.1:${server.address().port}`, token: 'test' });
+  for (const [code, refused] of [
+    [400, true],
+    [503, false],
+  ]) {
+    status = code;
+    await assert.rejects(adapter.request('/v1/actions', {}), { message: 'No.', refused });
+  }
 });
 
 test('takeover waits for a previous command’s cancelled native work to settle', async (t) => {
@@ -181,10 +226,8 @@ test('an interrupted build is returned only once its last block has settled, wit
   });
 });
 
-// The simulated driver proves dispatch and verification integration, not real Fabric gameplay.
-test('Fabric-labelled connections dispatch bounded deposits and storage inspection through the bridge', async (t) => {
+test('demo deposits are bounded by the held count and storage inspection refreshes the read time', async (t) => {
   const { adapter, driver } = await fixture(t);
-  adapter.config.backend = 'fabric';
   driver.inventory.push({ slot: 1, name: 'minecraft:oak_log', count: 20 });
   await adapter.execute({ type: 'deposit', item: 'oak_log', count: 8 });
   let state = await adapter.observe();

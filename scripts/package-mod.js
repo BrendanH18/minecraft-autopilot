@@ -1,4 +1,4 @@
-import { mkdir, copyFile, readFile, readdir, rm, writeFile } from 'node:fs/promises';
+import { mkdir, copyFile, readFile, writeFile } from 'node:fs/promises';
 import { createHash } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { execFileSync, spawnSync } from 'node:child_process';
@@ -8,6 +8,7 @@ import {
   ARCHIVE_NAME,
   BARITONE_JAR,
   FABRIC_API_JAR,
+  removeOldModJars,
   verifyModBundle,
 } from '../src/bundle.js';
 
@@ -41,10 +42,7 @@ for (const [source, name] of files) {
   await copyFile(`${root}/${source}`, `${output}/${name}`);
   hashes.push(`${checksum(await readFile(`${output}/${name}`))}  ${name}`);
 }
-for (const entry of await readdir(output, { withFileTypes: true })) {
-  if (entry.isFile() && entry.name !== fabricName && /^fabric-api-[0-9][\w.+-]*\.jar$/.test(entry.name))
-    await rm(`${output}/${entry.name}`, { force: true });
-}
+await removeOldModJars(output);
 await writeFile(`${root}/dist/SHA256SUMS`, `${hashes.join('\n')}\n`);
 await copyFile(`${root}/LICENSE`, `${root}/dist/LICENSE`);
 await writeFile(

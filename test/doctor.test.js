@@ -5,16 +5,8 @@ import { join } from 'node:path';
 import { promisify } from 'node:util';
 import { execFile } from 'node:child_process';
 import { inspectPrerequisites } from '../src/doctor.js';
-import { testDirectory } from './helpers.js';
+import { jdk, testDirectory } from './helpers.js';
 import { projectRoot } from '../src/config.js';
-
-function jdk(name) {
-  return {
-    status: 0,
-    stderr: name === 'java' ? 'openjdk version "21.0.8"' : '',
-    stdout: name === 'java' ? '' : `${name} 21.0.8`,
-  };
-}
 
 test('doctor distinguishes a runtime-only Java installation from a full JDK', async (t) => {
   const directory = await testDirectory(t, 'doctor-');

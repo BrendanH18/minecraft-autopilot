@@ -6,7 +6,6 @@ import baritone.api.pathing.goals.Goal;
 import baritone.api.pathing.goals.GoalBlock;
 import baritone.api.pathing.goals.GoalComposite;
 import com.google.gson.JsonArray;
-import com.google.gson.JsonObject;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.HashSet;
@@ -21,7 +20,6 @@ import net.minecraft.client.network.ClientPlayerEntity;
 import net.minecraft.client.world.ClientWorld;
 import net.minecraft.entity.player.PlayerInventory;
 import net.minecraft.item.Item;
-import net.minecraft.item.ItemStack;
 import net.minecraft.registry.Registries;
 import net.minecraft.screen.slot.SlotActionType;
 import net.minecraft.util.ActionResult;
@@ -152,20 +150,11 @@ final class FabricBuilding {
         block = Registries.BLOCK.get(id);
         item = Registries.ITEM.get(id);
         ClientPlayerEntity player = client.player;
-        List<BuildingRules.Stack> inventory = new ArrayList<>();
-        for (int slot = 0; slot < InventoryRoom.MAIN_SLOTS; slot++) {
-            ItemStack stack = player.getInventory().getStack(slot);
-            if (!stack.isEmpty())
-                inventory.add(new BuildingRules.Stack(
-                        Registries.ITEM.getId(stack.getItem()).toString(), stack.getCount()));
-        }
+        int held = FabricStorage.count(player.getInventory().main, item);
         BuildingRules.Plan plan =
-                BuildingRules.plan(blockId, cells, inventory, player.getX(), player.getY(), player.getZ(), this::found);
+                BuildingRules.plan(blockId, cells, held, player.getX(), player.getY(), player.getZ(), this::found);
         if (!plan.ok()) throw new IllegalStateException(plan.message());
-        limits.requireSpend(
-                blockId,
-                BuildingRules.heldCount(inventory, blockId),
-                plan.order().size());
+        limits.requireSpend(blockId, held, plan.order().size());
         order = plan.order();
         actionWorld = client.world;
         actionPlayer = player;
@@ -202,13 +191,7 @@ final class FabricBuilding {
     JsonArray placedJson() {
         if (blockId == null) return null;
         JsonArray cells = new JsonArray();
-        for (BuildingRules.Cell cell : placed) {
-            JsonObject json = new JsonObject();
-            json.addProperty("x", cell.x());
-            json.addProperty("y", cell.y());
-            json.addProperty("z", cell.z());
-            cells.add(json);
-        }
+        for (BuildingRules.Cell cell : placed) cells.add(FabricStorage.at(pos(cell)));
         return cells;
     }
 
@@ -305,17 +288,13 @@ final class FabricBuilding {
         int previous = inventory.selectedSlot;
         if (slot >= HotbarTool.HOTBAR_SLOTS) {
             // As the pickaxe is moved for mining: into an empty hotbar slot, else the selected one.
-            int to = previous;
-            for (int hotbar = 0; hotbar < HotbarTool.HOTBAR_SLOTS; hotbar++)
-                if (inventory.getStack(hotbar).isEmpty()) {
-                    to = hotbar;
-                    break;
-                }
+            int empty = inventory.getEmptySlot();
+            int to = PlayerInventory.isValidHotbarIndex(empty) ? empty : previous;
             client.interactionManager.clickSlot(
                     client.player.playerScreenHandler.syncId, slot, to, SlotActionType.SWAP, client.player);
             slot = to;
         }
-        face(hit.getPos());
+        TaskHarvest.face(client, hit.getPos());
         inventory.selectedSlot = slot;
         placement.expect();
         placementWorld = world;
@@ -346,13 +325,6 @@ final class FabricBuilding {
             }
         limits.requireSpend(blockId, held, order.size() - index);
         return found;
-    }
-
-    private void face(Vec3d target) {
-        Vec3d delta = target.subtract(client.player.getEyePos());
-        double flat = Math.sqrt(delta.x * delta.x + delta.z * delta.z);
-        client.player.setYaw((float) (Math.toDegrees(Math.atan2(delta.z, delta.x)) - 90));
-        client.player.setPitch((float) -Math.toDegrees(Math.atan2(delta.y, flat)));
     }
 
     /** Walks to the nearest standing spot the cell can be placed from; never digs, never scaffolds. */
@@ -457,7 +429,7 @@ final class FabricBuilding {
         return BaritoneAPI.getProvider().getPrimaryBaritone();
     }
 
-    private static BlockPos pos(BuildingRules.Cell cell) {
+    static BlockPos pos(BuildingRules.Cell cell) {
         return new BlockPos(cell.x(), cell.y(), cell.z());
     }
 }

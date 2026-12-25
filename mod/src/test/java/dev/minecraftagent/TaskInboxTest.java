@@ -9,7 +9,8 @@ import org.junit.jupiter.api.Test;
 
 class TaskInboxTest {
     private final AtomicLong clock = new AtomicLong();
-    private final TaskInbox inbox = new TaskInbox(clock::get);
+    private String takeBackKey = "F8";
+    private final TaskInbox inbox = new TaskInbox(clock::get, () -> takeBackKey);
     private final JsonObject area = new JsonObject();
 
     TaskInboxTest() {
@@ -60,6 +61,18 @@ class TaskInboxTest {
         assertThrows(IllegalStateException.class, () -> inbox.requireApproval(ticket, area));
         inbox.released("released");
         assertThrows(IllegalStateException.class, () -> inbox.requireApproval(ticket, area));
+    }
+
+    @Test
+    void theQueuedPromptNamesTheBoundTakeoverKey() {
+        preview();
+        assertTrue(inbox.start());
+        assertEquals("Starting task. Press F8 to cancel.", inbox.status());
+        inbox.edit();
+        takeBackKey = "Mouse 4";
+        preview();
+        assertTrue(inbox.start());
+        assertEquals("Starting task. Press Mouse 4 to cancel.", inbox.status());
     }
 
     @Test

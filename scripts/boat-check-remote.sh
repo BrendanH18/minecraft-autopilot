@@ -111,7 +111,7 @@ else
 fi
 
 # The fresh-clone setup from docs/DEVELOPMENT.md, with downloads, whenever the files
-# that pin the mod's dependencies change (CI's mod cache key), or a pinned jar or the
+# that set up the mod's dependencies change (CI's mod cache key), or a pinned jar or the
 # server jar the bot acceptance runs is missing or fails verification. A warm sandbox
 # skips it.
 setup_key=$(cat mod/build.gradle mod/settings.gradle mod/gradle.properties \

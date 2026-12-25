@@ -2,24 +2,10 @@ import { z } from 'zod';
 import { normalizeAction, positionSchema } from './protocol.js';
 import { DIMENSION_ID, WAYPOINT_NAME, waypointName } from './waypoints.js';
 import { freeSlotsView, MAIN_SLOTS } from './cli-views.js';
-import { CRAFTABLE_ITEMS, MAX_CRAFT_COUNT, RECIPES } from './recipes.js';
+import { COLLECTIBLE_BLOCKS, CRAFTABLE_ITEMS, MAX_CRAFT_COUNT, RECIPES } from './recipes.js';
 import { MAX_SMELT_COUNT, SMELTABLE_ITEMS, SMELTS } from './smelting.js';
 import { BUILDABLE_BLOCKS, isBuildable } from './building.js';
 
-export const COLLECTIBLE_BLOCKS = Object.freeze([
-  'oak_log',
-  'birch_log',
-  'spruce_log',
-  'jungle_log',
-  'acacia_log',
-  'dark_oak_log',
-  'cherry_log',
-  'mangrove_log',
-  'dirt',
-  'cobblestone',
-  'sand',
-]);
-const collectible = new Set(COLLECTIBLE_BLOCKS);
 const point = z.object({ x: z.number().finite(), y: z.number().finite(), z: z.number().finite() });
 const inventory = z.array(z.object({ name: z.string(), count: z.number().int().nonnegative() }));
 const blockPosition = z.object({ x: z.number().int(), y: z.number().int(), z: z.number().int() });
@@ -103,40 +89,36 @@ const criteriaSchema = z
   })
   .strict();
 
+const ITEM_COUNT = /^(?:minecraft:)?([a-z0-9_]{1,100}):([0-9]+)$/;
+const outside = (match, max) => Number(match[2]) < 1 || Number(match[2]) > max;
+
 export function parseCollectionCriterion(value) {
-  const match = /^(?:minecraft:)?([a-z0-9_]+):([0-9]+)$/.exec(value);
-  if (!match || !collectible.has(match[1]))
-    throw new Error('Use a supported collection target and count, for example oak_log:8.');
+  const match = ITEM_COUNT.exec(value);
+  if (!match || !COLLECTIBLE_BLOCKS.includes(match[1]) || outside(match, 64))
+    throw new Error('Use a supported collection target and count (1 to 64), for example oak_log:8.');
   const { block, count } = normalizeAction({ type: 'collect', block: match[1], count: Number(match[2]) });
   return { block, count };
 }
 
 export function parseDepositCriterion(value) {
-  const match = /^(?:minecraft:)?([a-z0-9_]+):([0-9]+)$/.exec(value);
-  if (!match) throw new Error('Use an item and count, for example oak_log:8.');
+  const match = ITEM_COUNT.exec(value);
+  if (!match || outside(match, 2304)) throw new Error('Use an item and count (1 to 2304), for example oak_log:8.');
   const { item, count } = normalizeAction({ type: 'deposit', item: match[1], count: Number(match[2]) });
   return { item, count };
 }
 
-export function parseWithdrawCriterion(value) {
-  const match = /^(?:minecraft:)?([a-z0-9_]+):([0-9]+)$/.exec(value);
-  if (!match) throw new Error('Use an item and count, for example oak_log:8.');
-  const { item, count } = normalizeAction({ type: 'withdraw', item: match[1], count: Number(match[2]) });
-  return { item, count };
-}
-
 export function parseCraftCriterion(value) {
-  const match = /^(?:minecraft:)?([a-z0-9_]+):([0-9]+)$/.exec(value);
-  if (!match || !RECIPES[`minecraft:${match[1]}`])
+  const match = ITEM_COUNT.exec(value);
+  if (!match || !RECIPES[`minecraft:${match[1]}`] || outside(match, MAX_CRAFT_COUNT))
     throw new Error(
-      `Use a craftable item and count, for example stone_pickaxe:1. Craftable: ${CRAFTABLE_ITEMS.join(', ')}.`,
+      `Use a craftable item and count (1 to ${MAX_CRAFT_COUNT}), for example stone_pickaxe:1. Craftable: ${CRAFTABLE_ITEMS.join(', ')}.`,
     );
   const { item, count } = normalizeAction({ type: 'craft', item: match[1], count: Number(match[2]) });
   return { item, count };
 }
 
 export function parseSmeltCriterion(value) {
-  const match = /^(?:minecraft:)?([a-z0-9_]+):([0-9]+)$/.exec(value);
+  const match = ITEM_COUNT.exec(value);
   const wanted = Number(match?.[2]);
   if (!match || !SMELTS[`minecraft:${match[1]}`] || wanted < 1 || wanted > MAX_SMELT_COUNT)
     throw new Error(
@@ -147,7 +129,7 @@ export function parseSmeltCriterion(value) {
 }
 
 export function parseBuildCriterion(value) {
-  const match = /^(?:minecraft:)?([a-z0-9_]+):([0-9]+)$/.exec(value);
+  const match = ITEM_COUNT.exec(value);
   const wanted = Number(match?.[2]);
   if (!match || !isBuildable(match[1]) || wanted < 1 || wanted > MAX_BUILD_CRITERION)
     throw new Error(
@@ -156,13 +138,9 @@ export function parseBuildCriterion(value) {
   return { block: `minecraft:${match[1]}`, count: wanted };
 }
 
-export function parseInventoryCriterion(value) {
-  return parseDepositCriterion(value);
-}
-
 /** An upper bound on held items; zero proves none remain, for example after storing everything. */
 export function parseMaxInventoryCriterion(value) {
-  const match = /^(?:minecraft:)?([a-z0-9_]+):([0-9]+)$/.exec(value);
+  const match = ITEM_COUNT.exec(value);
   if (!match || Number(match[2]) > 2304)
     throw new Error('Use an item and a maximum count from 0 to 2304, for example oak_log:0.');
   return { item: normalizeAction({ type: 'deposit', item: match[1] }).item, count: Number(match[2]) };
@@ -170,7 +148,7 @@ export function parseMaxInventoryCriterion(value) {
 
 /** An item total across the inventory and opened storage, for example cobblestone:128. */
 export function parseTotalCriterion(value) {
-  const match = /^(?:minecraft:)?([a-z0-9_]+):([0-9]+)$/.exec(value);
+  const match = ITEM_COUNT.exec(value);
   if (!match || Number(match[2]) < 1 || Number(match[2]) > 100_000)
     throw new Error('Use an item and a total from 1 to 100000, for example cobblestone:128.');
   return { item: normalizeAction({ type: 'deposit', item: match[1] }).item, count: Number(match[2]) };
@@ -208,7 +186,12 @@ export function parseDestinationCriterion(value) {
   if (parts.length < 3 || parts.length > 4 || parts.some((part) => !part.trim()))
     throw new Error('Use x,y,z or x,y,z,radius for a destination.');
   const [x, y, z, radius = 2] = parts.map(Number);
-  return criteriaSchema.shape.destination.parse({ x, y, z, radius });
+  const destination = criteriaSchema.shape.destination.safeParse({ x, y, z, radius });
+  if (!destination.success)
+    throw new Error(
+      'Use a destination inside the world, Y from -64 to 320 and X/Z within ±29,999,984, with a radius from 0 to 64.',
+    );
+  return destination.data;
 }
 
 /**
@@ -228,32 +211,15 @@ export function createObjective(
   initialState,
   { scopedStorage = false, startedAt = Date.now(), clock = Date.now } = {},
 ) {
-  const parsed = criteriaSchema.parse(criteria);
+  const { success, data: parsed, error } = criteriaSchema.safeParse(criteria);
+  if (!success)
+    throw new Error(
+      `Invalid criteria: ${error.issues.map(({ path, message }) => `${path.join('.')}: ${message}`).join('; ')}.`,
+    );
   if (parsed.homeRadius !== undefined && !parsed.returnHome) throw new Error('homeRadius requires returnHome.');
-  if (
-    !parsed.collect &&
-    !parsed.deposit &&
-    !parsed.withdraw &&
-    !parsed.craft &&
-    !parsed.smelt &&
-    !parsed.build &&
-    !parsed.returnHome &&
-    parsed.minHealth === undefined &&
-    parsed.minHunger === undefined &&
-    !parsed.destination &&
-    !parsed.inventory &&
-    parsed.maxThreats === undefined &&
-    !parsed.maxInventory &&
-    parsed.maxDistance === undefined &&
-    parsed.minFreeSlots === undefined &&
-    parsed.maxHealthLoss === undefined &&
-    !parsed.total &&
-    !parsed.waypoint &&
-    parsed.timeBudget === undefined
-  )
-    return null;
+  if (Object.values(parsed).every((value) => value === undefined || value === false)) return null;
   const requiredInventory = parsed.inventory
-    ? parseInventoryCriterion(`${parsed.inventory.item}:${parsed.inventory.count}`)
+    ? parseDepositCriterion(`${parsed.inventory.item}:${parsed.inventory.count}`)
     : null;
   const maxInventory = parsed.maxInventory
     ? parseMaxInventoryCriterion(`${parsed.maxInventory.item}:${parsed.maxInventory.count}`)
@@ -268,7 +234,6 @@ export function createObjective(
     throw new Error(
       'This backend does not report container contents; --verify-total needs a bridge that reports storage.',
     );
-  if (!Number.isFinite(startedAt)) throw new Error('startedAt must be a finite time in milliseconds.');
   let start = null;
   if (parsed.maxDistance !== undefined) {
     const position = point.safeParse(initialState.player.position);
@@ -288,7 +253,7 @@ export function createObjective(
   const count = (state) => heldCount(state, collect.block);
   const initialCount = collect ? count(initialState) : null;
   const deposit = parsed.deposit ? parseDepositCriterion(`${parsed.deposit.item}:${parsed.deposit.count}`) : null;
-  const withdraw = parsed.withdraw ? parseWithdrawCriterion(`${parsed.withdraw.item}:${parsed.withdraw.count}`) : null;
+  const withdraw = parsed.withdraw ? parseDepositCriterion(`${parsed.withdraw.item}:${parsed.withdraw.count}`) : null;
   const craft = parsed.craft ? parseCraftCriterion(`${parsed.craft.item}:${parsed.craft.count}`) : null;
   const smelt = parsed.smelt ? parseSmeltCriterion(`${parsed.smelt.item}:${parsed.smelt.count}`) : null;
   const gains = [

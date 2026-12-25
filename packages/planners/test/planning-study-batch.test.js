@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { runBatch, runCompare } from '../src/planning-study-batch.js';
-import { changesBetween, validateRequest, resolvePlanner } from '../src/planning-study-common.js';
+import { changesBetween, validateRequest } from '../src/planning-study-common.js';
 
 test('batch calculates independent stock scenarios in source order without mutating input', () => {
   const request = {
@@ -76,7 +76,6 @@ test('batch and compare reject malformed requests and failed cases atomically', 
     () => runBatch('missing', 'inventory-position', { cases: [['1', '0', '0']] }),
     /Unknown planning group/,
   );
-  assert.throws(() => resolvePlanner('replenish', 'missing'), /Unknown replenish command/);
   assert.throws(() =>
     runCompare('replenish', 'inventory-position', {
       baseline: ['1', '0', '0'],

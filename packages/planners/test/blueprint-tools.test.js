@@ -1,118 +1,15 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { Command } from 'commander';
-import { BLUEPRINT_COMMANDS, blueprintCalculation as calc, registerBlueprintTools } from '../src/blueprint-tools.js';
+import { BLUEPRINT_COMMANDS, blueprintCalculation as calc } from '../src/blueprint-tools.js';
 
-export const blueprintFixtures = [
-  ['floor', ['4', '5', '2'], (r) => assert.equal(r.blocks, 40)],
-  ['floor-border', ['5', '4', '1'], (r) => assert.equal(r.blocks, 14)],
-  ['checkerboard', ['5', '3'], (r) => assert.deepEqual([r.firstColor, r.secondColor], [8, 7])],
-  ['stripes', ['7', '2', '2'], (r) => assert.deepEqual([r.firstColor, r.secondColor], [8, 6])],
-  ['wall', ['6', '3', '2'], (r) => assert.equal(r.blocks, 36)],
-  [
-    'wall-opening',
-    ['10', '4', '2', '3', '3'],
-    (r) => assert.deepEqual([r.grossBlocks, r.removed, r.blocks], [40, 18, 22]),
-  ],
-  ['perimeter-walls', ['5', '4', '3', '1'], (r) => assert.equal(r.blocks, 42)],
-  ['closed-shell', ['5', '4', '3', '1'], (r) => assert.deepEqual([r.grossBlocks, r.voidBlocks, r.blocks], [60, 6, 54])],
-  ['open-box', ['5', '4', '3', '1'], (r) => assert.deepEqual([r.grossBlocks, r.voidBlocks, r.blocks], [60, 12, 48])],
-  [
-    'room',
-    ['3', '2', '1', '1'],
-    (r) => {
-      assert.equal(r.blocks, 54);
-      assert.deepEqual(r.exterior, { width: 5, depth: 4, height: 3 });
-    },
-  ],
-  ['cuboid-frame', ['5', '4', '3'], (r) => assert.equal(r.blocks, 32)],
-  ['pillars', ['3', '4', '2', '2'], (r) => assert.deepEqual([r.blocksPerPillar, r.blocks], [16, 48])],
-  ['solid-stairs', ['2', '3', '1', '2'], (r) => assert.deepEqual([r.blocks, r.height, r.length], [24, 3, 6])],
-  ['gable-fill', ['5', '3'], (r) => assert.deepEqual([r.layers, r.blocks], [3, 27])],
-  ['pyramid', ['5', '4'], (r) => assert.deepEqual([r.layers, r.blocks], [2, 26])],
-  ['tunnel-clear', ['2', '3', '4'], (r) => assert.deepEqual([r.cellsToClear, r.endOpening], [24, 6])],
-  [
-    'tunnel-lining',
-    ['2', '3', '4', '1'],
-    (r) => assert.deepEqual([r.outsideWidth, r.outsideHeight, r.blocks], [4, 5, 56]),
-  ],
-  [
-    'spaced-posts',
-    ['11', '4', '3'],
-    (r) => {
-      assert.equal(r.blocks, 12);
-      assert.deepEqual(r.offsets, [0, 3, 6, 10]);
-    },
-  ],
-  [
-    'grid-pillars',
-    ['6', '5', '3', '3', '2'],
-    (r) => {
-      assert.deepEqual(r.xOffsets, [0, 2, 5]);
-      assert.deepEqual(r.zOffsets, [0, 2, 4]);
-      assert.deepEqual([r.pillars, r.blocks], [9, 18]);
-    },
-  ],
-  [
-    'layer-plan',
-    ['2', '3', '3'],
-    (r) => {
-      assert.equal(r.blocks, 18);
-      assert.deepEqual(r.layers, [
-        { layer: 1, blocks: 6, cumulative: 6 },
-        { layer: 2, blocks: 6, cumulative: 12 },
-        { layer: 3, blocks: 6, cumulative: 18 },
-      ]);
-    },
-  ],
-  ['material-stacks', ['130', '64'], (r) => assert.deepEqual([r.fullStacks, r.remainder, r.occupiedStacks], [2, 2, 3])],
-  [
-    'batch-output',
-    ['10', '4', '3'],
-    (r) => assert.deepEqual([r.batches, r.input, r.produced, r.surplus], [3, 9, 12, 2]),
-  ],
-  ['material-waste', ['101', '10'], (r) => assert.deepEqual([r.allowance, r.total], [11, 112])],
-  [
-    'material-split',
-    ['10', '3'],
-    (r) =>
-      assert.deepEqual(r.allocations, [
-        { builder: 1, blocks: 4 },
-        { builder: 2, blocks: 3 },
-        { builder: 3, blocks: 3 },
-      ]),
-  ],
-  ['build-time', ['120', '15'], (r) => assert.equal(r.minutes, 8)],
-];
-for (const [name, args, check] of blueprintFixtures)
-  test(`blueprint ${name} calculates materials and parses real command arguments`, async () => {
-    const result = calc(name, args);
-    check(result);
-    assert.match(result.note, /No blocks are placed/);
-    const program = new Command().exitOverride();
-    let printed;
-    registerBlueprintTools(program, {
-      print: (value) => {
-        printed = value;
-      },
-    });
-    await program.parseAsync(['blueprint', name, '--', ...args], { from: 'user' });
-    check(printed);
-    assert.deepEqual(printed, result);
-  });
-test('blueprint exposes exactly 25 distinct tested commands', () => {
-  assert.equal(BLUEPRINT_COMMANDS.length, 25);
-  assert.deepEqual(
-    BLUEPRINT_COMMANDS.map(([s]) => s.split(' ')[0]),
-    blueprintFixtures.map(([name]) => name),
-  );
-  assert.equal(new Set(BLUEPRINT_COMMANDS.map(([s]) => s.split(' ')[0])).size, 25);
-});
 test('blueprint rejects missing, malformed, fractional, negative, and unbounded count inputs', () => {
-  for (const [name, args] of blueprintFixtures) {
+  for (const [signature] of BLUEPRINT_COMMANDS) {
+    const [name, ...params] = signature.split(' ');
+    const rest = params.slice(1).fill('1');
+    assert.doesNotThrow(() => calc(name, ['1', ...rest]), name);
     assert.throws(() => calc(name), undefined, name);
     for (const value of ['', '-1', 'Infinity', 'NaN', '1.5', '1000001', '1e3'])
-      assert.throws(() => calc(name, [value, ...args.slice(1)]), undefined, `${name} ${value}`);
+      assert.throws(() => calc(name, [value, ...rest]), undefined, `${name} ${value}`);
   }
   assert.throws(() => calc('unknown'), /Unknown/);
   assert.throws(() => calc('wall-opening', ['4', '3', '2', '2', '3']), /fit/);

@@ -1,8 +1,8 @@
-import { open } from 'node:fs/promises';
+import { createReadStream } from 'node:fs';
 import { ALL_PLANNING_GROUPS } from './planning-tools.js';
 import { demand } from './offline-kit.js';
 import { checked } from './spatial-inputs.js';
-import { validateRequest, resolvePlanner } from './planning-study-common.js';
+import { resolvePlanner } from './planning-study-common.js';
 import { runBatch, runCompare } from './planning-study-batch.js';
 import { runSweep, runSensitivity } from './planning-study-parameters.js';
 import { runRank } from './planning-study-rank.js';
@@ -67,8 +67,7 @@ function searchPlanners(query) {
 
 export function calculateStudy(workflow, groupName, commandName, request) {
   demand(Object.hasOwn(STUDY_WORKFLOWS, workflow), `Unknown study workflow: ${workflow}.`);
-  validateRequest(request);
-  const group = resolvePlanner(groupName, commandName);
+  const group = resolvePlanner(groupName);
   const data = STUDY_WORKFLOWS[workflow](groupName, commandName, request);
   const report = checked({ workflow, group: groupName, command: commandName, ...data, note, plannerNote: group.note });
   demand(
@@ -96,22 +95,14 @@ export async function readStudyRequest(source, { stdin = process.stdin } = {}) {
   if (source === '-') text = await readBounded(stdin);
   else if (source.startsWith('@')) {
     demand(source.length > 1, 'Supply a filename after @.');
-    const file = await open(source.slice(1), 'r');
-    try {
-      text = await readBounded(file.createReadStream({ autoClose: false }));
-    } finally {
-      await file.close();
-    }
+    text = await readBounded(createReadStream(source.slice(1)));
   } else text = source;
   demand(Buffer.byteLength(text) <= STUDY_LIMIT_BYTES, 'Study request exceeds 1,000,000 bytes.');
-  let request;
   try {
-    request = JSON.parse(text);
+    return JSON.parse(text);
   } catch {
     throw new Error('Study request must be valid JSON.');
   }
-  validateRequest(request);
-  return request;
 }
 
 export function registerPlanningStudies(program, { print }) {

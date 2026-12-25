@@ -1,5 +1,6 @@
 import { readFile } from 'node:fs/promises';
 import { parseSnapshot, itemName, inventoryView } from '../../../src/cli-views.js';
+import { quantity as integer } from './logistics-tools.js';
 
 const NOTE =
   'Saved observations only. Changes between samples are net changes, not proof of collection, eating, damage cause, or the actual traveled path. Distances require matching known dimensions.';
@@ -30,16 +31,6 @@ export const TIMELINE_COMMANDS = [
   ['largest-losses <limit> <files...>', 'Rank items by negative sampled changes.'],
   ['stable-items <files...>', 'Find positive item quantities unchanged in every sample.'],
 ];
-function integer(value, min, max) {
-  if (
-    !/^\d+$/.test(String(value)) ||
-    !Number.isSafeInteger(Number(value)) ||
-    Number(value) < min ||
-    Number(value) > max
-  )
-    throw new Error(`Use an integer from ${min} to ${max}.`);
-  return Number(value);
-}
 export function timelineReport(values, command, args = []) {
   if (!Array.isArray(values) || values.length < 2 || values.length > 100)
     throw new Error('Give 2 to 100 snapshots in chronological order.');

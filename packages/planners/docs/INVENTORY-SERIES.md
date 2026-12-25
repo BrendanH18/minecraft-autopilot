@@ -1,11 +1,11 @@
-# inventory-series
+# inventory-series, storage-series and vitals-series
 
-Analyze 2 to 100 saved snapshots in strictly increasing save-time order. Every command runs offline and leaves the source files unchanged. If any required reading is absent, the statistic is null rather than a fabricated zero.
+The three groups have the same 25 commands. `inventory-series` and `storage-series` take an item. `vitals-series` takes a field (`health`, `hunger`, `x`, `y` or `z`) wherever the table says `<item>`. Analyze 2 to 100 saved snapshots in strictly increasing save-time order. Every command runs offline and leaves the source files unchanged. If any required reading is absent, the statistic is null rather than a fabricated zero.
 
 ```sh
 mc-agent inventory-series mean dirt first.json middle.json last.json
-mc-agent inventory-series percentile dirt 90 first.json middle.json last.json
-mc-agent inventory-series moving-mean dirt 2 first.json middle.json last.json
+mc-agent storage-series percentile dirt 90 first.json middle.json last.json
+mc-agent vitals-series moving-mean health 2 first.json middle.json last.json
 ```
 
 Snapshot files use the normal saved-snapshot format. Inventory quantities normalize Minecraft item names and aggregate records. Storage uses `containers` with integer x/y/z and `items` arrays; absent or null contents are unknown. Storage calculations require identical recorded container coordinates and the same known player dimension in all files; reported contents may be stale. Vitals fields are health, hunger, x, y, or z; position statistics require the same known dimension. No sample statistic establishes damage, collection, consumption, transfers, a continuous route, or future values.

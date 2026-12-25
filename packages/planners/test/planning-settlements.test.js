@@ -2,7 +2,6 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { calculateOffline } from '../src/offline-kit.js';
 import { settlementGroups } from '../src/planning-settlements.js';
-import { testStudyWorkflows } from './planning-study-workflow-checks.js';
 
 const cases = {
   maproom: [
@@ -179,7 +178,6 @@ const cases = {
 
 for (const group of settlementGroups) {
   test(`${group.name} inventory`, () => {
-    assert.equal(group.commands.length, 25);
     assert.deepEqual(
       group.commands.map((cmd) => cmd.signature.split(' ')[0]),
       cases[group.name].map(([name]) => name),
@@ -187,7 +185,6 @@ for (const group of settlementGroups) {
   });
   for (const [cmd, args, expected] of cases[group.name]) {
     test(`${group.name} ${cmd}`, () => assert.deepEqual(calculateOffline(group, cmd, args).result, expected));
-    testStudyWorkflows(group.name, cmd, args, expected);
   }
 }
 

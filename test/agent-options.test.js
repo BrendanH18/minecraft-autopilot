@@ -1,14 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { createServer } from 'node:http';
-import { execFile } from 'node:child_process';
 import { readFile, stat, symlink, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import { projectRoot } from '../src/config.js';
 import { runAgent, listModels, ollamaEndpoint, parseAllowedActions, plannerActions } from '../src/agent.js';
-import { Harness } from '../src/harness.js';
-import { DemoDriver } from '../src/demo-driver.js';
-import { startBridge } from '../src/bridge-server.js';
+import { reply, scripted, input } from './agent-fixtures.js';
+import { demoBridge, fakeOllama, runCli } from './cli-fixture.js';
 import { testDirectory } from './helpers.js';
 
 function fakeAdapter() {
@@ -47,15 +43,6 @@ function fakeAdapter() {
     },
   };
 }
-const reply = (decision) =>
-  new Response(JSON.stringify({ message: { content: JSON.stringify(decision) } }), { status: 200 });
-const scripted =
-  (decisions, bodies = []) =>
-  async (_url, request) => {
-    bodies.push(JSON.parse(request.body));
-    return reply(decisions.shift());
-  };
-const input = (body) => JSON.parse(body.messages[1].content);
 
 test('dry run validates against the current observation without control or the model', async () => {
   const adapter = fakeAdapter();
@@ -81,7 +68,6 @@ test('dry run validates against the current observation without control or the m
   const plain = await runAgent(adapter, 'Anything', { model: 'test', dryRun: true });
   assert.deepEqual([plain.criteria, plain.progress], [null, null]);
   for (const options of [
-    { dryRun: 'yes' },
     { ollamaUrl: 'http://example.com:11434' },
     { maxSteps: 0 },
     { criteria: { maxDistance: -1 } },
@@ -435,66 +421,33 @@ test('model listing reports names, sizes, and dates, and explains failures', asy
   await assert.rejects(listModels({ ollamaUrl: 'http://ollama.example:11434' }), /localhost/);
 });
 
-function cli(args, overrides = {}) {
-  const env = { ...process.env, ...overrides };
-  for (const name of ['MC_AGENT_MODEL', 'MC_AGENT_OLLAMA']) if (!(name in overrides)) delete env[name];
-  return new Promise((resolve) =>
-    execFile(
-      process.execPath,
-      [join(projectRoot, 'src/cli.js'), ...args],
-      { timeout: 10_000, env },
-      (error, stdout, stderr) => resolve({ error, stdout, stderr }),
-    ),
-  );
-}
-async function fakeOllama(t, handler) {
-  const server = createServer(async (request, response) => {
-    const chunks = [];
-    for await (const chunk of request) chunks.push(chunk);
-    response.setHeader('Content-Type', 'application/json');
-    response.end(
-      JSON.stringify(await handler(request, chunks.length ? JSON.parse(Buffer.concat(chunks).toString()) : null)),
-    );
-  });
-  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
-  t.after(async () => {
-    server.closeAllConnections();
-    await new Promise((resolve) => server.close(resolve));
-  });
-  return `http://127.0.0.1:${server.address().port}`;
-}
-
 test('models command lists a local server and explains an unreachable one', { timeout: 15_000 }, async (t) => {
   const url = await fakeOllama(t, (request) => {
     assert.equal(request.url, '/api/tags');
     return { models: [{ name: 'mock:latest', size: 2_000_000, modified_at: '2026-11-01T00:00:00Z' }] };
   });
-  const listed = await cli(['models'], { MC_AGENT_OLLAMA: url });
+  const listed = await runCli(['models'], { env: { MC_AGENT_OLLAMA: url } });
   assert.equal(listed.error, null, listed.stderr);
   assert.deepEqual(JSON.parse(listed.stdout), [
     { name: 'mock:latest', bytes: 2_000_000, size: '2.0 MB', modifiedAt: '2026-11-01T00:00:00Z' },
   ]);
-  const closed = await cli(['models', '--ollama', 'http://127.0.0.1:9'], { MC_AGENT_OLLAMA: url });
+  const closed = await runCli(['models', '--ollama', 'http://127.0.0.1:9'], { env: { MC_AGENT_OLLAMA: url } });
   assert.equal(closed.error?.code, 1);
   assert.match(closed.stderr, /Could not connect to local Ollama at http:\/\/127\.0\.0\.1:9\. Start Ollama/);
-  const remote = await cli(['models', '--ollama', 'http://user:secret@127.0.0.1:11434']);
+  const remote = await runCli(['models', '--ollama', 'http://user:secret@127.0.0.1:11434']);
   assert.match(remote.stderr, /must not contain credentials/);
 });
 
 test('agent CLI applies environment defaults, new options, and step-limit exit 2 for new criteria', {
   timeout: 20_000,
 }, async (t) => {
-  const directory = await testDirectory(t, 'agent-options-cli-');
-  const discoveryPath = join(directory, 'bridge.json');
-  const harness = new Harness(new DemoDriver());
-  const bridge = await startBridge(harness, { discoveryPath });
-  t.after(() => bridge.close());
+  const { directory, discoveryPath, harness } = await demoBridge(t);
   const bodies = [];
   const url = await fakeOllama(t, (_request, body) => {
     bodies.push(body);
     return { message: { content: JSON.stringify({ type: 'collect', block: 'oak_log', count: 1 }) } };
   });
-  const agent = (args, env) => cli(['--bridge', discoveryPath, 'agent', 'Gather a log', ...args], env);
+  const agent = (args, env) => runCli(['--bridge', discoveryPath, 'agent', 'Gather a log', ...args], { env });
 
   const missing = await agent([]);
   assert.equal(missing.error?.code, 1);

@@ -1,12 +1,5 @@
-import { demand, same, sequence, sum } from './offline-kit.js';
-
-const command = (signature, types, description, run) => ({ signature, types, description, run });
-
-function balancedMarks(distance, gap) {
-  if (distance === 0) return [0];
-  const intervals = Math.ceil(distance / gap);
-  return sequence(intervals + 1, (i) => Math.floor((i * distance) / intervals));
-}
+import { command, demand, same, sequence, sum } from './offline-kit.js';
+import { positions } from './blueprint-tools.js';
 
 function runs(eligible) {
   const windows = [];
@@ -99,7 +92,7 @@ const harborplanCommands = [
     'fender-offsets <frontage> <max-gap>',
     ['s', 's'],
     'Place fenders at both ends of a quay with balanced gaps no wider than the limit. Offsets start at zero.',
-    (frontage, gap) => balancedMarks(frontage - 1, gap),
+    positions,
   ),
   command(
     'terminal-gates <arrivals> <gate-limit>',

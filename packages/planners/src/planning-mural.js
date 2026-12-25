@@ -197,14 +197,7 @@ const commands = [
             const color = m.at(a, b);
             counts.set(color, (counts.get(color) ?? 0) + 1);
           }
-        let best,
-          maximum = 0;
-        for (const [color, count] of counts)
-          if (count > maximum) {
-            best = color;
-            maximum = count;
-          }
-        return best;
+        return [...counts].reduce((best, entry) => (entry[1] > best[1] ? entry : best))[0];
       }),
   ),
   planner(

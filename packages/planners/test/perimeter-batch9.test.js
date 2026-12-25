@@ -1,10 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { spawnSync } from 'node:child_process';
-import { Command } from 'commander';
-import { perimeterCalculation, registerPerimeterTools, PERIMETER_COMMANDS } from '../src/perimeter-tools.js';
-import { close } from './assert-close.js';
-import { CLI_PATH } from './cli-path.js';
+import { perimeterCalculation, registerPerimeterTools } from '../src/perimeter-tools.js';
+import { testGeometryCalculator } from './calculator-suite.js';
 const cases = [
   ['gate-remainder', ['40', '3', '2'], 34],
   ['fence-layers', ['40', '2'], 80],
@@ -56,44 +53,7 @@ const cases = [
   ['repair-stock', ['100', '10', '20'], 12],
   ['cost-estimate', ['40', '10', '2', '3'], 110],
 ];
-test('perimeter: 25 documented and distinct commands', () => {
-  assert.equal(PERIMETER_COMMANDS.length, 25);
-  assert.equal(new Set(PERIMETER_COMMANDS.map(([s]) => s.split(' ')[0])).size, 25);
-});
-for (const [command, args, expected] of cases) {
-  test(`perimeter ${command}: direct expected result and Commander behavior`, async () => {
-    const result = perimeterCalculation(command, args);
-    close(result.result, expected, 1e-8);
-    assert.match(result.note, /Offline|Continuous|Abstract/);
-    const program = new Command().exitOverride();
-    let printed;
-    registerPerimeterTools(program, {
-      print: (value) => {
-        printed = value;
-      },
-    });
-    await program.parseAsync(['perimeter', command, ...args], { from: 'user' });
-    close(printed.result, expected, 1e-8);
-  });
-  test(`perimeter ${command}: real CLI`, () => {
-    const run = spawnSync(process.execPath, [CLI_PATH, 'perimeter', command, ...args], {
-      encoding: 'utf8',
-      timeout: 15000,
-    });
-    assert.equal(run.status, 0, run.stderr);
-    close(JSON.parse(run.stdout).result, expected, 1e-8);
-  });
-  test(`perimeter ${command}: malformed input rejected`, () => {
-    assert.throws(() => perimeterCalculation(command, []));
-    assert.throws(() =>
-      perimeterCalculation(
-        command,
-        args.map((v, i) => (i === 0 ? 'NaN' : v)),
-      ),
-    );
-  });
-}
-test('perimeter: unknown command rejected', () => assert.throws(() => perimeterCalculation('unknown', [])));
+testGeometryCalculator('perimeter', perimeterCalculation, registerPerimeterTools, cases);
 test('perimeter rejects impossible dimensions and excessive allocations', () => {
   assert.throws(() => perimeterCalculation('gate-remainder', ['3', '2', '2']));
   assert.throws(() => perimeterCalculation('overlap-panels', ['10', '2', '2']));

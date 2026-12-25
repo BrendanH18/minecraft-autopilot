@@ -39,12 +39,6 @@ final class StorageTransfer {
 
     record Slots(int source, int destination, int capacity) {}
 
-    /** A deposit moves from the player's slots after the container's into the container's first {@code storageSize}. */
-    static Slots select(
-            int storageSize, int totalSize, IntPredicate matches, IntPredicate empty, IntBinaryOperator capacity) {
-        return select(storageSize, totalSize, 0, storageSize, matches, empty, capacity);
-    }
-
     /**
      * Try compatible partial stacks across every source before consuming an empty slot. Sources are slots
      * {@code [sourceFrom, sourceTo)} and destinations {@code [destinationFrom, destinationTo)}; a withdrawal swaps the

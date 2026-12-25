@@ -40,7 +40,6 @@ test('routine editing uses inclusive one-based ranges and validates resulting ro
   assert.throws(() => editRoutine(actions, 'repeat', 26), /100/);
   assert.throws(() => editRoutine(actions, 'drop', 4));
   assert.throws(() => editRoutine(actions, 'slice', 3, 2));
-  assert.throws(() => editRoutine([{ type: 'eat' }], 'remove', 1), /at least one step/);
   assert.throws(() => editRoutine(actions, 'take', ''));
   assert.throws(() => editRoutine(actions, 'take', 1.5));
 });

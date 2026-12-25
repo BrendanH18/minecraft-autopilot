@@ -1,13 +1,12 @@
-import { inventoryView, playerPosition, uniqueContainers, maxStackSize, itemName } from '../../../src/cli-views.js';
-import { parseStockKit } from './stock-tools.js';
+import { inventoryView, playerPosition, observedStackSize, itemName } from '../../../src/cli-views.js';
+import { registerCommandTable } from './command-table.js';
+import { aggregate, observedStorage, parseStockKit, sum as total } from './stock-tools.js';
 
 const NOTE =
   'Read-only estimates. Storage is last observed and may be stale or incomplete. Item components, stack restrictions, container capacity, terrain, and reachability are not checked. No items are moved.';
 const STORAGE_ESTIMATE_NOTE =
   'Physical storage stack occupancy and actual freed slots are unknown: backend item totals combine stacks. Minimum stack and consolidation estimates use item-name stack limits and ignore components and restrictions.';
-const total = (items) => items.reduce((n, item) => n + item.count, 0);
-const aggregate = (stacks) => inventoryView({ inventory: stacks }).items;
-const quantity = (value, min = 0, max = 1_000_000) => {
+export const quantity = (value, min = 0, max = 1_000_000) => {
   if (
     !/^\d+$/.test(String(value)) ||
     !Number.isSafeInteger(Number(value)) ||
@@ -23,7 +22,7 @@ const manifest = (values) => {
   return kit;
 };
 const percent = (value) => quantity(value, 0, 100);
-const size = (name) => maxStackSize(name).maxStack;
+const size = (name) => observedStackSize(name).maxStack;
 const position = (c) => ({ x: c.x, y: c.y, z: c.z });
 
 export const LOGISTICS_COMMANDS = [
@@ -59,19 +58,12 @@ export function logisticsReport(state, command, args = [], { now = Date.now() } 
   const origin = playerPosition(state),
     items = inventoryView(state).items;
   const stacks = (state.inventory || []).filter((s) => s.count > 0);
-  const known = uniqueContainers(state.containers),
-    opened = known.filter((c) => Array.isArray(c.items));
+  const { opened, storage: stock } = observedStorage(state);
   const stored = aggregate(opened.flatMap((c) => c.items)),
     pooled = aggregate([...items, ...stored]);
   const count = (list, name) => list.find((item) => item.name === name)?.count ?? 0;
   const distance = (c) => Math.hypot(c.x - origin.x, c.y - origin.y, c.z - origin.z);
   const located = (c) => ({ ...position(c), distance: distance(c) });
-  const stock = (data) => ({
-    supported: Array.isArray(state.containers),
-    contents: 'last_observed',
-    unopened: known.length - opened.length,
-    ...data,
-  });
   const bundle = (kit, list) => {
     const requirements = kit
       .filter((item) => item.count > 0)
@@ -245,7 +237,7 @@ export function logisticsReport(state, command, args = [], { now = Date.now() } 
     }
     case 'full-stacks':
       result = {
-        stacks: stacks.filter((s) => s.count === size(s.name)).map((s) => ({ ...s, ...maxStackSize(s.name) })),
+        stacks: stacks.filter((s) => s.count === size(s.name)).map((s) => ({ ...s, ...observedStackSize(s.name) })),
       };
       break;
     case 'stack-remainders':
@@ -254,7 +246,7 @@ export function logisticsReport(state, command, args = [], { now = Date.now() } 
           ...item,
           fullStacks: Math.floor(item.count / size(item.name)),
           remainder: item.count % size(item.name),
-          ...maxStackSize(item.name),
+          ...observedStackSize(item.name),
         })),
       };
       break;
@@ -333,7 +325,6 @@ export function logisticsReport(state, command, args = [], { now = Date.now() } 
     }
     case 'freshness-summary': {
       const seconds = quantity(args[0]);
-      if (!Number.isFinite(now)) throw new Error('Current time must be finite.');
       const timed = opened.filter((c) => Number.isFinite(c.observedAt));
       result = stock({
         seconds,
@@ -396,12 +387,8 @@ export function registerLogisticsTools(program, { view }) {
   const group = program
     .command('logistics')
     .description('Read-only manifest, hauling, and storage distribution estimates.');
-  for (const [signature, description] of LOGISTICS_COMMANDS) {
-    const name = signature.split(' ')[0];
-    group
-      .command(signature)
-      .description(description)
-      .action((...values) => view((state) => logisticsReport(state, name, values.slice(0, -2).flat())));
-  }
+  registerCommandTable(group, LOGISTICS_COMMANDS, (name, args) =>
+    view((state) => logisticsReport(state, name, args.flat())),
+  );
   return group;
 }

@@ -1,12 +1,5 @@
-import { demand, same, sum } from './offline-kit.js';
-import { budgetFits, decimalParts, unitsAtExponent, wholeCeil, wholeFloor } from './resource-rounding.js';
-
-const command = (signature, types, description, run) => ({ signature, types, description, run });
-
-function checkSafeInteger(value) {
-  demand(Number.isSafeInteger(value), 'This plan exceeds the exact whole-block counting range.');
-  return value;
-}
+import { command, demand, same, sequence, sum } from './offline-kit.js';
+import { budgetFits, decimalParts, fitCeil, unitsAtExponent, wholeCeil, wholeFloor } from './resource-rounding.js';
 
 function deckArea(length, width, opening) {
   const area = length * width;
@@ -169,8 +162,7 @@ const scaffoldPlan = {
       (bottom, top, gap) => {
         demand(bottom <= top, 'The bottom must be at or below the top.');
         const count = Math.ceil((top - bottom) / gap) + 1;
-        demand(count <= 1000, 'At most 1000 anchor levels can be listed.');
-        return Array.from({ length: count }, (_, index) => Math.min(top, bottom + index * gap));
+        return sequence(count, (index) => Math.min(top, bottom + index * gap));
       },
     ),
     command(
@@ -179,7 +171,7 @@ const scaffoldPlan = {
       'Count tie runs and end blocks for anchor banks with different wall distances.',
       (counts, distances, endBlocks) => {
         same(counts, distances);
-        return checkSafeInteger(sum(counts.map((count, index) => count * (distances[index] + endBlocks))));
+        return sum(counts.map((count, index) => count * (distances[index] + endBlocks)));
       },
     ),
     command(
@@ -256,7 +248,9 @@ const scaffoldPlan = {
       (blocks, rate, deadline, setup) => {
         if (!blocks) return 0;
         if (setup >= deadline) return null;
-        return checkSafeInteger(wholeCeil(blocks / ((deadline - setup) * rate)));
+        return fitCeil(blocks / ((deadline - setup) * rate), (n) =>
+          budgetFits(blocks + n * setup * rate, n * deadline * rate),
+        );
       },
     ),
     command(
@@ -426,7 +420,7 @@ const beaconPlan = {
       'foundation-excavation <top-width> <tiers> <margin> <depth>',
       ['s', 's', 'c', 'c'],
       'Estimate excavation for the widest footprint and a margin on all sides.',
-      (width, tiers, margin, depth) => checkSafeInteger((width + 2 * (tiers - 1 + margin)) ** 2 * depth),
+      (width, tiers, margin, depth) => (width + 2 * (tiers - 1 + margin)) ** 2 * depth,
     ),
     command(
       'base-fit <available-width> <available-depth> <available-height> <top-width> <tiers>',
@@ -443,8 +437,7 @@ const beaconPlan = {
       ['i', 'i', 's'],
       'List tier levels and count how many sit below the supplied build floor.',
       (beacon, floor, tiers) => {
-        demand(tiers <= 1000, 'Plans are limited to 1000 tiers.');
-        const levels = Array.from({ length: tiers }, (_, index) => beacon - index - 1);
+        const levels = sequence(tiers, (index) => beacon - index - 1);
         return { levels, belowFloor: levels.filter((y) => y < floor).length };
       },
     ),
@@ -505,7 +498,7 @@ const beaconPlan = {
       (levels, inner, wall, voids) => {
         const area = (inner + 2 * wall) ** 2 - inner ** 2;
         demand(voids <= area * levels, 'Access voids cannot exceed the sleeve stock.');
-        return checkSafeInteger(area * levels - voids);
+        return area * levels - voids;
       },
     ),
     command(

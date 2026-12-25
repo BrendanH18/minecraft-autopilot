@@ -10,24 +10,23 @@ export const MAX_WAYPOINTS = 100;
 const MAX_WAYPOINT_BYTES = 1024 * 1024;
 export const WAYPOINT_NAME = /^[a-z0-9][a-z0-9_-]{0,31}$/;
 export const DIMENSION_ID = /^[a-z0-9_.-]+:[a-z0-9_./-]+$/;
-const NAME = WAYPOINT_NAME;
-const DIMENSION = DIMENSION_ID;
 
 export function waypointName(value) {
-  if (!NAME.test(value))
+  if (!WAYPOINT_NAME.test(value))
     throw new Error('Waypoint names are 1–32 lowercase letters, digits, "_" or "-", starting with a letter or digit.');
   return value;
 }
 export function dimensionId(value) {
-  if (value.length > 100 || !DIMENSION.test(value)) throw new Error('Use a dimension id such as minecraft:overworld.');
+  if (value.length > 100 || !DIMENSION_ID.test(value))
+    throw new Error('Use a dimension id such as minecraft:overworld.');
   return value;
 }
 
 const waypointSchema = z
   .object({
-    name: z.string().regex(NAME),
+    name: z.string().regex(WAYPOINT_NAME),
     ...positionSchema.shape,
-    dimension: z.string().max(100).regex(DIMENSION),
+    dimension: z.string().max(100).regex(DIMENSION_ID),
     savedAt: z.iso.datetime(),
   })
   .strict();

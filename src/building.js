@@ -1,12 +1,8 @@
 // The bounded building rules shared by protocol validation, the demo, the server bot, the planner, and criteria.
 // A build places one held block type into at most 64 empty cells, never breaks a block, and places every block against
 // a solid neighbour or a block it placed earlier. `BuildingRules.java` mirrors this file for the Fabric mod.
-import { PLANKS } from './recipes.js';
+import { PLANKS, id, short, xyz } from './recipes.js';
 import { LOGS } from './smelting.js';
-
-const id = (name) => `minecraft:${name}`;
-const short = (name) => name.replace('minecraft:', '');
-const xyz = ({ x, y, z }) => `${x} ${y} ${z}`;
 
 /**
  * Full, solid blocks that stay where they are placed: no gravity blocks (sand, gravel), no blocks that need a
@@ -80,7 +76,7 @@ export function shapeCells({ shape, width, depth, height, axis = 'x' }, origin) 
   return offsets.map(([dx, dy, dz]) => ({ x: origin.x + dx, y: origin.y + dy, z: origin.z + dz }));
 }
 
-const key = ({ x, y, z }) => `${x},${y},${z}`;
+export const cellKey = ({ x, y, z }) => `${x},${y},${z}`;
 /** The six neighbours in the order a placement prefers to click: below first, then the four sides, then above. */
 export const SUPPORT_ORDER = Object.freeze([
   Object.freeze([0, -1, 0]),
@@ -98,16 +94,15 @@ export function heldCount(inventory, block) {
 
 /**
  * Whether a block cell intersects the player's 0.6 by 1.8 hitbox standing at `position` (feet, block-centred x and z).
- * A backend must step away before placing into such a cell.
+ * A backend must step away before placing into such a cell. A wider `half` leaves a margin around the player.
  */
-export function overlapsPlayer(cell, position) {
-  const [half, tall] = [0.3, 1.8];
+export function overlapsPlayer(cell, position, half = 0.3) {
   return (
     cell.x < position.x + half &&
     cell.x + 1 > position.x - half &&
     cell.z < position.z + half &&
     cell.z + 1 > position.z - half &&
-    cell.y < position.y + tall &&
+    cell.y < position.y + 1.8 &&
     cell.y + 1 > position.y
   );
 }
@@ -132,14 +127,14 @@ export function planBuild({ block, cells, inventory, position }, blockAt) {
     if (!found) return { ok: false, message: buildMessages.unloaded(cell) };
     if (!empty.has(found.name)) return { ok: false, message: buildMessages.occupied(cell, found.name) };
   }
-  const wanted = new Map(cells.map((cell) => [key(cell), cell]));
+  const wanted = new Map(cells.map((cell) => [cellKey(cell), cell]));
   const placed = new Set();
   const order = [];
   const supportOf = (cell) => {
     for (const [dx, dy, dz] of SUPPORT_ORDER) {
       const at = { x: cell.x + dx, y: cell.y + dy, z: cell.z + dz };
-      if (placed.has(key(at))) return at;
-      if (wanted.has(key(at))) continue;
+      if (placed.has(cellKey(at))) return at;
+      if (wanted.has(cellKey(at))) continue;
       if (blockAt(at)?.solid) return at;
     }
     return null;
@@ -148,7 +143,7 @@ export function planBuild({ block, cells, inventory, position }, blockAt) {
   while (order.length < byPosition.length) {
     let next = null;
     for (const cell of byPosition) {
-      if (placed.has(key(cell))) continue;
+      if (placed.has(cellKey(cell))) continue;
       const against = supportOf(cell);
       if (against) {
         next = { ...cell, against };
@@ -156,10 +151,10 @@ export function planBuild({ block, cells, inventory, position }, blockAt) {
       }
     }
     if (!next) {
-      const stuck = byPosition.find((cell) => !placed.has(key(cell)));
+      const stuck = byPosition.find((cell) => !placed.has(cellKey(cell)));
       return { ok: false, message: buildMessages.unsupported(stuck) };
     }
-    placed.add(key(next));
+    placed.add(cellKey(next));
     order.push(next);
   }
   return { ok: true, order };

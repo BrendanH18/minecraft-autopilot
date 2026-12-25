@@ -1,5 +1,7 @@
 package dev.minecraftagent;
 
+import static dev.minecraftagent.TaskHarvest.cell;
+
 import baritone.api.BaritoneAPI;
 import baritone.api.pathing.goals.GoalBlock;
 import baritone.api.pathing.goals.GoalGetToBlock;
@@ -106,6 +108,9 @@ final class FabricStorage {
     private BlockPos placed;
     /** A containers list was given: only those inventories are reopened and only they must be in range. */
     private boolean scoped;
+    /** How many containers the inspection reopens. */
+    private int inspected;
+
     /**
      * Set when a deposit's or withdrawal's container first opens: where items moved and that container's contents just
      * before the transfer.
@@ -121,8 +126,7 @@ final class FabricStorage {
     }
 
     private BlockPos selectedStorage() {
-        var p = area.storage();
-        BlockPos pos = new BlockPos(p.x(), p.y(), p.z());
+        BlockPos pos = FabricBuilding.pos(area.storage());
         if (!isContainer(pos)
                 || client.world.getBlockState(pos).isOf(Blocks.TRAPPED_CHEST)
                 || members(pos).size() != 1
@@ -201,15 +205,13 @@ final class FabricStorage {
     void beginInspect(String identity, List<BlockPos> requested) {
         reset(identity, Mode.INSPECT, null, 0);
         scoped = requested != null;
-        if (area != null) {
-            targets = new ArrayDeque<>(List.of(selectedStorage()));
-            nextTarget();
-            return;
-        }
         targets = new ArrayDeque<>(
-                scoped
-                        ? requestedTargets(identity, requested)
-                        : normalize(identity).keySet());
+                area != null
+                        ? List.of(selectedStorage())
+                        : scoped
+                                ? requestedTargets(identity, requested)
+                                : normalize(identity).keySet());
+        inspected = targets.size();
         nextTarget();
     }
 
@@ -360,7 +362,7 @@ final class FabricStorage {
     private String withPlaced(String message) {
         if (placed == null) return message;
         return mode == Mode.SMELT
-                ? SmeltingRecipes.placed(furnaceAt(placed)) + message
+                ? SmeltingRecipes.placed(cell(placed)) + message
                 : CraftingRecipes.placedTableMessage(placed.getX(), placed.getY(), placed.getZ(), message);
     }
 
@@ -369,9 +371,7 @@ final class FabricStorage {
         if (!active() || mode != Mode.SMELT) return null;
         String message = smelting.message();
         if (message == null)
-            return placed == null
-                    ? null
-                    : SmeltingRecipes.placed(furnaceAt(placed)).trim();
+            return placed == null ? null : SmeltingRecipes.placed(cell(placed)).trim();
         return withPlaced(message);
     }
 
@@ -379,13 +379,12 @@ final class FabricStorage {
     String interruptionMessage(String reason) {
         if (!active() || mode == Mode.INSPECT) return reason;
         if (phase == Phase.PLACING)
-            reason += (mode == Mode.SMELT ? " Furnace" : " Crafting table") + " placement at " + describe(target)
+            reason += (mode == Mode.SMELT ? " Furnace" : " Crafting table") + " placement at " + cell(target)
                     + " is unconfirmed.";
         if (mode == Mode.CRAFT) return reason + " " + withPlaced(crafting.interruptionProgress());
         if (mode == Mode.SMELT) {
             String progress = smelting.interrupted(
-                    placed == null ? null : furnaceAt(placed),
-                    actionWorld == client.world && actionPlayer == client.player);
+                    placed == null ? null : cell(placed), actionWorld == client.world && actionPlayer == client.player);
             return progress.isEmpty() ? reason : reason + " " + progress;
         }
 
@@ -417,11 +416,11 @@ final class FabricStorage {
                     case WAITING -> {
                         if (now - phaseStarted > 5_000_000_000L)
                             throw new IllegalStateException("Timed out waiting for the server to confirm the "
-                                    + stationName() + " at " + describe(target) + ".");
+                                    + stationName() + " at " + cell(target) + ".");
                     }
                     case REJECTED ->
                         throw new IllegalStateException(
-                                "The server did not confirm a " + stationName() + " at " + describe(target) + ".");
+                                "The server did not confirm a " + stationName() + " at " + cell(target) + ".");
                     case CONFIRMED -> {
                         placed = target;
                         targets = new ArrayDeque<>(List.of(target));
@@ -441,24 +440,17 @@ final class FabricStorage {
                         pathing(),
                         client.player.getPos().distanceTo(start) <= 1.75,
                         now - phaseStarted > 3_000_000_000L)) {
-                    case ARRIVED ->
-                        new Result(
-                                true,
-                                scoped
-                                        ? "Refreshed the requested storage from the server."
-                                        : "Refreshed previously opened storage from the server and returned to"
-                                                + " inspection start.");
+                    case ARRIVED -> new Result(true, StorageTargets.refreshed(scoped, inspected));
                     case STOPPED ->
                         throw new IllegalStateException("Storage refreshed, but could not return to inspection start.");
                     case WALKING -> null;
                 };
             }
-            if (target == null) return new Result(true, "No previously opened storage to refresh.");
             if (mode == Mode.CRAFT || mode == Mode.SMELT ? !isBlock(target, station()) : !isContainer(target))
                 throw new IllegalStateException(
                         switch (mode) {
                             case CRAFT -> "The crafting table disappeared before it could be used.";
-                            case SMELT -> SmeltingRecipes.gone(furnaceAt(target));
+                            case SMELT -> SmeltingRecipes.gone(cell(target));
                             default -> "The container disappeared before it could be inspected.";
                         });
             if (client.player.getPos().distanceTo(Vec3d.ofCenter(target)) > 16)
@@ -466,16 +458,10 @@ final class FabricStorage {
                         mode == Mode.CRAFT
                                 ? "Crafting requires the crafting table within 16 blocks."
                                 : mode == Mode.SMELT
-                                        ? SmeltingRecipes.unreachable(furnaceAt(target))
+                                        ? SmeltingRecipes.unreachable(cell(target))
                                         : scoped
                                                 ? "Storage inspection requires the requested containers to be within 16"
-                                                        + " blocks; the "
-                                                        + Registries.BLOCK
-                                                                .getId(client.world
-                                                                        .getBlockState(target)
-                                                                        .getBlock())
-                                                                .getPath()
-                                                        + " at " + describe(target)
+                                                        + " blocks; the " + where(target)
                                                         + " is farther. Return near it before finishing."
                                                 : "Storage requires containers within 16 blocks. Return near storage first.");
             if (phase == Phase.APPROACH) {
@@ -491,7 +477,7 @@ final class FabricStorage {
                     throw new IllegalStateException(
                             switch (mode) {
                                 case CRAFT -> "Could not reach the crafting table.";
-                                case SMELT -> SmeltingRecipes.unreachable(furnaceAt(target));
+                                case SMELT -> SmeltingRecipes.unreachable(cell(target));
                                 default -> "Could not reach the container.";
                             });
                 return null;
@@ -502,7 +488,7 @@ final class FabricStorage {
                 throw new IllegalStateException(
                         switch (mode) {
                             case CRAFT -> "The crafting table did not open.";
-                            case SMELT -> SmeltingRecipes.notOpened(furnaceAt(target));
+                            case SMELT -> SmeltingRecipes.notOpened(cell(target));
                             default -> "The container did not open with fresh server contents; its lid may be blocked.";
                         });
             if (!fresh) return null;
@@ -515,7 +501,7 @@ final class FabricStorage {
             if (mode == Mode.SMELT) {
                 // The furnace's slots are read from the fresh contents; the screen then stays open until the end.
                 phase = Phase.SMELTING;
-                smelting.use(owned, furnaceAt(target));
+                smelting.use(owned, cell(target));
                 return null;
             }
             List<ItemStack> stacks = StoragePackets.contents();
@@ -534,12 +520,9 @@ final class FabricStorage {
                 // The screen opened, so report this container even if the transfer later fails: items may move before
                 // then.
                 BlockPos key = canonical(target);
-                transferContainer = new JsonObject();
+                transferContainer = at(key);
                 transferContainer.addProperty("name", blockName(key));
-                transferContainer.addProperty("x", key.getX());
-                transferContainer.addProperty("y", key.getY());
-                transferContainer.addProperty("z", key.getZ());
-                transferContainer.add("before", contents(stacks.subList(0, size)));
+                transferContainer.add("before", items(totals(stacks.subList(0, size))));
                 if (mode == Mode.WITHDRAW) return startWithdrawal(stacks, size, stored, held, now);
                 transfer = new StorageTransfer(amount, stored, held);
             } else if (mode == Mode.WITHDRAW) return continueWithdrawal(stacks, size, stored, held, now);
@@ -568,7 +551,7 @@ final class FabricStorage {
         } catch (RuntimeException exception) {
             String progress = "";
             if (mode == Mode.CRAFT && crafting != null)
-                progress = " Crafted " + crafting.crafted() + " of " + crafting.requested() + ".";
+                progress = " Crafted " + crafting.crafted() + " of " + amount + ".";
             else if (mode == Mode.SMELT && smelting != null) progress = smelting.failureProgress();
             else if (transfer != null)
                 progress = mode == Mode.WITHDRAW
@@ -748,7 +731,7 @@ final class FabricStorage {
         boolean samePlayer = actionWorld == client.world && actionPlayer == client.player;
         try {
             // Leftover ingredients go back to the inventory; closing a table also makes the server return them.
-            if (samePlayer && crafting != null && crafting.started()) crafting.returnGrid();
+            if (samePlayer && crafting != null) crafting.returnGrid();
         } finally {
             try {
                 if (samePlayer) closeOwned();
@@ -785,8 +768,7 @@ final class FabricStorage {
     /** The nearest block of exactly this type within 16 blocks; a lit furnace is the same block as an unlit one. */
     private BlockPos nearest(Block block) {
         if (area != null) {
-            var p = area.station();
-            BlockPos target = new BlockPos(p.x(), p.y(), p.z());
+            BlockPos target = FabricBuilding.pos(area.station());
             if (!isBlock(target, block) || !target.isWithinDistance(client.player.getPos(), 16))
                 throw new IllegalStateException("The selected workstation is missing or more than 16 blocks away.");
             return target;
@@ -894,8 +876,8 @@ final class FabricStorage {
         BlockPos unknown = resolution.unknown();
         if (unknown == null) return resolution.keys();
         if (client.world.isChunkLoaded(unknown) && !isContainer(unknown))
-            throw new IllegalStateException("There is no chest or barrel at " + describe(unknown) + ".");
-        throw new IllegalStateException("The container at " + describe(unknown)
+            throw new IllegalStateException("There is no chest or barrel at " + cell(unknown) + ".");
+        throw new IllegalStateException("The container at " + cell(unknown)
                 + " has not been opened in this session, so it has no contents to refresh.");
     }
 
@@ -907,11 +889,7 @@ final class FabricStorage {
         for (BlockPos pos : nearby())
             if (!known.containsKey(pos)) {
                 JsonObject record = at(pos);
-                record.addProperty(
-                        "name",
-                        Registries.BLOCK
-                                .getId(client.world.getBlockState(pos).getBlock())
-                                .toString());
+                record.addProperty("name", blockName(pos));
                 record.add("items", null);
                 result.add(record);
                 if (++extra == 8) break;
@@ -963,10 +941,7 @@ final class FabricStorage {
                 BlockPos pos = pos(member.getAsJsonObject());
                 if (client.world.isChunkLoaded(pos)
                         && (!isContainer(pos)
-                                || !Registries.BLOCK
-                                        .getId(client.world.getBlockState(pos).getBlock())
-                                        .toString()
-                                        .equals(old.get("name").getAsString()))) continue;
+                                || !blockName(pos).equals(old.get("name").getAsString()))) continue;
                 candidates.add(canonical(pos));
             }
             for (BlockPos pos : candidates) {
@@ -1008,13 +983,9 @@ final class FabricStorage {
         Map<BlockPos, JsonObject> known = normalize(identity);
         BlockPos key = canonical(target);
         JsonObject previous = known.get(key);
-        JsonArray contents = contents(stacks.subList(0, size));
+        JsonArray contents = items(totals(stacks.subList(0, size)));
         JsonObject record = at(key);
-        record.addProperty(
-                "name",
-                Registries.BLOCK
-                        .getId(client.world.getBlockState(key).getBlock())
-                        .toString());
+        record.addProperty("name", blockName(key));
         record.addProperty("observedAt", System.currentTimeMillis());
         record.add("items", contents);
         if (area != null) {
@@ -1049,34 +1020,26 @@ final class FabricStorage {
         return result;
     }
 
-    private static JsonArray contents(List<ItemStack> stacks) {
+    static Map<String, Integer> totals(List<ItemStack> stacks) {
         Map<String, Integer> totals = new LinkedHashMap<>();
         for (ItemStack stack : stacks)
             if (!stack.isEmpty())
                 totals.merge(Registries.ITEM.getId(stack.getItem()).toString(), stack.getCount(), Integer::sum);
-        return items(totals);
+        return totals;
     }
 
     private String where(BlockPos pos) {
         return JobMessages.where(blockName(pos), pos.getX(), pos.getY(), pos.getZ());
     }
 
-    private static String describe(BlockPos pos) {
-        return pos.getX() + " " + pos.getY() + " " + pos.getZ();
-    }
-
-    private static SmeltingRecipes.At furnaceAt(BlockPos pos) {
-        return new SmeltingRecipes.At(pos.getX(), pos.getY(), pos.getZ());
-    }
-
-    private static int count(List<ItemStack> stacks, Item item) {
+    static int count(List<ItemStack> stacks, Item item) {
         return stacks.stream()
                 .filter(stack -> stack.isOf(item))
                 .mapToInt(ItemStack::getCount)
                 .sum();
     }
 
-    private static JsonObject at(BlockPos pos) {
+    static JsonObject at(BlockPos pos) {
         JsonObject result = new JsonObject();
         result.addProperty("x", pos.getX());
         result.addProperty("y", pos.getY());
@@ -1084,7 +1047,7 @@ final class FabricStorage {
         return result;
     }
 
-    private static BlockPos pos(JsonObject object) {
+    static BlockPos pos(JsonObject object) {
         return new BlockPos(
                 object.get("x").getAsInt(),
                 object.get("y").getAsInt(),

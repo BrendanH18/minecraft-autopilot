@@ -1,6 +1,5 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { testStudyWorkflows } from './planning-study-workflow-checks.js';
 
 import { calculateOffline } from '../src/offline-kit.js';
 import { CONSTRUCTION_GROUPS } from '../src/planning-construction.js';
@@ -8,12 +7,10 @@ import { constructionCases as cases } from '../src/planning-examples-constructio
 
 for (const group of CONSTRUCTION_GROUPS) {
   const commands = group.commands.map(({ signature }) => signature.split(' ')[0]);
-  test(`${group.name} has exactly 25 covered calculations`, () => {
-    assert.equal(commands.length, 25);
+  test(`${group.name} has a worked example for every command`, () => {
     assert.deepEqual([...commands].sort(), Object.keys(cases[group.name]).sort());
   });
   for (const [name, [inputs, expected]] of Object.entries(cases[group.name])) {
-    testStudyWorkflows(group.name, name, inputs, expected);
     test(`${group.name} ${name}`, () => {
       assert.deepEqual(calculateOffline(group, name, inputs).result, expected);
     });

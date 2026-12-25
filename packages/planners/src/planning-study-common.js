@@ -5,19 +5,15 @@ const groups = new Map(ALL_PLANNING_GROUPS.map((group) => [group.name, group]));
 const MAX_BYTES = 1_000_000;
 const MAX_NODES = 10_000;
 
-export function resolvePlanner(groupName, commandName) {
+export function resolvePlanner(groupName) {
   const group = groups.get(groupName);
   demand(group, `Unknown planning group: ${groupName}.`);
-  demand(
-    group.commands.some((spec) => spec.signature.split(' ')[0] === commandName),
-    `Unknown ${groupName} command: ${commandName}.`,
-  );
   return group;
 }
 
 export function evaluate(groupName, commandName, args) {
   demand(Array.isArray(args), 'Each case must be an argument array.');
-  return calculateOffline(resolvePlanner(groupName, commandName), commandName, args).result;
+  return calculateOffline(resolvePlanner(groupName), commandName, args).result;
 }
 
 export function cases(value) {

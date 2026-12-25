@@ -1,24 +1,14 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { execFile } from 'node:child_process';
-import { createServer } from 'node:http';
 import { randomUUID } from 'node:crypto';
 import { writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import { Client } from '@modelcontextprotocol/sdk/client/index.js';
-import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
-import { projectRoot } from '../src/config.js';
 import { DemoDriver } from '../src/demo-driver.js';
 import { Harness } from '../src/harness.js';
-import { startBridge } from '../src/bridge-server.js';
 import { normalizeAction } from '../src/protocol.js';
-import { parseRoutine } from '../src/routine.js';
-import { testDirectory } from './helpers.js';
+import { demoBridge, fakeOllama, mcpClient } from './cli-fixture.js';
+import { held, run } from './fake-bot.js';
 
-const run = (driver, action, signal = new AbortController().signal, progress = []) =>
-  driver.execute(normalizeAction(action), { signal, onProgress: (message) => progress.push(message) });
-const held = (inventory, name) =>
-  inventory.filter((stack) => stack.name === name).reduce((sum, stack) => sum + stack.count, 0);
 /** A demo player holding `count` cobblestone beside its bread. */
 function demo(count) {
   const driver = new DemoDriver();
@@ -183,50 +173,24 @@ test('an aborted demo build keeps what it placed and says how far it got and whi
   assert.equal(idle.built.size, 0);
 });
 
-test('a demo build that fails part-way names the reason, its progress, the cells left, and what it placed', async () => {
-  const failing = async (action, count, change, message, placed) => {
-    const driver = demo(count);
-    await assert.rejects(
-      driver.execute(normalizeAction(action), {
-        signal: new AbortController().signal,
-        onProgress: (text) => {
-          if (text.startsWith('Placed 1 of')) change(driver);
-        },
-      }),
-      (error) => {
-        assert.equal(error.message, message);
-        assert.deepEqual(error.placed, placed);
-        assert.equal(error.progress, undefined);
-        return true;
-      },
-    );
-    return driver;
-  };
-  const left = '3 cells left: 2 64 1, 3 64 0, 3 64 1.';
-  await failing(
-    floor,
-    4,
-    (driver) => {
-      driver.inventory = driver.inventory.filter((stack) => stack.name !== 'minecraft:cobblestone');
+test('a demo build that cannot reach a cell names it, its progress, the cells left, and what it placed', async () => {
+  const driver = demo(3);
+  driver.player.position = { x: 0, y: 66, z: 0 };
+  await assert.rejects(
+    run(driver, { type: 'build', block: 'cobblestone', shape: 'pillar', x: 0, y: 64, z: 0, height: 3 }),
+    (error) => {
+      assert.equal(
+        error.message,
+        'Could not reach the cell at 0 66 0. Placed 2 of 3 cobblestone. 1 cell left: 0 66 0.',
+      );
+      assert.deepEqual(error.placed, [
+        { x: 0, y: 64, z: 0 },
+        { x: 0, y: 65, z: 0 },
+      ]);
+      assert.equal(error.progress, undefined);
+      return true;
     },
-    `Ran out of cobblestone. Placed 1 of 4 cobblestone. ${left}`,
-    FLOOR_CELLS.slice(0, 1),
   );
-  await failing(
-    floor,
-    4,
-    (driver) => driver.built.set('2,64,1', 'minecraft:dirt'),
-    `The cell at 2 64 1 filled with dirt during the build. Placed 1 of 4 cobblestone. ${left}`,
-    FLOOR_CELLS.slice(0, 1),
-  );
-  const gone = await failing(
-    { type: 'build', block: 'cobblestone', shape: 'pillar', x: 2, y: 64, z: 0, height: 2 },
-    2,
-    (driver) => driver.built.delete('2,64,0'),
-    'The block to place 2 65 0 against is gone. Placed 1 of 2 cobblestone. 1 cell left: 2 65 0.',
-    [{ x: 2, y: 64, z: 0 }],
-  );
-  assert.equal(held(gone.inventory, 'minecraft:cobblestone'), 1);
 });
 
 test('the harness keeps placed cells on finished and interrupted build jobs and blocks on an inspect job', async (t) => {
@@ -260,42 +224,9 @@ test('the harness keeps placed cells on finished and interrupted build jobs and 
   );
 });
 
-test('routines validate build steps like any other action', () => {
-  assert.deepEqual(parseRoutine(JSON.stringify([floor])), [
-    { type: 'build', block: 'minecraft:cobblestone', cells: FLOOR_CELLS },
-  ]);
-  assert.deepEqual(parseRoutine('[{"type":"inspect_blocks","cells":[{"x":1,"y":64,"z":1}]}]'), [
-    { type: 'inspect_blocks', cells: [{ x: 1, y: 64, z: 1 }] },
-  ]);
-  assert.throws(
-    () => parseRoutine(JSON.stringify([{ type: 'eat' }, { ...floor, block: 'sand' }])),
-    /step 2 \(index 1\) is invalid: .*sand is not a supported building block\./,
-  );
-  assert.throws(() => parseRoutine(JSON.stringify([{ ...floor, width: 9, depth: 8 }])), /step 1 .*72 cells/);
-});
-
-const cliPath = join(projectRoot, 'src/cli.js');
-async function demoBridge(t, driver) {
-  const directory = await testDirectory(t, 'build-');
-  const discoveryPath = join(directory, 'bridge.json');
-  const harness = new Harness(driver);
-  const bridge = await startBridge(harness, { discoveryPath });
-  t.after(() => bridge.close());
-  const cli = (...args) =>
-    new Promise((resolve) =>
-      execFile(
-        process.execPath,
-        [cliPath, '--bridge', discoveryPath, ...args],
-        { timeout: 30_000 },
-        (error, stdout, stderr) => resolve({ code: error ? (error.code ?? 1) : 0, stdout, stderr }),
-      ),
-    );
-  return { directory, discoveryPath, harness, cli };
-}
-
 test('the build command validates its arguments and builds through the demo bridge', { timeout: 60_000 }, async (t) => {
   const driver = new DemoDriver();
-  const { directory, harness, cli } = await demoBridge(t, driver);
+  const { directory, harness, run: cli } = await demoBridge(t, { driver });
   const cellsFile = join(directory, 'cells.json');
   await writeFile(
     cellsFile,
@@ -372,21 +303,10 @@ test('--verify-build is parsed, shown in a dry run, re-read at done, and decides
   timeout: 60_000,
 }, async (t) => {
   const driver = demo(8);
-  const { cli } = await demoBridge(t, driver);
+  const { run: cli } = await demoBridge(t, { driver });
   let decisions = [];
-  const model = createServer((request, response) => {
-    request.resume().on('end', () => {
-      response.writeHead(200, { 'Content-Type': 'application/json' });
-      response.end(JSON.stringify({ message: { content: JSON.stringify(decisions.shift()) } }));
-    });
-  });
-  await new Promise((resolve) => model.listen(0, '127.0.0.1', resolve));
-  t.after(async () => {
-    model.closeAllConnections();
-    await new Promise((resolve) => model.close(resolve));
-  });
-  const agent = (...args) =>
-    cli('agent', 'Build a floor', '--model', 'mock', '--ollama', `http://127.0.0.1:${model.address().port}`, ...args);
+  const url = await fakeOllama(t, () => ({ message: { content: JSON.stringify(decisions.shift()) } }));
+  const agent = (...args) => cli('agent', 'Build a floor', '--model', 'mock', '--ollama', url, ...args);
 
   const [notBuildable, tooMany, dryRun] = await Promise.all([
     agent('--verify-build', 'sand:1'),
@@ -441,15 +361,8 @@ test('--verify-build is parsed, shown in a dry run, re-read at done, and decides
 
 test('MCP describes build and inspect_blocks, accepts them, and returns refusals', { timeout: 30_000 }, async (t) => {
   const driver = demo(4);
-  const { discoveryPath } = await demoBridge(t, driver);
-  const transport = new StdioClientTransport({
-    command: process.execPath,
-    args: [cliPath, '--bridge', discoveryPath, 'mcp'],
-    stderr: 'pipe',
-  });
-  const client = new Client({ name: 'minecraft-test', version: '1.0.0' });
-  t.after(() => client.close());
-  await client.connect(transport);
+  const { discoveryPath } = await demoBridge(t, { driver });
+  const client = await mcpClient(t, discoveryPath);
   const tool = (await client.listTools()).tools.find(({ name }) => name === 'minecraft_action');
   assert.match(
     tool.description,

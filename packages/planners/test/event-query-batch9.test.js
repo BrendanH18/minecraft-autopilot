@@ -1,10 +1,10 @@
 import { spawnSync } from 'node:child_process';
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, writeFile, readFile, rm } from 'node:fs/promises';
+import { writeFile, readFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import { Command } from 'commander';
-import { EVENT_QUERY_COMMANDS, eventQueryReport, registerEventQueryTools } from '../src/event-query-tools.js';
+import { EVENT_QUERY_COMMANDS, eventQueryReport } from '../src/event-query-tools.js';
+import { testDirectory } from '../../../test/helpers.js';
 import { CLI_PATH } from './cli-path.js';
 const events = [
   { event: 'start', time: '2026-01-01T00:00:02Z', value: 1, label: 'alpha', tags: ['x'] },
@@ -57,36 +57,21 @@ const cases = {
     ],
   ],
 };
-test('event-query25 expected results and real transcript CLI', async () => {
-  const dir = await mkdtemp(join(process.cwd(), '.event-query-test-'));
-  try {
-    const file = join(dir, 'events.jsonl');
-    await writeFile(file, content);
-    assert.equal(EVENT_QUERY_COMMANDS.length, 25);
-    for (const [signature] of EVENT_QUERY_COMMANDS) {
-      const name = signature.split(' ')[0],
-        [args, pick, expected] = cases[name],
-        actual = eventQueryReport(content, name, args).result;
-      assert.deepEqual(pick(actual), expected, name);
-      let output;
-      const p = new Command();
-      registerEventQueryTools(p, {
-        print: (v) => {
-          output = v;
-        },
-      });
-      await p.parseAsync(['node', 'test', 'event-query', name, file, ...args]);
-      assert.deepEqual(output.result, actual, name);
-      const processResult = spawnSync(process.execPath, [CLI_PATH, 'event-query', name, file, ...args], {
-        encoding: 'utf8',
-        timeout: 15000,
-      });
-      assert.equal(processResult.status, 0, processResult.stderr);
-      assert.deepEqual(JSON.parse(processResult.stdout).result, actual, `${name} shipped CLI`);
-      assert.equal(await readFile(file, 'utf8'), content, 'input unchanged');
-    }
-  } finally {
-    await rm(dir, { recursive: true, force: true });
+test('event-query25 expected results and real transcript CLI', async (t) => {
+  const file = join(await testDirectory(t), 'events.jsonl');
+  await writeFile(file, content);
+  for (const [signature] of EVENT_QUERY_COMMANDS) {
+    const name = signature.split(' ')[0],
+      [args, pick, expected] = cases[name],
+      actual = eventQueryReport(content, name, args).result;
+    assert.deepEqual(pick(actual), expected, name);
+    const processResult = spawnSync(process.execPath, [CLI_PATH, 'event-query', name, file, ...args], {
+      encoding: 'utf8',
+      timeout: 15000,
+    });
+    assert.equal(processResult.status, 0, `${name}: ${processResult.stderr}`);
+    assert.deepEqual(JSON.parse(processResult.stdout).result, actual, `${name} shipped CLI`);
+    assert.equal(await readFile(file, 'utf8'), content, 'input unchanged');
   }
 });
 test('event query malformed/empty data and invalid parameters', () => {

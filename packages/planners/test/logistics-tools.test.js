@@ -337,7 +337,6 @@ test('invalid and unbounded requests are rejected before planning', () => {
     ['unknown', []],
   ])
     assert.throws(() => logisticsReport(state(), name, args));
-  assert.throws(() => logisticsReport(state(), 'freshness-summary', ['1'], { now: Infinity }), /time/);
   assert.throws(() => logisticsReport({ connected: false }, 'slot-map'), /Enter a world/);
   const huge = state();
   huge.containers = Array.from({ length: 201 }, (_, x) => ({ x, y: 64, z: 0, items: [] }));

@@ -3,19 +3,12 @@ import { z } from 'zod';
 import { parseSnapshot, itemName, FOOD_VALUES } from '../../../src/cli-views.js';
 import { parseStockKit } from './stock-tools.js';
 import { dimensionId } from '../../../src/waypoints.js';
-import { navNumber, navPoint } from './navigation.js';
+import { axes, cuboid, distance, navPoint } from './navigation.js';
+import { ledgerNumber as number } from './ledger-tools.js';
 
 const NOTE =
   'Saved observation only; a passing predicate does not prove current world state, task success, reachability, or safety. Unknown evidence returns passes: null. Inventory records are not physical slots; food uses the supported hunger table only.';
 const BORDER = 29_999_984;
-const axes = ['x', 'y', 'z'];
-const distance = (a, b) => Math.hypot(...axes.map((axis) => a[axis] - b[axis]));
-function number(value, min = 0, max = 1_000_000, integer = false) {
-  const n = navNumber(value);
-  if (n < min || n > max || (integer && !Number.isSafeInteger(n)))
-    throw new Error(`Use ${integer ? 'an integer' : 'a number'} from ${min} to ${max}.`);
-  return n;
-}
 const range = (args, min = 0, max = 1_000_000, integer = false) => {
   const minimum = number(args[0], min, max, integer),
     maximum = number(args[1], minimum, max, integer);
@@ -26,10 +19,6 @@ function timestamp(value) {
   if (!z.iso.datetime().safeParse(value).success)
     throw new Error('Use an ISO UTC timestamp, for example 2026-01-01T00:00:00Z.');
   return Date.parse(value);
-}
-function dimension(value) {
-  if (typeof value !== 'string') throw new Error('Use a dimension id such as minecraft:overworld.');
-  return dimensionId(value);
 }
 
 export const CHECKPOINT_COMMANDS = [
@@ -124,15 +113,14 @@ export function checkpointReport(value, command, args = []) {
       return result(health === null ? null : health > 0, { health });
     }
     case 'dimension': {
-      const expected = dimension(args[0]);
+      const expected = dimensionId(args[0]);
       return result(sameDimension(expected), { current: playerDimension, expected });
     }
     case 'within-box': {
-      const expectedDimension = dimension(args[0]),
+      const expectedDimension = dimensionId(args[0]),
         a = navPoint(args[1]),
         b = navPoint(args[2]);
-      const minimum = Object.fromEntries(axes.map((axis) => [axis, Math.min(a[axis], b[axis])])),
-        maximum = Object.fromEntries(axes.map((axis) => [axis, Math.max(a[axis], b[axis])]));
+      const { min: minimum, max: maximum } = cuboid([a, b]);
       const comparable = sameDimension(expectedDimension);
       return result(
         comparable === null
@@ -142,7 +130,7 @@ export function checkpointReport(value, command, args = []) {
       );
     }
     case 'within-radius': {
-      const expectedDimension = dimension(args[0]),
+      const expectedDimension = dimensionId(args[0]),
         target = navPoint(args[1]),
         radius = number(args[2], 0, 100_000_000),
         comparable = sameDimension(expectedDimension);
@@ -243,7 +231,7 @@ export function checkpointReport(value, command, args = []) {
       return result(clearance >= required, { clearance, required, border: BORDER });
     }
     case 'chunk': {
-      const expectedDimension = dimension(args[0]),
+      const expectedDimension = dimensionId(args[0]),
         x = number(args[1], Math.floor(-BORDER / 16), Math.floor(BORDER / 16), true),
         z = number(args[2], Math.floor(-BORDER / 16), Math.floor(BORDER / 16), true),
         comparable = sameDimension(expectedDimension);
@@ -292,5 +280,4 @@ export function registerCheckpointTools(program, { print }) {
         print(checkpointReport(raw, name, args.flat()));
       });
   }
-  return group;
 }

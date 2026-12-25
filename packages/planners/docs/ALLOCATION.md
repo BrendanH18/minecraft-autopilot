@@ -40,6 +40,4 @@ mc-agent allocation proportional 4,8,8 10
 mc-agent allocation weighted 1,2,1 12
 ```
 
-These calculations do not read inventory, acquire control, or execute a routine. They do not infer recipes, prices, fuel properties, stack sizes, or world conditions. Review assumptions before acting.
-
 Whole-count rounding normalizes small floating-point roundoff near nonzero integer boundaries. Genuine fractional shortages remain unmet; positive tiny demands still require a whole unit.

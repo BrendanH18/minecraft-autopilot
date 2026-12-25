@@ -1,4 +1,4 @@
-import { wholeFloor, wholeCeil } from './resource-rounding.js';
+import { wholeFloor, wholeCeil, budgetFits, difference, excess, fitCeil } from './resource-rounding.js';
 import { checked, demand, read, same, sum } from './resource-inputs.js';
 // Pure offline calculations. All quantities and rates are supplied by the caller.
 
@@ -104,6 +104,11 @@ const SPECS = {
   'actual-rate': ['N', 'N', 'P'],
 };
 
+function balance(stock, used, reserve) {
+  const remaining = difference(stock, used);
+  return { remaining, reserveMargin: difference(stock, used + reserve) === 0 ? 0 : remaining - reserve };
+}
+
 export function rationCalculation(command, args = []) {
   if (!Object.hasOwn(SPECS, command)) throw new Error(`Unknown ration command: ${command}.`);
   const spec = SPECS[command];
@@ -126,7 +131,7 @@ export function rationCalculation(command, args = []) {
     case 'portions': {
       const [a, b] = values;
       const items = wholeCeil(a / b);
-      result = { items, supplied: items * b, surplus: Math.max(0, items * b - a) };
+      result = { items, supplied: items * b, surplus: excess(items * b, a) };
       break;
     }
     case 'endurance': {
@@ -158,19 +163,19 @@ export function rationCalculation(command, args = []) {
     }
     case 'refill': {
       const [a, b, c] = values;
-      const items = wholeCeil(Math.max(0, b - a) / c);
-      result = { items, after: a + items * c, surplus: Math.max(0, a + items * c - b) };
+      const items = fitCeil(Math.max(0, b - a) / c, (n) => budgetFits(b, a + n * c));
+      result = { items, after: a + items * c, surplus: excess(a + items * c, b) };
       break;
     }
     case 'checkpoint': {
       const [a, b, c, d] = values;
-      const remaining = a - b * c;
-      result = { remaining, reserveMargin: remaining - d, exhausted: remaining < 0 };
+      const left = balance(a, b * c, d);
+      result = { ...left, exhausted: left.remaining < 0 };
       break;
     }
     case 'checkpoints': {
       const [a, b, c, d] = values;
-      result = { checkpoints: b.map((t) => ({ minutes: t, remaining: a - t * c, reserveMargin: a - t * c - d })) };
+      result = { checkpoints: b.map((t) => ({ minutes: t, ...balance(a, t * c, d) })) };
       break;
     }
     case 'activity': {
@@ -193,7 +198,7 @@ export function rationCalculation(command, args = []) {
     case 'loss': {
       const [a, b, c] = values;
       demand(b < 1, 'Loss fraction must be below one.');
-      const items = wholeCeil(a / ((1 - b) * c));
+      const items = fitCeil(a / ((1 - b) * c), (n) => budgetFits(a + n * c * b, n * c));
       result = { items, grossUnits: items * c, expectedUsable: items * c * (1 - b) };
       break;
     }
@@ -213,8 +218,9 @@ export function rationCalculation(command, args = []) {
     case 'refill-count': {
       const [a, b, c, d] = values;
       demand(d < b, 'Reserve must leave positive capacity.');
-      const interval = (b - d) / c;
-      result = { intervalMinutes: interval, refills: Math.max(0, wholeCeil(a / interval) - 1) };
+      const interval = (b - d) / c,
+        loads = fitCeil(a / interval, (n) => budgetFits(a * c + n * d, n * b));
+      result = { intervalMinutes: interval, refills: Math.max(0, loads - 1) };
       break;
     }
     case 'loadout': {
@@ -238,7 +244,7 @@ export function rationCalculation(command, args = []) {
       result = {
         ranked: a
           .map((v, i) => ({ item: i + 1, unitsPerSlot: v * b[i] }))
-          .sort((x, y) => y.unitsPerSlot - x.unitsPerSlot || x.item - y.item),
+          .sort((x, y) => difference(y.unitsPerSlot, x.unitsPerSlot) || x.item - y.item),
       };
       break;
     }

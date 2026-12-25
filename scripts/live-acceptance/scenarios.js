@@ -1,24 +1,14 @@
-import { lowerFood, serverValue } from './vitals.js';
-import {
-  bridgeItemTotals,
-  distance,
-  itemCount,
-  itemTotals,
-  parseDataReply,
-  sameTotals,
-  toPosition,
-} from './nbt-parse.js';
-import { recoveryScenarios } from './recovery-scenarios.js';
+import { bridgeAgrees, lowerFood, serverValue } from './vitals.js';
+import { bridgeItemTotals, distance, itemCount, itemTotals, sameTotals, toPosition } from './nbt-parse.js';
+import { around, at, center, forceload, killDrops, laneOrigin, point, resetPlayer, STAND, teleport } from './lane.js';
+import { overflowPlan, recoveryScenarios } from './recovery-scenarios.js';
 import { smeltScenarios } from './smelt-scenarios.js';
 import { buildScenarios } from './build-scenarios.js';
 import { taskScenarios } from './task-scenarios.js';
 import { ESCAPE_MS, STALL_MS } from '../../src/stuck-watch.js';
 
-// Superflat 1.21.1: bedrock -64, dirt -63..-62, grass -61; players stand at y = -60.
-export const STAND = -60;
+export { laneOrigin, STAND };
 export const LOG = 'minecraft:oak_log';
-// Lanes are 64 blocks apart so no fixture's logs are within the bot's 48-block collection search of another lane.
-export const laneOrigin = (lane) => ({ x: 96 + 64 * lane, z: 0 });
 const RETURNING = /returning to where collection started/;
 const COLLECTION_DEADLINE_MS = 180_000;
 const RETURN_BUDGET_MS = 60_000;
@@ -54,13 +44,6 @@ export const RELEASE = {
     'docs/ROADMAP.md: month 4 richer criteria (item totals across inventory and storage, a waypoint radius, a time budget); supplemental, not a v0.1 release gate',
 };
 
-const at = (o, dx, y, dz) => `${o.x + dx} ${y} ${o.z + dz}`;
-const point = (o, dx, y, dz) => ({ x: o.x + dx, y, z: o.z + dz });
-const center = (p) => ({ x: p.x + 0.5, y: p.y, z: p.z + 0.5 });
-const forceload = (o, verb) => `forceload ${verb} ${o.x - 16} ${o.z - 16} ${o.x + 16} ${o.z + 16}`;
-const killDrops = (o) => `kill @e[type=item,x=${o.x},y=${STAND},z=${o.z},distance=..32]`;
-const resetPlayer = (bot) => [`clear ${bot}`, `effect clear ${bot}`];
-const teleport = (bot, p) => `tp ${bot} ${p.x} ${p.y} ${p.z}`;
 export const readCommands = (bot, chest) => [
   ...(chest ? [`data get block ${chest.x} ${chest.y} ${chest.z} Items`] : []),
   `data get entity ${bot} Inventory`,
@@ -264,16 +247,7 @@ function withdrawPlan(
 function craftPlan({ bot, lane }, supplies = ['minecraft:oak_log 3', 'minecraft:cobblestone 3']) {
   const o = laneOrigin(lane);
   const start = center(point(o, 0, STAND, 0));
-  const beside = [
-    [1, 0],
-    [0, 1],
-    [-1, 0],
-    [0, -1],
-    [1, 1],
-    [-1, 1],
-    [-1, -1],
-    [1, -1],
-  ].map(([dx, dz]) => point(o, dx, STAND, dz));
+  const beside = around(o);
   return {
     origin: o,
     points: { start, beside },
@@ -322,7 +296,6 @@ export function scriptedPlanner(decisions, { before = {} } = {}) {
       text: async () => '',
     };
   };
-  fetchImpl.requests = () => request;
   return fetchImpl;
 }
 
@@ -373,16 +346,15 @@ const heldOnBridge = (state) =>
 async function runCobblestone(ctx, plan) {
   const { landing, destination, cobblestone } = plan.points;
   const [dimensionRead, nearRead, farRead] = plan.reads;
-  const serverData = async (command) => parseDataReply(await ctx.server.command(command)).value;
   const baseline = await ctx.step(
     'independent baseline (inventory, player position and dimension, husk positions)',
     async () => ({
       inventory: itemTotals(await ctx.server.inventory()),
       position: await ctx.server.position(),
       cobblestonePresent: await ctx.server.testBlock(cobblestone, COBBLESTONE),
-      dimension: await serverData(dimensionRead),
-      near: toPosition(await serverData(nearRead)),
-      far: toPosition(await serverData(farRead)),
+      dimension: await serverValue(ctx, dimensionRead),
+      near: toPosition(await serverValue(ctx, nearRead)),
+      far: toPosition(await serverValue(ctx, farRead)),
     }),
   );
   ctx.check(
@@ -461,7 +433,7 @@ async function runCobblestone(ctx, plan) {
   const outcome = await navigation;
   const landed = () =>
     ctx.step('independent server dimension and position', async () => ({
-      dimension: await serverData(dimensionRead),
+      dimension: await serverValue(ctx, dimensionRead),
       position: await ctx.server.position(),
     }));
   const first = await landed();
@@ -987,11 +959,7 @@ async function runWithdraw(ctx, plan, { count, moved = count, failure, noCandida
     { expected: expectedInventory, after: after.inventory },
   );
   const reported = outcome.container;
-  const bridgeInventory = bridgeItemTotals(state.inventory);
-  ctx.check('bridge inventory agrees with the server', sameTotals(bridgeInventory, after.inventory), {
-    bridge: bridgeInventory,
-    server: after.inventory,
-  });
+  bridgeAgrees(ctx, state, after.inventory);
   ctx.check('the bot stayed within 2 blocks of the start', distance(after.position, start) <= 2, {
     distance: distance(after.position, start),
   });
@@ -1087,11 +1055,7 @@ async function runCraft(ctx, plan) {
       message: jobs.wooden_pickaxe?.message,
     },
   );
-  const bridgeInventory = bridgeItemTotals(state.inventory);
-  ctx.check('bridge inventory agrees with the server', sameTotals(bridgeInventory, after.inventory), {
-    bridge: bridgeInventory,
-    server: after.inventory,
-  });
+  bridgeAgrees(ctx, state, after.inventory);
   ctx.check('the bot stayed at the start (server Pos within 1.5 blocks)', distance(after.position, start) <= 1.5, {
     distance: distance(after.position, start),
   });
@@ -1473,7 +1437,7 @@ async function runTotalAtWaypoint(ctx, plan) {
         {
           before: {
             1: async () => {
-              await ctx.server.command(teleport(ctx.bot, waypoint));
+              await ctx.server.command(plan.hooks.teleport);
               const state = await pollBridge(
                 ctx,
                 ({ player }) => !!player?.position && distance(player.position, waypoint) <= 1,
@@ -1558,7 +1522,6 @@ async function runTimeBudget(ctx) {
 // Bread that takes 30 s to eat: the Fabric mod gives up on consumption after 5 s, so every attempt there fails.
 export const SLOW_BREAD = 'minecraft:bread[food={nutrition:5,saturation:6,eat_seconds:30}]';
 const BREAD = 'minecraft:bread';
-const AXE = 'minecraft:iron_axe';
 // Food is lowered to this or less; automatic eating starts at 16.
 const HUNGRY = 12;
 // Fabric timing policy (ActionTiming.java, AgentController.java): consumption gives up after 5 s, automatic eating
@@ -1826,32 +1789,6 @@ async function runStuckPit(ctx, plan) {
     server: landed,
   });
   ctx.check('the session kept control (mode agent)', observed.mode === 'agent', { mode: observed.mode });
-}
-
-/** An oak-log patch five blocks west; the player holds an axe, 34 cobblestone stacks, and 58 logs in the last slot. */
-function fullInventoryPlan({ bot, lane }) {
-  const o = laneOrigin(lane);
-  const start = center(point(o, 0, STAND, 0));
-  const area = `${at(o, -8, STAND, -3)} ${at(o, 3, STAND + 3, 3)}`;
-  return {
-    origin: o,
-    points: { start },
-    held: { [AXE]: 1, [COBBLESTONE]: 34 * 64, [LOG]: 58 },
-    fixture: [
-      forceload(o, 'add'),
-      `fill ${area} air`,
-      `fill ${at(o, -6, STAND, -1)} ${at(o, -4, STAND + 1, 1)} oak_log`,
-    ],
-    // Given in this order: the axe, then 34 stacks, then the logs in the 36th main slot, six short of a stack.
-    prepare: [
-      ...resetPlayer(bot),
-      teleport(bot, start),
-      `give ${bot} ${AXE} 1`,
-      `give ${bot} ${COBBLESTONE} ${34 * 64}`,
-      `give ${bot} ${LOG} 58`,
-    ],
-    cleanup: [...resetPlayer(bot), `fill ${area} air`, killDrops(o), forceload(o, 'remove')],
-  };
 }
 
 // A wooden pickaxe lasts 59 uses; at damage 57 it breaks on the second block it mines, and that block still drops.
@@ -2280,10 +2217,7 @@ async function runCollectFullInventory(ctx, plan) {
       /Could not return to the starting point/.test(outcome.message) && gap > 2,
       { message: outcome.message, distance: gap },
     );
-  ctx.check('bridge inventory agrees with the server', sameTotals(bridgeItemTotals(state.inventory), after.totals), {
-    bridge: bridgeItemTotals(state.inventory),
-    server: after.totals,
-  });
+  bridgeAgrees(ctx, state, after.totals);
   ctx.check('the session kept control (mode agent)', state.mode === 'agent' && !!leaseId, { mode: state.mode });
   const next = await ctx.step('bridge: wait 1 under the same lease', async () => {
     try {
@@ -2395,10 +2329,7 @@ async function runToolLossCollect(ctx, plan) {
       message?.[2]?.startsWith('Could not return to the starting point') && gap > 2,
       { message: outcome.message, distance: gap },
     );
-  ctx.check('bridge inventory agrees with the server', sameTotals(bridgeItemTotals(state.inventory), after.totals), {
-    bridge: bridgeItemTotals(state.inventory),
-    server: after.totals,
-  });
+  bridgeAgrees(ctx, state, after.totals);
   ctx.check('the session kept control (mode agent)', state.mode === 'agent' && !!leaseId, { mode: state.mode });
   await ctx.sleep(5000);
   const later = await ctx.step('independent reads 5 s later', read);
@@ -2930,7 +2861,8 @@ export const scenarios = [
     lane: 33,
     title: 'The last inventory slot fills during collection: the job fails on its own and the session keeps control',
     release: [RELEASE.fullInventory],
-    plan: fullInventoryPlan,
+    // The patch cells are not read here, so they stay out of the listed reads.
+    plan: (input) => ({ ...overflowPlan(input, 'none'), reads: [] }),
     run: runCollectFullInventory,
     actions: [
       'bridge: collect oak_log 8 with an iron axe, 34 cobblestone stacks, and 58 logs (room for six more)',
@@ -3076,9 +3008,10 @@ export const scenarios = [
       const plan = storePlan(input);
       // Start toward the far side of the block so stopping in the chest-side neighbor misses the radius.
       const waypoint = { x: plan.origin.x - 2.9, y: STAND, z: plan.origin.z + 0.5 };
-      return { ...plan, points: { ...plan.points, waypoint } };
+      return { ...plan, points: { ...plan.points, waypoint }, hooks: { teleport: teleport(input.bot, waypoint) } };
     },
     run: runTotalAtWaypoint,
+    during: (plan) => [plan.hooks.teleport],
     actions: [
       'deposit 4 logs, teleport the player to the waypoint during inference, then finish and verify both criteria',
     ],
@@ -3102,8 +3035,6 @@ export const scenarios = [
   ...smeltScenarios,
   ...buildScenarios,
 ];
-
-export const scenarioIds = scenarios.map((scenario) => scenario.id);
 
 /** Resolved plan for printing and running; includes the independent read commands. */
 export function scenarioPlan(scenario, { bot }) {

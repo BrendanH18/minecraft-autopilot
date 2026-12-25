@@ -1,15 +1,12 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { EventEmitter } from 'node:events';
 import { randomUUID } from 'node:crypto';
 import { setTimeout as sleep } from 'node:timers/promises';
-import minecraftData from 'minecraft-data';
 import { Vec3 } from 'vec3';
 import { Harness } from '../src/harness.js';
 import { MineflayerDriver } from '../src/mineflayer-driver.js';
-import { normalizeAction } from '../src/protocol.js';
+import { fakeBot, registry, run } from './fake-bot.js';
 
-const registry = minecraftData('1.21.1');
 const TAKEOVER = 'Player took control.';
 const COBBLE = 'minecraft:cobblestone';
 const FULL = [[0, 0, 0, 1, 1, 1]];
@@ -37,7 +34,6 @@ function buildFixture(
     onTrip,
   } = {},
 ) {
-  const bot = new EventEmitter();
   const world = new Map(Object.entries(blocks));
   const slots = Array(36).fill(null);
   items.forEach(([name, count], index) => {
@@ -67,25 +63,16 @@ function buildFixture(
     nameAt(node.offset(0, 1, 0)) === 'air' &&
     !OPEN.has(nameAt(node.offset(0, -1, 0)) ?? 'air');
   let movements = null;
-  Object.assign(bot, {
-    registry,
+  const bot = fakeBot({
     entity: { position: start },
-    entities: {},
-    username: 'Test',
-    player: { uuid: randomUUID() },
-    game: { dimension: 'overworld' },
-    health: 20,
-    food: 20,
     heldItem: null,
     inventory: {
       items: () => slots.map((stack, index) => item(stack, 9 + index)).filter(Boolean),
-      emptySlotCount: () => slots.filter((stack) => !stack).length,
     },
     pathfinder: {
       setMovements(value) {
         movements = value;
       },
-      setGoal() {},
       goto: async (goal) => {
         log.trips.push({ x: goal.x, y: goal.y, z: goal.z });
         log.movements.push(movements);
@@ -103,7 +90,6 @@ function buildFixture(
         if (best) bot.entity.position = best.node.offset(0.5, 0, 0.5);
       },
     },
-    findBlocks: () => [],
     blockAt,
     equip: async (stack) => {
       log.equipped.push(stack.name);
@@ -133,10 +119,6 @@ function buildFixture(
     consume: async () => {
       bot.food = 20;
     },
-    clearControlStates() {},
-    deactivateItem() {},
-    stopDigging() {},
-    quit: () => bot.emit('end', 'Closed'),
   });
   const driver = new MineflayerDriver(bot, { host: 'fixture', port: 25565 }, {}, 'unused');
   driver.buildConfirmMs = 40;
@@ -149,8 +131,6 @@ function buildFixture(
   return { driver, bot, log, world, slots, count, nameAt };
 }
 
-const run = (driver, action, signal = new AbortController().signal, progress = []) =>
-  driver.execute(normalizeAction(action), { signal, onProgress: (message) => progress.push(message) });
 const build = (cells, block = 'cobblestone') => ({ type: 'build', block, cells });
 const cell = (x, y, z) => ({ x, y, z });
 const row = (...xs) => xs.map((x) => cell(x, 64, 0));
@@ -489,4 +469,12 @@ test('inspect_blocks reads the listed cells without moving, with null for an unl
     ],
   });
   assert.deepEqual([log.trips, log.clicks], [[], []]);
+});
+
+test('no build rests on a block with a block entity or a use of its own', async (t) => {
+  for (const name of ['beacon', 'spawner', 'trial_spawner', 'vault', 'suspicious_sand', 'sculk_catalyst', 'loom']) {
+    const { driver, log } = buildFixture(t, { blocks: { '2,63,0': name } });
+    await assert.rejects(run(driver, build(row(2))), /2 64 0/, name);
+    assert.deepEqual(log.clicks, [], name);
+  }
 });

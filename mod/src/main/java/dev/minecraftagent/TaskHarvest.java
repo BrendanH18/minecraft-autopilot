@@ -48,6 +48,7 @@ final class TaskHarvest {
     private CutWindow cut;
     private long approachStarted;
     private String missedPickup;
+    private final Sweep sweep = new Sweep();
 
     // The per-log limit covers walking and digging. Waiting for momentum to die
     // away still counts against the controller's overall collection deadline.
@@ -75,6 +76,25 @@ final class TaskHarvest {
             waiting = !((grounded && slow) || (still && hovering));
             hovering = still;
             return !waiting;
+        }
+    }
+
+    /** One sweep for loose drops. It ends when a new cut starts, so the next sweep gets its own time. */
+    static final class Sweep {
+        private long started;
+
+        void end() {
+            started = 0;
+        }
+
+        boolean advance(long now) {
+            if (started == 0) started = now;
+            return now - started <= 15_000_000_000L;
+        }
+
+        /** A drop from the last cut can take a moment to appear. */
+        boolean settling(long now) {
+            return now - started < 800_000_000L;
         }
     }
 
@@ -216,7 +236,7 @@ final class TaskHarvest {
         pathfinder().getCustomGoalProcess().setGoalAndPath(new GoalComposite(sides.toArray(Goal[]::new)));
     }
 
-    private void face(Vec3d hit) {
+    static void face(MinecraftClient client, Vec3d hit) {
         Vec3d delta = hit.subtract(client.player.getEyePos());
         client.player.setYaw((float) (Math.toDegrees(Math.atan2(delta.z, delta.x)) - 90));
         client.player.setPitch((float) -Math.toDegrees(Math.atan2(delta.y, Math.hypot(delta.x, delta.z))));
@@ -304,8 +324,7 @@ final class TaskHarvest {
 
     // After the last cut, collect any drops that bounced into a space cleared later. Never break an extra log.
     private boolean gatherRemaining(long now) {
-        if (cleanupStarted == 0) cleanupStarted = now;
-        if (now - cleanupStarted > 15_000_000_000L) return false;
+        if (!sweep.advance(now)) return false;
         if (walking != null
                 && now - approachStarted > 2_000_000_000L
                 && !pathfinder().getCustomGoalProcess().isActive()
@@ -325,7 +344,7 @@ final class TaskHarvest {
                 .filter(cell -> !failedPickups.contains(cell))
                 .findFirst()
                 .orElse(null);
-        if (next == null) return now - cleanupStarted < 800_000_000L;
+        if (next == null) return sweep.settling(now);
         if (!next.equals(walking)) {
             walking = next;
             approachStarted = now;
@@ -333,8 +352,6 @@ final class TaskHarvest {
         }
         return true;
     }
-
-    private long cleanupStarted;
 
     String exhaustionMessage() {
         if (attempts < quota) return "No more reachable oak logs in the selected plot.";
@@ -354,6 +371,7 @@ final class TaskHarvest {
             if (target == null) return attempts > 0 && gatherRemaining(now);
             // A pickup walk can expose the log we were standing on.
             if (walking != null) stop();
+            sweep.end();
             cut = new CutWindow(now);
         }
         if (!eligible(target)) {
@@ -402,7 +420,7 @@ final class TaskHarvest {
             if (attempts == 0) rememberLooseLogs();
             held = have;
         }
-        face(hit.getPos());
+        face(client, hit.getPos());
         client.interactionManager.updateBlockBreakingProgress(target, hit.getSide());
         client.player.swingHand(Hand.MAIN_HAND);
         if (!client.world.getBlockState(target).isOf(Blocks.OAK_LOG)) {

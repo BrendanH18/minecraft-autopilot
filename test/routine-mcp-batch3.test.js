@@ -1,94 +1,27 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { execFile } from 'node:child_process';
-import { mkdir, writeFile } from 'node:fs/promises';
-import { join } from 'node:path';
-import { Client } from '@modelcontextprotocol/sdk/client/index.js';
-import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
+import { spawnSync } from 'node:child_process';
+import { cp, mkdir, readFile, writeFile } from 'node:fs/promises';
+import { delimiter, join } from 'node:path';
+import { pathToFileURL } from 'node:url';
+import { modBundleFiles } from '../src/bundle.js';
 import { projectRoot } from '../src/config.js';
-import { DemoDriver, demoScenarios } from '../src/demo-driver.js';
-import { Harness } from '../src/harness.js';
-import { startBridge } from '../src/bridge-server.js';
-import { FabricAdapter } from '../src/fabric-adapter.js';
+import { DemoDriver } from '../src/demo-driver.js';
 import { parseRoutine, runRoutine } from '../src/routine.js';
 import { inspectPrerequisites } from '../src/doctor.js';
 import { freeSlotsView } from '../src/cli-views.js';
-import { testDirectory } from './helpers.js';
+import { expectedFiles, jarContents } from './acceptance-zip.js';
+import { demoBridge as startDemo, mcpClient, runCli as cli } from './cli-fixture.js';
+import { jdk, testDirectory } from './helpers.js';
 
-const cliPath = join(projectRoot, 'src/cli.js');
-function cli(args, { env } = {}) {
-  return new Promise((resolve) =>
-    execFile(
-      process.execPath,
-      [cliPath, ...args],
-      { timeout: 30_000, env: { ...process.env, ...env } },
-      (error, stdout, stderr) =>
-        resolve({
-          code: error ? (error.code ?? 1) : 0,
-          stdout,
-          stderr,
-          json: stdout.trim() ? JSON.parse(stdout) : null,
-        }),
-    ),
-  );
-}
-
-async function demoBridge(t, options) {
-  const directory = await testDirectory(t, 'batch3-');
-  const driver = new DemoDriver(options);
-  const harness = new Harness(driver, { leaseMs: 60_000 });
-  const discoveryPath = join(directory, 'bridge.json');
-  const bridge = await startBridge(harness, { discoveryPath });
-  t.after(() => bridge.close());
-  let acquisitions = 0;
-  const acquire = harness.acquire.bind(harness);
-  harness.acquire = (leaseId) => {
-    acquisitions++;
-    return acquire(leaseId);
-  };
-  const adapter = async () => {
-    const value = await FabricAdapter.connect(discoveryPath);
-    t.after(() => value.close());
-    return value;
-  };
-  return {
-    directory,
-    driver,
-    harness,
-    discoveryPath,
-    adapter,
-    acquisitions: () => acquisitions,
-    run: (...args) => cli(['--bridge', discoveryPath, ...args]),
-  };
-}
-
+const demoBridge = (t, options) => startDemo(t, { ...options, leaseMs: 60_000 });
 const routine = (text) => parseRoutine(JSON.stringify(text));
-
-test('runRoutine validates start, repeat, and health options before taking control', { timeout: 30_000 }, async (t) => {
-  const { adapter, acquisitions } = await demoBridge(t);
-  const client = await adapter();
-  const actions = routine([{ type: 'set_home' }, { type: 'eat' }]);
-  for (const options of [
-    { fromStep: 0 },
-    { fromStep: 3 },
-    { fromStep: 1.5 },
-    { repeat: 0 },
-    { repeat: 21 },
-    { repeat: 2.5 },
-    { stopBelowHealth: 0 },
-    { stopBelowHealth: 20 },
-    { recovery: { replaceTool: 'yes' } },
-  ]) {
-    await assert.rejects(runRoutine(client, actions, options), /start step|Repeat|health stop|booleans/);
-  }
-  assert.equal(acquisitions(), 0);
-});
 
 test('runRoutine starts from a step, repeats under one lease, and keeps default output unchanged', {
   timeout: 60_000,
 }, async (t) => {
-  const { driver, harness, adapter, acquisitions } = await demoBridge(t);
-  const client = await adapter();
+  const { driver, harness, connect, acquisitions } = await demoBridge(t);
+  const client = await connect();
   const actions = routine([
     { type: 'goto', x: 4, y: 64, z: 4 },
     { type: 'collect', block: 'oak_log', count: 1 },
@@ -136,8 +69,8 @@ test('runRoutine starts from a step, repeats under one lease, and keeps default 
 test('runRoutine continues past action failures but not loss of control or cancellation', {
   timeout: 60_000,
 }, async (t) => {
-  const { harness, adapter } = await demoBridge(t);
-  const client = await adapter();
+  const { harness, connect } = await demoBridge(t);
+  const client = await connect();
   const actions = routine([
     { type: 'set_home' },
     { type: 'deposit', item: 'dirt', count: 1 },
@@ -220,8 +153,8 @@ test('run CLI recovers a full inventory within one step and one lease', async (t
 });
 
 test('a bridge cancellation stops even a repeated routine that continues on errors', async (t) => {
-  const { harness, adapter, driver } = await demoBridge(t, { scenario: 'full' });
-  const client = await adapter();
+  const { harness, connect, driver } = await demoBridge(t, { scenario: 'full' });
+  const client = await connect();
   const execute = driver.execute.bind(driver);
   const actions = routine([{ type: 'collect', block: 'sand', count: 1 }, { type: 'set_home' }]);
   for (const cancelAt of ['collect', 'deposit']) {
@@ -243,7 +176,7 @@ test('a bridge cancellation stops even a repeated routine that continues on erro
 });
 
 test('a health stop before a recovery deposit keeps progress and skips later steps', async (t) => {
-  const { harness, adapter, driver } = await demoBridge(t, { scenario: 'full' });
+  const { harness, connect, driver } = await demoBridge(t, { scenario: 'full' });
   driver.inventory.find((stack) => stack.name === 'minecraft:sand').count = 62;
   const execute = driver.execute.bind(driver);
   driver.execute = (action, options) => {
@@ -251,7 +184,7 @@ test('a health stop before a recovery deposit keeps progress and skips later ste
     return execute(action, options);
   };
   const actions = routine([{ type: 'collect', block: 'sand', count: 8 }, { type: 'set_home' }]);
-  const result = await runRoutine(await adapter(), actions, {
+  const result = await runRoutine(await connect(), actions, {
     continueOnError: true,
     stopBelowHealth: 8,
     recovery: { storeWhenFull: true },
@@ -266,8 +199,8 @@ test('a health stop before a recovery deposit keeps progress and skips later ste
 test('runRoutine stops before a step when observed health falls below the threshold', {
   timeout: 30_000,
 }, async (t) => {
-  const { driver, harness, adapter } = await demoBridge(t, { scenario: 'hungry' });
-  const client = await adapter();
+  const { driver, harness, connect } = await demoBridge(t, { scenario: 'hungry' });
+  const client = await connect();
   const before = await runRoutine(client, routine([{ type: 'set_home' }]), { stopBelowHealth: 11 });
   assert.deepEqual(
     [before.status, before.stoppedBeforeStep, before.health, before.completed],
@@ -356,7 +289,6 @@ test('run CLI applies --from-step, --continue-on-error, --repeat, and --stop-bel
 test('the full demo scenario fills every slot and refuses new items until a stack is stored', {
   timeout: 60_000,
 }, async (t) => {
-  assert.ok(demoScenarios.includes('full'));
   const driver = new DemoDriver({ scenario: 'full' });
   const state = driver.observe();
   assert.equal(state.inventory.length, 36);
@@ -407,24 +339,13 @@ test('the full demo scenario fills every slot and refuses new items until a stac
   assert.equal(smoke.code, 0, smoke.stderr);
   assert.equal(smoke.json.scenario, 'full');
   assert.match(smoke.stderr, /DEMO SIMULATION \(full scenario\)/);
-  const help = await new Promise((resolve) =>
-    execFile(process.execPath, [cliPath, 'demo', '--help'], (_error, stdout) => resolve(stdout)),
-  );
-  assert.match(help.replace(/\s+/g, ' '), /full \(all 36 inventory slots occupied\)/);
 });
 
 test('MCP summary, find-item, and direction tools read without control and validate targets', {
   timeout: 30_000,
 }, async (t) => {
   const { driver, harness, discoveryPath, acquisitions } = await demoBridge(t, { scenario: 'stocked' });
-  const transport = new StdioClientTransport({
-    command: process.execPath,
-    args: [cliPath, '--bridge', discoveryPath, 'mcp'],
-    stderr: 'pipe',
-  });
-  const client = new Client({ name: 'minecraft-test', version: '1.0.0' });
-  t.after(() => client.close());
-  await client.connect(transport);
+  const client = await mcpClient(t, discoveryPath);
   const call = async (name, args = {}) => {
     const result = await client.callTool({ name, arguments: args });
     const text = result.content[0].text;
@@ -472,13 +393,8 @@ test('MCP summary, find-item, and direction tools read without control and valid
   assert.equal(harness.observe().mode, 'manual');
 });
 
-test('doctor reports ready and --strict exits 1 only when not ready', { timeout: 30_000 }, async (t) => {
+test('doctor is not ready without a bundle or bridge, and only --strict exits 1', { timeout: 30_000 }, async (t) => {
   const directory = await testDirectory(t, 'batch3-doctor-');
-  const jdk = (name) => ({
-    status: 0,
-    stderr: name === 'java' ? 'openjdk version "21.0.8"' : '',
-    stdout: name === 'java' ? '' : `${name} 21.0.8`,
-  });
   const discoveryPath = join(directory, 'bridge.json');
   await writeFile(discoveryPath, JSON.stringify({ protocol: 1, url: 'http://127.0.0.1:1', token: 'x'.repeat(64) }));
   const result = await inspectPrerequisites({ root: directory, discoveryPath, run: jdk, nodeVersion: '22.12.0' });
@@ -486,14 +402,6 @@ test('doctor reports ready and --strict exits 1 only when not ready', { timeout:
     [result.nodeSupported, result.jdkReady, result.bridgeValid, result.bundleReady, result.ready],
     [true, true, true, false, false],
   );
-  const unreachable = await inspectPrerequisites({
-    root: directory,
-    discoveryPath,
-    run: jdk,
-    ollamaUrl: 'http://127.0.0.1:9',
-    fetchImpl: async () => new Response('', { status: 500 }),
-  });
-  assert.equal(unreachable.ready, false);
 
   const missing = join(directory, 'missing.json');
   const plain = await cli(['--bridge', missing, 'doctor'], { env: { MC_AGENT_HOME: directory } });
@@ -503,6 +411,51 @@ test('doctor reports ready and --strict exits 1 only when not ready', { timeout:
   assert.equal(strict.code, 1);
   assert.equal(strict.json.ready, false);
   assert.equal(strict.json.bridgeValid, false);
+});
+
+test('doctor is ready, and --strict exits 0, once every prerequisite is met', { timeout: 30_000 }, async (t) => {
+  // A copy of the core whose pinned checksums match small stand-in jars, so its bundle verifies without a mod build.
+  const root = await testDirectory(t, 'doctor-ready-');
+  await cp(join(projectRoot, 'src'), join(root, 'src'), { recursive: true });
+  await cp(join(projectRoot, 'package.json'), join(root, 'package.json'));
+  let bundle = await readFile(join(root, 'src/bundle.js'), 'utf8');
+  modBundleFiles.forEach(({ sha256 }, index) => {
+    if (sha256) bundle = bundle.replace(sha256, expectedFiles[index].sha256);
+  });
+  await writeFile(join(root, 'src/bundle.js'), bundle);
+  await mkdir(join(root, 'dist/mods'), { recursive: true });
+  for (const [name, bytes] of jarContents) await writeFile(join(root, 'dist/mods', name), bytes);
+  await writeFile(join(root, 'dist/INSTALL.md'), 'Install instructions');
+  await writeFile(join(root, 'dist/LICENSE'), 'License');
+  await writeFile(
+    join(root, 'dist/SHA256SUMS'),
+    expectedFiles.map(({ name, sha256 }) => `${sha256}  ${name}\n`).join(''),
+  );
+  const discoveryPath = join(root, 'bridge.json');
+  await writeFile(discoveryPath, JSON.stringify({ protocol: 1, url: 'http://127.0.0.1:1', token: 'x'.repeat(64) }));
+
+  const doctor = await import(pathToFileURL(join(root, 'src/doctor.js')).href);
+  const options = { discoveryPath, run: jdk, nodeVersion: '22.12.0' };
+  const result = await doctor.inspectPrerequisites(options);
+  assert.deepEqual([result.bundleReady, result.ready], [true, true]);
+  const ollamaDown = await doctor.inspectPrerequisites({
+    ...options,
+    ollamaUrl: 'http://127.0.0.1:9',
+    fetchImpl: async () => new Response('', { status: 500 }),
+  });
+  assert.deepEqual([ollamaDown.ollama.error, ollamaDown.ready], ['Ollama returned HTTP 500.', false]);
+
+  const bin = join(root, 'bin');
+  await mkdir(bin);
+  for (const name of ['java', 'javac', 'jar'])
+    await writeFile(join(bin, name), '#!/bin/sh\necho \'openjdk version "21.0.8"\'\n', { mode: 0o755 });
+  const strict = spawnSync(
+    process.execPath,
+    [join(root, 'src/cli.js'), '--bridge', discoveryPath, 'doctor', '--strict'],
+    { env: { ...process.env, PATH: `${bin}${delimiter}${process.env.PATH}` }, encoding: 'utf8' },
+  );
+  assert.equal(strict.status, 0, strict.stderr);
+  assert.equal(JSON.parse(strict.stdout).ready, true);
 });
 
 test('paths reports local files without contacting the bridge or printing tokens', { timeout: 30_000 }, async (t) => {

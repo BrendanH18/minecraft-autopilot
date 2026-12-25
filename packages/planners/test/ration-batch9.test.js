@@ -1,9 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
-import { fileURLToPath } from 'node:url';
-import { Command } from 'commander';
-import { rationCalculation, RATION_COMMANDS, registerRationTools } from '../src/ration-tools.js';
+import { rationCalculation, registerRationTools } from '../src/ration-tools.js';
+import { testResourceCalculator } from './calculator-suite.js';
 const cases = [
   [
     'trip',
@@ -237,116 +235,7 @@ const cases = [
     },
   ],
 ];
-const specs = {
-  trip: ['N', 'N', 'N'],
-  phases: ['L', 'L', 'N'],
-  portions: ['N', 'P'],
-  endurance: ['N', 'P', 'N'],
-  'return-budget': ['N', 'N', 'N', 'N'],
-  turnaround: ['N', 'P', 'P', 'N'],
-  party: ['N', 'L', 'N'],
-  'share-stock': ['N', 'J', 'P'],
-  refill: ['N', 'N', 'P'],
-  checkpoint: ['N', 'N', 'N', 'N'],
-  checkpoints: ['N', 'L', 'N', 'N'],
-  activity: ['N', 'N', 'P', 'N'],
-  uncertainty: ['N', 'N', 'N', 'N'],
-  delay: ['N', 'N', 'N'],
-  loss: ['N', 'R', 'P'],
-  'cache-leg': ['L', 'L', 'N'],
-  'refill-interval': ['N', 'P', 'N'],
-  'refill-count': ['N', 'P', 'P', 'N'],
-  loadout: ['C', 'W', 'C'],
-  density: ['W', 'C'],
-  'portion-plan': ['N', 'J', 'N'],
-  'meal-clock': ['N', 'P', 'N'],
-  'resupply-gap': ['N', 'N', 'N'],
-  'escape-reserve': ['N', 'P', 'N', 'N'],
-  'actual-rate': ['N', 'N', 'P'],
-};
-for (const [name, args, expected] of cases)
-  test(`ration ${name} has a hand-calculated result`, () => {
-    const result = rationCalculation(name, args);
-    for (const [key, value] of Object.entries(expected)) {
-      if (typeof value === 'number')
-        assert.ok(Math.abs(result[key] - value) < 1e-8, `${key}: ${result[key]} != ${value}`);
-      else assert.deepEqual(result[key], value);
-    }
-    assert.match(result.note, /Offline/);
-    assert.throws(() => rationCalculation(name, []));
-    for (let position = 0; position < args.length; position++)
-      for (const invalid of ['NaN', '', -1, Infinity, 1000001, null, false]) {
-        assert.throws(() =>
-          rationCalculation(
-            name,
-            args.map((v, i) => (i === position ? invalid : v)),
-          ),
-        );
-      }
-  });
-test('ration integer, ratio, list, and allocation limits', () => {
-  for (const [name, args] of cases)
-    specs[name].forEach((kind, position) => {
-      const bad =
-        kind === 'I' || kind === 'J'
-          ? 1.5
-          : kind === 'R'
-            ? 1.1
-            : kind === 'L' || kind === 'W' || kind === 'C'
-              ? Array(1001).fill('1').join(',')
-              : null;
-      if (bad !== null)
-        assert.throws(() =>
-          rationCalculation(
-            name,
-            args.map((v, i) => (i === position ? bad : v)),
-          ),
-        );
-      if (kind === 'P' || kind === 'J')
-        assert.throws(() =>
-          rationCalculation(
-            name,
-            args.map((v, i) => (i === position ? 0 : v)),
-          ),
-        );
-    });
-});
-test('ration real CLI executes every documented command', () => {
-  const cli = fileURLToPath(new URL('../../../src/cli.js', import.meta.url));
-  for (const [name, args, expected] of cases) {
-    const result = JSON.parse(
-      execFileSync(process.execPath, [cli, 'ration', name, ...args.map(String)], { encoding: 'utf8', timeout: 15000 }),
-    );
-    for (const [key, value] of Object.entries(expected)) {
-      if (typeof value === 'number') assert.ok(Math.abs(result[key] - value) < 1e-8);
-      else assert.deepEqual(result[key], value);
-    }
-  }
-});
-test('ration registration and argument validation', async () => {
-  assert.equal(RATION_COMMANDS.length, 25);
-  assert.equal(new Set(RATION_COMMANDS.map(([s]) => s.split(' ')[0])).size, 25);
-  const program = new Command().exitOverride();
-  let printed;
-  registerRationTools(program, {
-    print: (value) => {
-      printed = value;
-    },
-  });
-  const [name, args, expected] = cases[0];
-  await program.parseAsync(['node', 'test', 'ration', name, ...args.map(String)]);
-  for (const [key, value] of Object.entries(expected)) assert.deepEqual(printed[key], value);
-  assert.throws(() => rationCalculation('unknown'));
-  assert.throws(() => rationCalculation('toString'));
-  assert.throws(() => rationCalculation(name, [...args, 1]));
-  for (const invalid of ['', ' ', -1, Infinity, 1000001, null, false])
-    assert.throws(() =>
-      rationCalculation(
-        name,
-        args.map((v, i) => (i ? v : invalid)),
-      ),
-    );
-});
+testResourceCalculator('ration', rationCalculation, registerRationTools, cases);
 test('ration keeps exhausted supply visible and rejects unusable refill capacity', () => {
   assert.equal(rationCalculation('checkpoint', [10, 20, 2, 0]).remaining, -30);
   assert.equal(rationCalculation('turnaround', [10, 2, 3, 20]).outboundMinutes, 0);

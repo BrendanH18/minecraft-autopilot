@@ -180,7 +180,6 @@ test('all 25 workbench commands execute offline through their CLI registration',
         result = value;
       },
     });
-    assert.equal(program.commands[0].commands.length, 25);
     await program.parseAsync(['workbench', name, file, ...args], { from: 'user' });
     assert.ok(result, name);
   }

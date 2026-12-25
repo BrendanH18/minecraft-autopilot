@@ -44,5 +44,3 @@ mc-agent journal lines session.jsonl 10 25
 ## Evidence and limits
 
 Nonblank lines without a JSON object containing a string `event` appear in `invalid-lines`; blank lines still count toward physical line numbers. A start event begins a new run. A finish closes it, and the next valid event starts another run segment. Pre-start records form their own segment. Run selection is explicit and 1-based; head, tail, step, and line arguments must be positive integers up to 1,000,000. Search is literal, case-sensitive JSON text, not a regular expression. Missing goals/models/criteria and invalid timestamps remain null or explicitly unrecorded. Unknown event names remain visible.
-
-Inter-event and decision-to-outcome gaps include unrecorded work and do not measure model inference latency. Clock regressions are reported separately; negative response delays stay unknown. Reports describe recorded evidence and cannot establish current world state or its causes.

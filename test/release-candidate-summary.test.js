@@ -1,13 +1,12 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { mkdir, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import test from 'node:test';
+import { testDirectory } from './helpers.js';
 
 test('candidate workflow summary publishes a checksum only after successful review and upload', async (t) => {
-  const dir = await mkdtemp(join(tmpdir(), 'candidate-summary-'));
-  t.after(() => rm(dir, { recursive: true, force: true }));
+  const dir = await testDirectory(t, 'candidate-summary-');
   const commit = 'a'.repeat(40);
   const hash = 'b'.repeat(64);
   const results = { fast: { complete: true }, takeover: { complete: true }, recovery: { complete: true } };

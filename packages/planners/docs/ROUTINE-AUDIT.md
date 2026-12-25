@@ -15,7 +15,7 @@ using `mc-agent run`.
 
 | # | Command after `audit` | Result and limits |
 | --- | --- | --- |
-| 1 | `allowlist FILE TYPES...` | Actions outside the supplied action types. Types must be existing protocol types; provide 1–8 entries. |
+| 1 | `allowlist FILE TYPES...` | Actions outside the supplied action types. Types must be existing protocol types; provide one or more. |
 | 2 | `collect-ceiling FILE COUNT` | Collection steps requesting more than COUNT (integer 1–64). |
 | 3 | `wait-ceiling FILE SECONDS` | Waits longer than SECONDS (1–3600, decimals allowed). |
 | 4 | `deposit-ceiling FILE COUNT` | Deposits exceeding COUNT (integer 1–2304), plus every deposit-all step because its count is unknown. |
@@ -27,7 +27,7 @@ using `mc-agent run`.
 | 10 | `home-overwrites FILE` | Each `set_home` after the first and the earlier routine definition it replaces, assuming successful execution. The first may also overwrite a pre-existing home. |
 | 11 | `storage-check-gaps FILE` | Each deposit's preceding explicit `inspect_storage` step and intervening step count. This is an order report, not proof of current storage or backend refresh behavior. |
 | 12 | `wait-budget FILE SECONDS` | Total explicit waits against a budget (0–360000), remaining allowance, and wait steps that exceed it. Other action time is excluded. |
-| 13 | `item-spans FILE` | First/last step, use count, and inclusive span for each collect/deposit item. |
+| 13 | `item-spans FILE` | First/last step, use count, and inclusive span for each item, across every action that names it. |
 | 14 | `return-tail FILE` | Final `home` position, whether it ends the routine, and all trailing actions. A home action is only a requested return. |
 | 15 | `execution-sections FILE SIZE` | Fixed-size sections (integer SIZE 1–100), with step bounds, waits, and requested collection totals. |
 | 16 | `split-collect FILE COUNT` | Split each collection into quotas at most COUNT (integer 1–64), preserving requested totals and order. |

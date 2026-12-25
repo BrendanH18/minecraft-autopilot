@@ -1,3 +1,4 @@
+import { difference } from './resource-rounding.js';
 import { checked, demand, read, same, sum } from './resource-inputs.js';
 // Pure offline calculations. All quantities and rates are supplied by the caller.
 
@@ -178,7 +179,7 @@ export function tradeplanCalculation(command, args = []) {
     }
     case 'commission': {
       const [a, b, c] = values;
-      result = { fee: a * b + c, net: a - a * b - c };
+      result = { fee: a * b + c, net: difference(a, a * b + c) === 0 ? 0 : a - a * b - c };
       break;
     }
     case 'price-ceiling': {

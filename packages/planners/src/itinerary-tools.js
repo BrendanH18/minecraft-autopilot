@@ -1,21 +1,13 @@
-import { navNumber, navPoint } from './navigation.js';
+import { axes, distance, navPoint, route, within } from './navigation.js';
+import { ledgerNumber } from './ledger-tools.js';
+import { budgetFits, fitCeil } from './resource-rounding.js';
+import { registerCommandTable } from './command-table.js';
 
 const NOTE =
   'Offline straight-line route estimates. No movement, pathfinding, terrain, dimension transfer, or hazard checks. Reordering stops can change task meaning; review plans before use.';
-const axes = ['x', 'y', 'z'];
-const distance = (a, b) => Math.hypot(...axes.map((k) => b[k] - a[k]));
 const length = (ps) => ps.slice(1).reduce((n, p, i) => n + distance(ps[i], p), 0);
-function number(v, min = 0, max = 1e9, integer = false) {
-  const n = navNumber(v);
-  if (n < min || n > max || (integer && !Number.isSafeInteger(n)))
-    throw new Error(`Use ${integer ? 'an integer' : 'a number'} from ${min} to ${max}.`);
-  return n;
-}
+const number = (v, min = 0, max = 1e9, integer = false) => ledgerNumber(v, min, max, integer);
 const positive = (v) => number(v, 0.000001);
-function route(values) {
-  if (values.length < 2 || values.length > 50) throw new Error('Give 2 to 50 route points as x,y,z.');
-  return values.map(navPoint);
-}
 function legs(ps) {
   let cumulative = 0;
   return ps.slice(1).map((p, i) => {
@@ -27,8 +19,8 @@ function legs(ps) {
 function turn(a, b, c) {
   const u = { x: b.x - a.x, z: b.z - a.z },
     v = { x: c.x - b.x, z: c.z - b.z };
-  const divisor = Math.hypot(u.x, u.z) * Math.hypot(v.x, v.z);
-  return divisor ? (Math.acos(Math.max(-1, Math.min(1, (u.x * v.x + u.z * v.z) / divisor))) * 180) / Math.PI : null;
+  if (!Math.hypot(u.x, u.z) || !Math.hypot(v.x, v.z)) return null;
+  return (Math.atan2(Math.abs(u.x * v.z - u.z * v.x), u.x * v.x + u.z * v.z) * 180) / Math.PI;
 }
 
 export const ITINERARY_COMMANDS = [
@@ -106,7 +98,10 @@ export function itineraryCalculation(command, args = []) {
         seconds: stops.at(-1).departureSeconds,
         ...(budget === null
           ? {}
-          : { budget, firstOverBudget: stops.find((l) => l.departureSeconds > budget)?.leg ?? null }),
+          : {
+              budget,
+              firstOverBudget: stops.find((l) => !within(l.departureSeconds * speed, budget * speed, ps))?.leg ?? null,
+            }),
       };
       break;
     }
@@ -116,13 +111,13 @@ export function itineraryCalculation(command, args = []) {
       const stages = [];
       let current = null;
       for (const l of legs(ps)) {
-        if (!current || current.distance + l.distance > maximum) {
+        if (!current || !within(current.distance + l.distance, maximum, ps)) {
           current = { firstLeg: l.leg, lastLeg: l.leg, distance: 0, overLimit: false };
           stages.push(current);
         }
         current.lastLeg = l.leg;
         current.distance += l.distance;
-        current.overLimit = current.distance > maximum;
+        current.overLimit = !within(current.distance, maximum, ps);
       }
       result = { stages };
       break;
@@ -132,12 +127,12 @@ export function itineraryCalculation(command, args = []) {
       read(1);
       const ls = legs(ps),
         total = length(ps),
-        count = Math.ceil(total / spacing);
+        count = fitCeil(total / spacing, (n) => within(total, n * spacing, ps));
       if (count > 999) throw new Error('Sampling is limited to 1000 points; increase spacing.');
       const samples = [{ distance: 0, point: ps[0] }];
       let index = 0;
       for (let i = 1; i <= count; i++) {
-        const d = Math.min(i * spacing, total);
+        const d = i === count ? total : i * spacing;
         while (index < ls.length - 1 && ls[index].cumulative < d) index++;
         const l = ls[index],
           t = l.distance ? (d - (l.cumulative - l.distance)) / l.distance : 0;
@@ -155,7 +150,7 @@ export function itineraryCalculation(command, args = []) {
       let lastDistance = 0;
       const stops = [{ stop: 1, point: ps[0], cumulative: 0 }];
       for (const l of legs(ps))
-        if (l.cumulative - lastDistance >= threshold || l.leg === ps.length - 1) {
+        if (within(threshold, l.cumulative - lastDistance, ps) || l.leg === ps.length - 1) {
           stops.push({ stop: l.leg + 1, point: l.to, cumulative: l.cumulative });
           lastDistance = l.cumulative;
         }
@@ -293,13 +288,14 @@ export function itineraryCalculation(command, args = []) {
       result = {
         stops: legs(ps).map((l) => {
           const returnDistance = distance(l.to, ps[0]),
-            seconds = (l.cumulative + returnDistance) / speed;
+            seconds = (l.cumulative + returnDistance) / speed,
+            withinBudget = within(l.cumulative + returnDistance, budget * speed, ps);
           return {
             stop: l.leg + 1,
             returnDistance,
             seconds,
-            remainingSeconds: budget - seconds,
-            withinBudget: seconds <= budget,
+            remainingSeconds: withinBudget ? Math.max(0, budget - seconds) : budget - seconds,
+            withinBudget,
           };
         }),
       };
@@ -310,7 +306,9 @@ export function itineraryCalculation(command, args = []) {
       const maximum = number(args[0]);
       read(1);
       result = {
-        violations: legs(ps).filter((l) => (command === 'leg-limit' ? l.distance : l.to.y - l.from.y) > maximum),
+        violations: legs(ps).filter(
+          (l) => !within(command === 'leg-limit' ? l.distance : l.to.y - l.from.y, maximum, [l.from, l.to]),
+        ),
         maximum,
       };
       break;
@@ -320,7 +318,7 @@ export function itineraryCalculation(command, args = []) {
       read(1);
       const turns = ps.slice(1, -1).map((p, i) => ({ stop: i + 2, degrees: turn(ps[i], p, ps[i + 2]) }));
       result = {
-        violations: turns.filter((t) => t.degrees !== null && t.degrees > maximum),
+        violations: turns.filter((t) => t.degrees !== null && !budgetFits(t.degrees + 180, maximum + 180)),
         unknownStops: turns.filter((t) => t.degrees === null).map((t) => t.stop),
       };
       break;
@@ -331,14 +329,16 @@ export function itineraryCalculation(command, args = []) {
       read(2);
       const ls = legs(ps),
         slowest = ls.reduce((a, b) => (b.distance > a.distance ? b : a)),
-        travelSeconds = length(ps) / speed,
-        dwellSeconds = ls.length * dwell;
+        total = length(ps),
+        travelSeconds = total / speed,
+        dwellSeconds = ls.length * dwell,
+        equal = within(total, dwellSeconds * speed, ps) && within(dwellSeconds * speed, total, ps);
       result = {
         slowestLeg: slowest.leg,
         slowestTravelSeconds: slowest.distance / speed,
         travelSeconds,
         dwellSeconds,
-        dominant: travelSeconds === dwellSeconds ? 'equal' : travelSeconds > dwellSeconds ? 'travel' : 'dwell',
+        dominant: equal ? 'equal' : travelSeconds > dwellSeconds ? 'travel' : 'dwell',
       };
       break;
     }
@@ -348,7 +348,7 @@ export function itineraryCalculation(command, args = []) {
       break;
     case 'hub':
     case 'rendezvous': {
-      const speed = command === 'rendezvous' ? positive(args[0]) : 1;
+      const speed = command === 'rendezvous' ? positive(args[0]) : null;
       read(command === 'rendezvous' ? 1 : 0);
       const candidates = ps.map((point, i) => {
         const ds = ps.map((p) => distance(point, p));
@@ -356,7 +356,9 @@ export function itineraryCalculation(command, args = []) {
           stop: i + 1,
           point,
           farthestDistance: Math.max(...ds),
-          totalSeconds: ds.reduce((n, d) => n + d / speed, 0),
+          ...(speed === null
+            ? { totalDistance: ds.reduce((n, d) => n + d, 0) }
+            : { totalSeconds: ds.reduce((n, d) => n + d / speed, 0) }),
         };
       });
       const key = command === 'hub' ? 'farthestDistance' : 'totalSeconds';
@@ -373,10 +375,6 @@ export function registerItineraryTools(program, { print }) {
   const group = program
     .command('itinerary')
     .description('Offline multi-stop planning, scheduling, and route alternatives.');
-  for (const [signature, description] of ITINERARY_COMMANDS)
-    group
-      .command(signature)
-      .description(description)
-      .action((...values) => print(itineraryCalculation(signature.split(' ')[0], values.slice(0, -2).flat())));
+  registerCommandTable(group, ITINERARY_COMMANDS, (name, args) => print(itineraryCalculation(name, args.flat())));
   return group;
 }

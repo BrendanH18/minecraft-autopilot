@@ -2,7 +2,6 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { calculateOffline } from '../src/offline-kit.js';
 import { textileGroup } from '../src/planning-textiles.js';
-import { testStudyWorkflows } from './planning-study-workflow-checks.js';
 
 const cases = [
   ['stripe-layout', [5, 2, '2,6', '2,1'], [2, 2, 6, 2, 2, 2, 2, 6, 2, 2]],
@@ -78,8 +77,7 @@ const cases = [
 
 const run = (name, ...args) => calculateOffline(textileGroup, name, args).result;
 
-test('textile has exactly 25 distinct fixture-covered planners', () => {
-  assert.equal(new Set(cases.map(([name]) => name)).size, 25);
+test('textile fixtures cover every planner in catalog order', () => {
   assert.deepEqual(
     textileGroup.commands.map(({ signature }) => signature.split(' ')[0]),
     cases.map(([name]) => name),
@@ -87,7 +85,6 @@ test('textile has exactly 25 distinct fixture-covered planners', () => {
 });
 
 for (const [name, args, expected] of cases) {
-  testStudyWorkflows(textileGroup.name, name, args, expected);
   test(`textile ${name}`, () => assert.deepEqual(run(name, ...args), expected));
 }
 

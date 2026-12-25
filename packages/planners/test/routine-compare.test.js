@@ -1,19 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { COMPARE_ROUTINES_COMMANDS, compareRoutines } from '../src/routine-compare.js';
-import { beforeRoutine, afterRoutine, compareFixtures } from './routine-batch8-fixtures.js';
-
-test('all 25 routine comparisons have independent expected results and preserve inputs', () => {
-  assert.equal(COMPARE_ROUTINES_COMMANDS.length, 25);
-  assert.equal(Object.keys(compareFixtures).length, 25);
-  const original = JSON.stringify([beforeRoutine, afterRoutine]);
-  for (const [signature] of COMPARE_ROUTINES_COMMANDS) {
-    const name = signature.split(' ')[0],
-      [args, verify] = compareFixtures[name];
-    verify(compareRoutines(beforeRoutine, afterRoutine, name, ...args));
-  }
-  assert.equal(JSON.stringify([beforeRoutine, afterRoutine]), original);
-});
+import { compareRoutines } from '../src/routine-compare.js';
+import { beforeRoutine, afterRoutine } from './routine-batch8-fixtures.js';
 
 test('canonical normalization, multiplicity, suffixes, and insertion alignment', () => {
   const a = [

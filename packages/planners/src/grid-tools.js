@@ -1,4 +1,5 @@
 import { numeric, positive, count, sequence, checked } from './spatial-inputs.js';
+import { differenceFits, fitFloor } from './resource-rounding.js';
 
 const NOTE =
   'Offline coordinate arithmetic. Negative coordinates use floor division. Blocks and chunk indices are integers; next-boundary and custom lattice calculations use continuous coordinates. Does not read world files or load chunks.';
@@ -162,8 +163,10 @@ export function gridCalculation(command, args = []) {
     }
     case 'cell-center': {
       const s = positive(a[1]),
-        o = numeric(a[2]);
-      result = o + (Math.floor((numeric(a[0]) - o) / s) + 0.5) * s;
+        o = numeric(a[2]),
+        x = numeric(a[0]);
+      // Doubling x keeps the comparison scale from cancelling a negative coordinate.
+      result = o + (fitFloor((x - o) / s, (n) => differenceFits(o + n * s, x, o, 2 * x)) + 0.5) * s;
       break;
     }
     case 'chunk-neighbors': {

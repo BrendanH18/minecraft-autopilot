@@ -22,29 +22,17 @@ def _read_data(pack, folder):
 
 
 def _vanilla_id(location):
-    namespace, separator, path = location.partition(":")
-    if not separator:
-        return namespace
-    if namespace != "minecraft":
-        raise ValueError(f"Unexpected non-vanilla ID {location!r}")
-    return path
+    return location.removeprefix("minecraft:")
 
 
 def _ingredient_selector(tags):
     @cache
-    def resolve_tag(tag, parents=()):
-        if tag in parents:
-            raise ValueError(f"Circular item tag #{tag}")
+    def resolve_tag(tag):
         items = []
         for entry in tags[tag]["values"]:
-            required = True
-            if isinstance(entry, dict):
-                required = entry.get("required", True)
-                entry = entry["id"]
             reference = _vanilla_id(entry.removeprefix("#"))
             if entry.startswith("#"):
-                if required or reference in tags:
-                    items.extend(resolve_tag(reference, (*parents, tag)))
+                items.extend(resolve_tag(reference))
             else:
                 items.append(reference)
         return tuple(dict.fromkeys(items))
@@ -57,8 +45,6 @@ def _ingredient_selector(tags):
                 items.append(_vanilla_id(alternative["item"]))
             else:
                 items.extend(resolve_tag(_vanilla_id(alternative["tag"])))
-        if not items:
-            raise ValueError(f"Recipe has an empty ingredient {ingredient!r}")
         # Prefer a material change, then oak for recipes that accept many woods.
         # Some recipes (such as smithing template duplication) require an original.
         return min(items, key=lambda item: (item == output, not item.startswith("oak_")))

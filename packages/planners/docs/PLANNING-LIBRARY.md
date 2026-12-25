@@ -2,7 +2,7 @@
 
 Use `mc-agent library-plan` to plan storage and lending for a collection of numbered books. The inputs describe your own shelves and loan policies. For example, `mc-agent library-plan pull-slips 8,0,8 8,8,5` returns a result of `[1,3,null]`. Collect the two requested copies of title 8 from slots 1 and 3. Title 5 is unavailable.
 
-IDs, shelf slots, and input-order positions start at one. A zero in a shelf layout marks an empty slot. Days and linear aisle coordinates can start at zero. Counts and IDs are whole numbers. The type codes `s` and `c` denote positive and nonnegative numbers respectively, and uppercase codes take comma-separated lists. An `indexes` list may be empty (pass `''`). Lists have at most 1,000 entries.
+IDs, shelf slots, and input-order positions start at one. A zero in a shelf layout marks an empty slot. Days and linear aisle coordinates can start at zero. Counts and IDs are whole numbers. The type codes `s` and `c` denote positive and nonnegative numbers respectively, and uppercase codes take comma-separated lists. An `indexes` list of nonnegative numbers or an `ids` list of positive numbers may be empty (pass `''`). Lists have at most 1,000 entries.
 
 | Command | Types | Calculation |
 | --- | --- | --- |
@@ -13,9 +13,9 @@ IDs, shelf slots, and input-order positions start at one. A zero in a shelf layo
 | `pull-slips <slots> <requests>` | `C,S` | Assign each requested copy its earliest matching shelf slot, without reusing a copy. |
 | `desk-trip <desk> <stops>` | `c,C` | Choose which aisle end to visit first to collect all books on one line, ending at the last pickup. |
 | `swap-count <current> <target>` | `S,S` | Count the fewest arbitrary two-volume swaps that restore a specified shelf order. |
-| `inventory-delta <catalog> <observed>` | `indexes,indexes` | Compare title multiplicities and list only discrepancies in title order. |
+| `inventory-delta <catalog> <observed>` | `ids,ids` | Compare title multiplicities and list only discrepancies in title order. |
 | `missing-serials <first> <last> <observed>` | `s,s,indexes` | Compress unobserved serial numbers in an inclusive catalog range into gap intervals. |
-| `next-accession <occupied> <minimum> <size>` | `indexes,s,s` | Find the first free consecutive ID range large enough for a new accession. Returns null if the range would exceed ID 1,000,000. |
+| `next-accession <occupied> <minimum> <size>` | `ids,s,s` | Find the first free consecutive ID range large enough for a new accession. Returns null if the range would exceed ID 1,000,000. |
 | `edition-audit <titles> <editions> <current-editions>` | `S,S,S` | List copies whose edition differs from the current catalog edition. |
 | `catalog-tabs <sorted-titles> <cards-per-tab>` | `S,s` | Build tab labels from fixed-size groups of sorted title cards. |
 | `cross-references <links> <start>` | `C,s` | Trace catalog redirects to a terminal title or the first repeated title. |

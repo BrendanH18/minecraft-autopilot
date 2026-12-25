@@ -5,10 +5,9 @@ import { promisify } from 'node:util';
 import { access, readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { Command } from 'commander';
-import { startBridge } from '../../../src/bridge-server.js';
 import { Harness } from '../../../src/harness.js';
 import { DemoDriver } from '../../../src/demo-driver.js';
-import { EXPEDITION_COMMANDS, expeditionReport } from '../src/expedition-tools.js';
+import { EXPEDITION_COMMANDS, expeditionReport, registerExpeditionTools } from '../src/expedition-tools.js';
 import { BLUEPRINT_COMMANDS, blueprintCalculation, registerBlueprintTools } from '../src/blueprint-tools.js';
 import { CHECKPOINT_COMMANDS, checkpointReport, registerCheckpointTools } from '../src/snapshot-checks.js';
 import { COMPOSE_COMMANDS, composeRoutine, registerRoutineCompose } from '../src/routine-compose.js';
@@ -45,52 +44,21 @@ const expeditionArgs = {
   'cache-reach': ['5', '2', 'dirt=80', 'coal=2'],
 };
 
-test('25 expedition commands cross the authenticated bridge without disturbing another owner', {
-  timeout: 120000,
-}, async (t) => {
-  const directory = await testDirectory(t),
-    discoveryPath = join(directory, 'bridge.json');
-  const harness = new Harness(new DemoDriver({ scenario: 'stocked' }), { leaseMs: 180000 });
-  const bridge = await startBridge(harness, { discoveryPath });
-  t.after(() => bridge.close());
-  const owner = '11111111-1111-4111-8111-111111111111';
-  harness.acquire(owner);
-  const before = await harness.observe();
-  let exercised = 0;
-  for (const [signature] of EXPEDITION_COMMANDS) {
-    const name = signature.split(' ')[0],
-      args = expeditionArgs[name];
-    assert.ok(args, name);
-    const { stdout, stderr } = await exec(process.execPath, [
-      CLI_PATH,
-      '--bridge',
-      discoveryPath,
-      '--json',
-      'expedition',
-      name,
-      '--',
-      ...args,
-    ]);
-    const output = JSON.parse(stdout);
-    assert.deepEqual(output, expeditionReport(before, name, args), name);
-    if (name === 'food-load') assert.equal(output.required, 11);
-    if (name === 'collect-deadline') {
-      assert.equal(output.feasibleEstimate, true);
-      assert.equal(output.attainableCount, 58);
-    }
-    if (name === 'fuel') assert.equal(output.required, 100);
-    if (name === 'smelt') assert.equal(output.fuelRequired, 100);
-    assert.equal(stderr, '');
-    assert.equal(harness.owner, owner);
-    exercised++;
-  }
-  assert.equal(exercised, 25);
-  const after = await harness.observe();
-  assert.deepEqual(after.player, before.player);
-  assert.deepEqual(after.inventory, before.inventory);
-  assert.deepEqual(after.containers, before.containers);
-  assert.equal(after.job, null);
-  assert.equal(after.mode, before.mode);
+test('expedition commands parse their arguments and report on an observation', async (t) => {
+  const state = await new Harness(new DemoDriver({ scenario: 'stocked' })).observe();
+  assert.deepEqual(Object.keys(expeditionArgs).sort(), commandNames(EXPEDITION_COMMANDS));
+  for (const [name, args] of Object.entries(expeditionArgs))
+    await t.test(`expedition ${name}`, async () => {
+      const output = await viaRegistrar(registerExpeditionTools, ['expedition', name, '--', ...args], state);
+      assert.deepEqual(output, expeditionReport(state, name, args));
+      if (name === 'food-load') assert.equal(output.required, 11);
+      if (name === 'collect-deadline') {
+        assert.equal(output.feasibleEstimate, true);
+        assert.equal(output.attainableCount, 58);
+      }
+      if (name === 'fuel') assert.equal(output.required, 100);
+      if (name === 'smelt') assert.equal(output.fuelRequired, 100);
+    });
 });
 
 // Blueprint, checkpoint, and compose answers below are worked out by hand from the fixture
@@ -500,13 +468,16 @@ async function fixtureFiles(t) {
   await Promise.all(contents.map(([file, text]) => writeFile(file, text)));
   return { files, contents };
 }
-/** Runs one subcommand through its registrar in this process and returns what it printed. */
-async function viaRegistrar(register, argv) {
+/** Runs one subcommand through its registrar in this process, with `state` as the observation, and returns what it printed. */
+async function viaRegistrar(register, argv, state) {
   let printed;
   const program = new Command().exitOverride();
   register(program, {
     print: (value) => {
       printed = value;
+    },
+    view: (select) => {
+      printed = select(state);
     },
   });
   await program.parseAsync(argv, { from: 'user' });

@@ -1,7 +1,5 @@
-import { demand, same, sequence, sum } from './offline-kit.js';
+import { command, demand, same, sequence, sum } from './offline-kit.js';
 import { budgetFits, wholeCeil, wholeFloor } from './resource-rounding.js';
-
-const command = (signature, types, description, run) => ({ signature, types, description, run });
 
 // Merge ranges before comparing them, so duplicate observations never add coverage.
 function mergeRanges(ranges) {

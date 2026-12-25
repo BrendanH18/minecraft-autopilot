@@ -2,11 +2,11 @@ import { z } from 'zod';
 import { mkdir, open, realpath, rmdir, stat } from 'node:fs/promises';
 import { constants } from 'node:fs';
 import { createHash, randomUUID } from 'node:crypto';
-import { execFile, spawnSync } from 'node:child_process';
+import { spawnSync } from 'node:child_process';
 import { dirname, join, resolve } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
-import { isDeepStrictEqual, promisify } from 'node:util';
-import { ARCHIVE_NAME, modBundleFiles, verifyModArchive } from './bundle.js';
+import { isDeepStrictEqual } from 'node:util';
+import { ARCHIVE_NAME, modBundleFiles, readArchiveEntry, verifyModArchive } from './bundle.js';
 import { dataDirectory, projectRoot, writePrivateJson } from './config.js';
 import {
   ACCEPTANCE_GATES,
@@ -23,7 +23,6 @@ const MAX_SESSIONS = 1000;
 const MAX_BYTES = 4 * 1024 * 1024;
 const MAX_METADATA_BYTES = 64 * 1024;
 const modJarNames = modBundleFiles.map(({ name }) => name);
-const execFileAsync = promisify(execFile);
 const ACCEPTANCE_NOTE =
   'Records human observations only; it runs no gameplay and never edits docs/RELEASE.md. A person must review the evidence before ticking a box.';
 export const UNVERIFIED = 'Not acceptance of a verified release candidate';
@@ -246,15 +245,6 @@ async function readOptional(path) {
   }
 }
 
-async function readArchiveEntry(archivePath, name, maxBuffer) {
-  const { stdout } = await execFileAsync('unzip', ['-p', resolve(archivePath), name], {
-    encoding: 'buffer',
-    maxBuffer,
-    timeout: 10_000,
-  });
-  return stdout;
-}
-
 async function collectModProvenance(modsDir, archivePath, archive, warnings) {
   const jars = await Promise.all(
     modJarNames.map(async (name) => ({
@@ -267,7 +257,7 @@ async function collectModProvenance(modsDir, archivePath, archive, warnings) {
   if (!archive?.manifestMatches) return result;
   try {
     for (const jar of jars) {
-      const bytes = await readArchiveEntry(archivePath, `mods/${jar.name}`, 32 * 1024 * 1024);
+      const bytes = await readArchiveEntry(archivePath, `mods/${jar.name}`);
       jar.expectedSha256 = createHash('sha256').update(bytes).digest('hex');
     }
     if ((await sha256File(archivePath)) === archive.sha256) result.archiveSha256 = archive.sha256;
@@ -368,7 +358,7 @@ export async function collectProvenance({
     else if (!archive.matches) warnings.push(`${ARCHIVE_NAME} does not match ARCHIVE_SHA256SUMS.`);
     if (archive.matches && !archive.predatesBuild && buildManifest) {
       try {
-        const packed = JSON.parse(await readArchiveEntry(archivePath, 'BUILD.json', MAX_METADATA_BYTES));
+        const packed = JSON.parse(await readArchiveEntry(archivePath, 'BUILD.json'));
         if (!isDeepStrictEqual(packed, buildManifest))
           warnings.push('The archive BUILD.json differs from the loose BUILD.json.');
         else if ((await sha256File(archivePath)) !== archiveSha256)

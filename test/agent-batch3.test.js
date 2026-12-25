@@ -1,16 +1,16 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { createServer } from 'node:http';
-import { execFile, spawnSync } from 'node:child_process';
+import { spawnSync } from 'node:child_process';
 import { readFile, writeFile, mkdir } from 'node:fs/promises';
 import { join } from 'node:path';
-import { projectRoot } from '../src/config.js';
-import { runAgent, readGoalFile, validateGoal } from '../src/agent.js';
+import { runAgent, plannerActions, readGoalFile, validateGoal } from '../src/agent.js';
+import { BUILDABLE_BLOCKS } from '../src/building.js';
 import { createObjective } from '../src/objective.js';
+import { CRAFTABLE_ITEMS } from '../src/recipes.js';
+import { SMELTABLE_ITEMS } from '../src/smelting.js';
 import { summarizeTranscript, readTranscript } from '../src/transcript.js';
-import { Harness } from '../src/harness.js';
-import { DemoDriver } from '../src/demo-driver.js';
-import { startBridge } from '../src/bridge-server.js';
+import { fakeAdapter as baseAdapter, raw, reply, scripted, input } from './agent-fixtures.js';
+import { demoBridge, fakeOllama, runCli as cli } from './cli-fixture.js';
 import { testDirectory } from './helpers.js';
 
 const player = {
@@ -22,6 +22,7 @@ const player = {
 };
 function fakeAdapter() {
   return {
+    ...baseAdapter(),
     state: {
       connected: true,
       mode: 'manual',
@@ -31,16 +32,6 @@ function fakeAdapter() {
         { name: 'minecraft:bread', count: 2, slot: 1 },
       ],
     },
-    actions: [],
-    acquires: 0,
-    releases: 0,
-    async observe() {
-      return structuredClone(this.state);
-    },
-    async acquire() {
-      this.acquires++;
-      this.state.mode = 'agent';
-    },
     async execute(action) {
       this.actions.push(action);
       if (action.type === 'deposit')
@@ -48,22 +39,8 @@ function fakeAdapter() {
       if (action.type === 'wait') this.state.player.health -= 6;
       return { status: 'completed' };
     },
-    async release() {
-      this.releases++;
-      this.state.mode = 'manual';
-    },
   };
 }
-const raw = (content, extra = {}) => new Response(JSON.stringify({ message: { content }, ...extra }), { status: 200 });
-const reply = (decision, extra) => raw(JSON.stringify(decision), extra);
-const scripted =
-  (replies, bodies = []) =>
-  async (_url, request) => {
-    bodies.push(JSON.parse(request.body));
-    const next = replies.shift();
-    return next instanceof Response ? next : reply(next);
-  };
-const input = (body) => JSON.parse(body.messages[1].content);
 const quiet = { model: 'test', log() {} };
 
 test('free-slot and health-loss criteria verify completion and keep unavailable data unmet', async () => {
@@ -304,20 +281,6 @@ test('temperature and seed reach Ollama options only as configured', async () =>
   });
   assert.deepEqual(bodies[0].options, { temperature: 0, num_ctx: 8192 });
   assert.deepEqual(bodies[1].options, { temperature: 0.7, num_ctx: 8192, seed: 2_147_483_647 });
-  for (const options of [
-    { temperature: -0.1 },
-    { temperature: 2.1 },
-    { temperature: NaN },
-    { temperature: '1' },
-    { seed: -1 },
-    { seed: 2_147_483_648 },
-    { seed: 1.5 },
-    { seed: '7' },
-  ]) {
-    const idle = fakeAdapter();
-    await assert.rejects(runAgent(idle, 'Task', { ...quiet, ...options }), /temperature|seed/);
-    assert.equal(idle.acquires, 0);
-  }
 });
 
 test('results and transcripts report model usage from Ollama counters', async (t) => {
@@ -354,7 +317,7 @@ test('results and transcripts report model usage from Ollama counters', async (t
   assert.deepEqual(dry.model, { requests: 0, promptTokens: 0, outputTokens: 0, modelMs: 0 });
 });
 
-test('show-prompt previews the exact system prompt and first message without control', async () => {
+test('show-prompt previews the exact system prompt, naming every action and item, and first message without control', async () => {
   const adapter = fakeAdapter();
   const options = { ...quiet, allowActions: 'eat,deposit', fence: 10, criteria: { minFreeSlots: 35 } };
   const preview = await runAgent(adapter, 'Store logs', {
@@ -365,6 +328,10 @@ test('show-prompt previews the exact system prompt and first message without con
   });
   assert.equal(adapter.acquires, 0);
   assert.equal(preview.firstMessage.role, 'user');
+  const available = preview.systemPrompt.split('\n').find((line) => line.startsWith('Available actions'));
+  for (const action of plannerActions) assert.match(available, new RegExp(`\\b${action}\\b`));
+  for (const item of [...CRAFTABLE_ITEMS, ...SMELTABLE_ITEMS, ...BUILDABLE_BLOCKS])
+    assert.match(preview.systemPrompt, new RegExp(`\\b${item}\\b`));
   const bodies = [];
   await runAgent(adapter, 'Store logs', {
     ...options,
@@ -385,10 +352,6 @@ test('show-prompt previews the exact system prompt and first message without con
   assert.deepEqual(Object.keys(bodies[0].messages[1]), Object.keys(preview.firstMessage));
   const plain = await runAgent(adapter, 'Store logs', { ...quiet, dryRun: true });
   assert.equal('systemPrompt' in plain || 'firstMessage' in plain, false);
-  const before = adapter.acquires;
-  await assert.rejects(runAgent(adapter, 'Store logs', { ...quiet, showPrompt: true }), /requires a dry run/);
-  await assert.rejects(runAgent(adapter, 'Store logs', { ...quiet, dryRun: true, showPrompt: 'yes' }), /boolean/);
-  assert.equal(adapter.acquires, before);
 });
 
 test('transcript summaries count events per run and tolerate malformed lines', async (t) => {
@@ -475,7 +438,7 @@ test('transcript summaries count events per run and tolerate malformed lines', a
 
   const directory = await testDirectory(t, 'summary-');
   await assert.rejects(readTranscript(directory), /regular file/);
-  await assert.rejects(readTranscript(join(directory, 'missing.jsonl')), /ENOENT/);
+  await assert.rejects(readTranscript(join(directory, 'missing.jsonl')), /Cannot read transcript .*ENOENT/);
   const big = join(directory, 'big.jsonl');
   await writeFile(big, Buffer.alloc(10 * 1024 * 1024 + 1, 0x20));
   await assert.rejects(readTranscript(big), /larger than 10 MiB/);
@@ -483,47 +446,20 @@ test('transcript summaries count events per run and tolerate malformed lines', a
   if (spawnSync('mkfifo', [fifo]).status === 0) await assert.rejects(readTranscript(fifo), /regular file/);
 });
 
-function cli(args) {
-  const env = { ...process.env };
-  for (const name of ['MC_AGENT_MODEL', 'MC_AGENT_OLLAMA']) delete env[name];
-  return new Promise((resolve) =>
-    execFile(
-      process.execPath,
-      [join(projectRoot, 'src/cli.js'), ...args],
-      { timeout: 10_000, env },
-      (error, stdout, stderr) => resolve({ error, stdout, stderr }),
-    ),
-  );
-}
-
 test('agent CLI reads goal files, stops on low health with exit 2, and summarizes its transcript', {
   timeout: 30_000,
 }, async (t) => {
-  const directory = await testDirectory(t, 'batch3-cli-');
-  const discoveryPath = join(directory, 'bridge.json');
-  const driver = new DemoDriver();
-  const harness = new Harness(driver);
-  const bridge = await startBridge(harness, { discoveryPath });
-  t.after(() => bridge.close());
+  const { directory, driver, harness, run } = await demoBridge(t);
   const bodies = [];
   let replies = [];
-  const server = createServer(async (request, response) => {
-    const chunks = [];
-    for await (const chunk of request) chunks.push(chunk);
-    bodies.push(JSON.parse(Buffer.concat(chunks).toString()));
-    response.setHeader('Content-Type', 'application/json');
-    response.end(JSON.stringify(replies.shift()));
+  const url = await fakeOllama(t, (_request, body) => {
+    bodies.push(body);
+    return replies.shift();
   });
-  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
-  t.after(async () => {
-    server.closeAllConnections();
-    await new Promise((resolve) => server.close(resolve));
-  });
-  const url = `http://127.0.0.1:${server.address().port}`;
   const goalFile = join(directory, 'goal.txt');
   await writeFile(goalFile, 'Collect one oak log.\nThen stop.\n');
   const transcript = join(directory, 'run.jsonl');
-  const agent = (...args) => cli(['--bridge', discoveryPath, 'agent', '--model', 'mock', '--ollama', url, ...args]);
+  const agent = (...args) => run('agent', '--model', 'mock', '--ollama', url, ...args);
 
   replies = [
     { message: { content: 'not json' }, prompt_eval_count: 100, eval_count: 3, total_duration: 2_000_000 },

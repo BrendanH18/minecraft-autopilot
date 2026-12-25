@@ -2,21 +2,18 @@ import {
   inventoryView,
   playerPosition,
   uniqueContainers,
-  maxStackSize,
+  observedStackSize,
   freeSlotsView,
   FOOD_VALUES,
   itemName,
 } from '../../../src/cli-views.js';
+import { registerCommandTable } from './command-table.js';
+import { wholeCeil, wholeFloor } from './resource-rounding.js';
 
 const NOTE =
   'Estimates by item name only; components and stack restrictions can prevent merging. Storage is last observed and may be stale or incomplete. Plans do not move items.';
 function number(value, min = 0, max = 1_000_000) {
-  if (
-    !/^\d+(?:\.\d+)?$/.test(String(value)) ||
-    !Number.isFinite(Number(value)) ||
-    Number(value) < min ||
-    Number(value) > max
-  )
+  if (!/^\d+(?:\.\d+)?$/.test(String(value)) || Number(value) < min || Number(value) > max)
     throw new Error(`Use a number from ${min} to ${max}.`);
   return Number(value);
 }
@@ -39,13 +36,24 @@ export function parseStockKit(values) {
     return { name, count };
   });
 }
-function names(values) {
+export function names(values) {
   if (!values.length || values.length > 100) throw new Error('Give 1 to 100 item names.');
   return new Set(values.map(itemName));
 }
-const sum = (items) => items.reduce((n, item) => n + item.count, 0);
-const aggregate = (stacks) => inventoryView({ inventory: stacks }).items;
-const size = (item) => maxStackSize(item.name).maxStack;
+export const sum = (items) => items.reduce((n, item) => n + item.count, 0);
+export const aggregate = (stacks) => inventoryView({ inventory: stacks }).items;
+const size = (item) => observedStackSize(item.name).maxStack;
+export function observedStorage(state) {
+  const known = uniqueContainers(state.containers),
+    opened = known.filter((c) => Array.isArray(c.items));
+  const storage = (result) => ({
+    supported: Array.isArray(state.containers),
+    contents: 'last_observed',
+    unopened: known.length - opened.length,
+    ...result,
+  });
+  return { opened, known, storage };
+}
 
 export const STOCK_COMMANDS = [
   ['kit-check <entries...>', 'Check every carried quota in an item=count kit.'],
@@ -80,18 +88,11 @@ export function stockReport(state, command, args = [], { now = Date.now() } = {}
   const position = playerPosition(state);
   const items = inventoryView(state).items,
     stacks = (state.inventory || []).filter((item) => item.count > 0);
-  const containers = uniqueContainers(state.containers),
-    opened = containers.filter((c) => Array.isArray(c.items));
+  const { opened, storage } = observedStorage(state);
   const stored = aggregate(opened.flatMap((c) => c.items));
   const count = (list, name) => list.find((item) => item.name === name)?.count ?? 0;
   const distance = (c) => Math.hypot(c.x - position.x, c.y - position.y, c.z - position.z);
   const located = (c) => ({ x: c.x, y: c.y, z: c.z, distance: distance(c) });
-  const storage = (result) => ({
-    supported: Array.isArray(state.containers),
-    contents: 'last_observed',
-    unopened: containers.length - opened.length,
-    ...result,
-  });
   const kitStatus = (kit) =>
     kit.map((item) => ({
       ...item,
@@ -164,7 +165,7 @@ export function stockReport(state, command, args = [], { now = Date.now() } = {}
       const kit = parseStockKit(args.slice(1));
       result = {
         factor,
-        items: kit.map((item) => ({ name: item.name, count: integer(Math.ceil(item.count * factor)) })),
+        items: kit.map((item) => ({ name: item.name, count: integer(wholeCeil(item.count * factor)) })),
       };
       break;
     }
@@ -231,7 +232,7 @@ export function stockReport(state, command, args = [], { now = Date.now() } = {}
       );
       result =
         command === 'food-portions'
-          ? { hungerPerPortion: budget, totalHunger: hunger, completePortions: Math.floor(hunger / budget) }
+          ? { hungerPerPortion: budget, totalHunger: hunger, completePortions: wholeFloor(hunger / budget) }
           : { hungerPerHour: budget, totalHunger: hunger, hoursEstimate: hunger / budget };
       result.foodNote =
         'Supported food table only; saturation, effects, and hunger lost to overfeeding are not modeled.';
@@ -284,7 +285,6 @@ export function stockReport(state, command, args = [], { now = Date.now() } = {}
     }
     case 'storage-older': {
       const seconds = number(args[0]);
-      if (!Number.isFinite(now)) throw new Error('Current time must be finite.');
       result = storage({
         seconds,
         containers: opened
@@ -317,15 +317,6 @@ export function stockReport(state, command, args = [], { now = Date.now() } = {}
 
 export function registerStockTools(program, { view }) {
   const group = program.command('stock').description('Read-only multi-item kit and stock planning; never moves items.');
-  for (const [signature, description] of STOCK_COMMANDS) {
-    const name = signature.split(' ')[0];
-    group
-      .command(signature)
-      .description(description)
-      .action((...values) => {
-        const args = values.slice(0, -2).flat();
-        return view((state) => stockReport(state, name, args));
-      });
-  }
+  registerCommandTable(group, STOCK_COMMANDS, (name, args) => view((state) => stockReport(state, name, args.flat())));
   return group;
 }

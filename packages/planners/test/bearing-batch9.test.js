@@ -1,10 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { spawnSync } from 'node:child_process';
-import { Command } from 'commander';
-import { bearingCalculation, registerBearingTools, BEARING_COMMANDS } from '../src/bearing-tools.js';
-import { close } from './assert-close.js';
-import { CLI_PATH } from './cli-path.js';
+import { bearingCalculation, registerBearingTools } from '../src/bearing-tools.js';
+import { testGeometryCalculator } from './calculator-suite.js';
 const cases = [
   [
     'yaw-vector',
@@ -82,44 +79,7 @@ const cases = [
   ],
   ['sweep-count', ['90', '0'], 4],
 ];
-test('bearing: 25 documented and distinct commands', () => {
-  assert.equal(BEARING_COMMANDS.length, 25);
-  assert.equal(new Set(BEARING_COMMANDS.map(([s]) => s.split(' ')[0])).size, 25);
-});
-for (const [command, args, expected] of cases) {
-  test(`bearing ${command}: direct expected result and Commander behavior`, async () => {
-    const result = bearingCalculation(command, args);
-    close(result.result, expected, 1e-8);
-    assert.match(result.note, /Offline|Continuous|Abstract/);
-    const program = new Command().exitOverride();
-    let printed;
-    registerBearingTools(program, {
-      print: (value) => {
-        printed = value;
-      },
-    });
-    await program.parseAsync(['bearing', command, ...args], { from: 'user' });
-    close(printed.result, expected, 1e-8);
-  });
-  test(`bearing ${command}: real CLI`, () => {
-    const run = spawnSync(process.execPath, [CLI_PATH, 'bearing', command, ...args], {
-      encoding: 'utf8',
-      timeout: 15000,
-    });
-    assert.equal(run.status, 0, run.stderr);
-    close(JSON.parse(run.stdout).result, expected, 1e-8);
-  });
-  test(`bearing ${command}: malformed input rejected`, () => {
-    assert.throws(() => bearingCalculation(command, []));
-    assert.throws(() =>
-      bearingCalculation(
-        command,
-        args.map((v, i) => (i === 0 ? 'NaN' : v)),
-      ),
-    );
-  });
-}
-test('bearing: unknown command rejected', () => assert.throws(() => bearingCalculation('unknown', [])));
+testGeometryCalculator('bearing', bearingCalculation, registerBearingTools, cases);
 test('bearing rejects undefined directions and means', () => {
   assert.throws(() => bearingCalculation('vector-yaw', ['0', '0']));
   assert.throws(() => bearingCalculation('heading-average', ['0', '180']));

@@ -36,21 +36,8 @@ export const JOURNAL_COMMANDS = [
   ['unfinished <file>', 'Locate run segments lacking a finish record.'],
   ['dry-runs <file>', 'Locate explicitly recorded dry-run starts.'],
 ];
-const settingKeys = [
-  'dryRun',
-  'maxSteps',
-  'minutes',
-  'modelTimeout',
-  'maxFailures',
-  'contextTokens',
-  'history',
-  'temperature',
-  'seed',
-  'retryInvalid',
-  'stopBelowHealth',
-  'allowedActions',
-  'fence',
-];
+// Every other field of a start event is a setting, so a new limit shows up without a change here.
+const notSettings = new Set(['time', 'event', 'goal', 'model', 'criteria']);
 export function journalReport(content, command, args = []) {
   const data = transcriptData(content),
     select = (event) => data.rows.filter((r) => r.data.event === event);
@@ -142,7 +129,7 @@ export function journalReport(content, command, args = []) {
         settings: select('start').map((r) => ({
           line: r.line,
           run: r.run,
-          settings: Object.fromEntries(settingKeys.filter((k) => Object.hasOwn(r.data, k)).map((k) => [k, r.data[k]])),
+          settings: Object.fromEntries(Object.entries(r.data).filter(([k]) => !notSettings.has(k))),
         })),
       };
       break;

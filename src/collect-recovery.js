@@ -5,7 +5,7 @@
 import { setTimeout as delay } from 'node:timers/promises';
 import { distanceTo, inventoryView } from './cli-views.js';
 import { normalizeAction } from './protocol.js';
-import { describeMissing, PLANKS, previewCraft, RECIPES, STONE_MATERIALS } from './recipes.js';
+import { describeMissing, PLANKS, previewCraft, RECIPES, STONE_MATERIALS, short } from './recipes.js';
 
 /** Store trips one command may make when the inventory fills. */
 export const MAX_STORE_TRIPS = 3;
@@ -42,7 +42,6 @@ const TOOL_LOSS = /^Collection stopped because no pickaxe remains\./;
 export const isInventoryFull = (message) => INVENTORY_FULL.test(message ?? '');
 export const isToolLoss = (message) => TOOL_LOSS.test(message ?? '');
 
-const short = (name) => name.replace('minecraft:', '');
 const held = (state, name) =>
   (state.inventory || []).filter((stack) => stack.name === name).reduce((sum, stack) => sum + stack.count, 0);
 const heldPickaxes = (state) => PICKAXES.filter((name) => held(state, name) > 0);
@@ -51,7 +50,6 @@ const toMap = (inventory) => {
   for (const { name, count } of inventory || []) if (count > 0) map.set(name, (map.get(name) || 0) + count);
   return map;
 };
-const toInventory = (map) => [...map].filter(([, count]) => count > 0).map(([name, count]) => ({ name, count }));
 const sumOf = (map, names) => names.reduce((sum, name) => sum + (map.get(name) || 0), 0);
 const where = ({ name, x, y, z }) => `${name ? `${short(name)} ` : ''}at ${x} ${y} ${z}`;
 const plural = (count, word) => `${count} ${word}${count === 1 ? '' : 's'}`;
@@ -67,7 +65,7 @@ export function recoveryOptions({ storeWhenFull = false, replaceTool = false, en
 /**
  * The craft steps that would make a replacement pickaxe from held items, or null with the reason none can be made.
  * A stone pickaxe is preferred when stone materials allow; sticks and planks may be crafted first, planks only from held
- * logs. Each step is checked with the `craft --dry-run` preview against the inventory the earlier steps leave.
+ * logs.
  * A crafting table is not planned: table recipes need one within 16 blocks or held, and the craft action says so.
  */
 export function replacementCraftPlan(inventory) {
@@ -104,13 +102,6 @@ function craftChain(pickaxe, inventory) {
   if (logCrafts) return null;
   if (sticksShort) steps.push({ item: STICK, count: sticksShort });
   steps.push({ item: pickaxe, count: 1 });
-  // Replay with the dry-run preview so the plan never relies on an ingredient an earlier step consumed.
-  for (const step of steps) {
-    const preview = previewCraft(step.item, step.count, toInventory(have));
-    if (preview.missingIngredients.length) return null;
-    for (const { name, count } of preview.ingredientsFromInventory) have.set(name, have.get(name) - count);
-    have.set(step.item, (have.get(step.item) || 0) + preview.plannedOutput);
-  }
   return steps;
 }
 
@@ -193,7 +184,8 @@ export async function collectWithRecovery(
       if (state.mode !== 'agent' || adapter.leaseError)
         throw adapter.leaseError || new Error('Control returned to the player.');
       if (!(state.recovering || state.stopping) || Date.now() >= until) return state;
-      await delay(500, undefined, { signal });
+      // Report why the caller aborted, not the timer's own AbortError.
+      await delay(500, undefined, { signal }).catch(() => signal.throwIfAborted());
       state = await adapter.observe();
     }
   };
@@ -297,10 +289,6 @@ export async function collectWithRecovery(
         break;
       }
       const item = known ?? [...brokenTypes, STONE_PICKAXE, ...PICKAXES].find(allowed);
-      if (!item) {
-        reasons.push('no pickaxe the task allows is left to ask storage for');
-        break;
-      }
       beforeStep?.(state);
       log(`Withdrawing a ${short(item)} from storage.`);
       const { job, error } = await step('withdraw', { item, count: 1 });

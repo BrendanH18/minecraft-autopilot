@@ -1,13 +1,6 @@
-import { demand, same } from './offline-kit.js';
+import { command, countsById, demand, same } from './offline-kit.js';
 
-const command = (signature, types, description, run) => ({ signature, types, description, run });
 const ascending = (a, b) => a - b;
-
-function counts(ids) {
-  const totals = new Map();
-  for (const id of ids) totals.set(id, (totals.get(id) ?? 0) + 1);
-  return totals;
-}
 
 function vacancies(slots) {
   const runs = [];
@@ -32,8 +25,8 @@ function uniqueVolumes(ids) {
 }
 
 function inventoryDelta(catalog, observed) {
-  const wanted = counts(catalog);
-  const actual = counts(observed);
+  const wanted = countsById(catalog);
+  const actual = countsById(observed);
   const ids = [...new Set([...catalog, ...observed])].sort(ascending);
   return ids
     .filter((id) => wanted.get(id) !== actual.get(id))
@@ -142,15 +135,9 @@ export const libraryGroup = {
     ),
     command(
       'inventory-delta <catalog> <observed>',
-      ['indexes', 'indexes'],
+      ['ids', 'ids'],
       'Compare title multiplicities and list only discrepancies in title order.',
-      (catalog, observed) => {
-        demand(
-          [...catalog, ...observed].every((id) => id > 0),
-          'Title IDs must be positive.',
-        );
-        return inventoryDelta(catalog, observed);
-      },
+      inventoryDelta,
     ),
     command(
       'missing-serials <first> <last> <observed>',
@@ -170,13 +157,9 @@ export const libraryGroup = {
     ),
     command(
       'next-accession <occupied> <minimum> <size>',
-      ['indexes', 's', 's'],
+      ['ids', 's', 's'],
       'Find the first free consecutive ID range large enough for a new accession.',
       (occupied, minimum, size) => {
-        demand(
-          occupied.every((id) => id > 0),
-          'Accession IDs must be positive.',
-        );
         let first = minimum;
         for (const id of [...new Set(occupied)].sort(ascending)) {
           if (id < first) continue;

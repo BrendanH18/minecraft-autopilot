@@ -2,27 +2,33 @@ package dev.minecraftagent;
 
 import java.util.UUID;
 import java.util.function.LongSupplier;
+import java.util.function.Supplier;
 
 /** Only accessed on the Minecraft thread. Expiry uses a monotonic clock. */
 public final class ControlLease {
     private static final long TIMEOUT_NANOS = 8_000_000_000L;
     private final LongSupplier clock;
+    private final Supplier<String> takeBackKey;
     private String owner;
     private long renewedAt;
 
-    public ControlLease() {
-        this(System::nanoTime);
-    }
-
-    ControlLease(LongSupplier clock) {
+    ControlLease(LongSupplier clock, Supplier<String> takeBackKey) {
         this.clock = clock;
+        this.takeBackKey = takeBackKey;
     }
 
     public void acquire(String id) {
         validate(id);
-        if (owner != null) throw new IllegalStateException("Another agent owns control. Stop it or press F8 first.");
+        if (owner != null)
+            throw new IllegalStateException(
+                    "Another agent owns control. Stop it or press " + takeBackKey.get() + " first.");
         owner = id;
         renewedAt = clock.getAsLong();
+    }
+
+    /** The action bar's notice once an agent has control. */
+    String notice() {
+        return "Minecraft Agent has control. Press " + takeBackKey.get() + " to take it back.";
     }
 
     public void require(String id) {

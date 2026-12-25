@@ -1,7 +1,6 @@
-import { compensatedAdder, demand, same, sequence, sum } from './offline-kit.js';
+import { command, compensatedAdder, demand, gcd, same, sequence, sum } from './offline-kit.js';
 import { budgetFits, decimalParts, unitsAtExponent, wholeCeil, wholeFloor } from './resource-rounding.js';
 
-const command = (signature, types, description, run) => ({ signature, types, description, run });
 const batches = (items, slots) => Math.ceil(items / slots);
 const shortage = (wanted, supplied) => Math.max(0, wanted - supplied);
 
@@ -122,11 +121,6 @@ function circuitCollection(periods, order, travel, slots, stack, handling) {
     time += batches(items, stack) * handling;
     return { furnace, arrival, items, blocked: produced - items, departure: time };
   });
-}
-
-function gcd(left, right) {
-  while (right !== 0) [left, right] = [right, left % right];
-  return left;
 }
 
 const furnaceCommands = [
@@ -552,7 +546,6 @@ function stagingSlots(windows, bottles, room) {
 
 function fillAndBrew(bottles, slots, stands, loadSeconds, brewSeconds) {
   const count = batches(bottles, slots);
-  demand(count <= 1000, 'Timelines are limited to 1000 batches.');
   const ready = sequence(Math.min(count, stands), () => 0);
   let loaderFree = 0;
   return sequence(count, (i) => {

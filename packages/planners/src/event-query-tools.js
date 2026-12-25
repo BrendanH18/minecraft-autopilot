@@ -37,10 +37,8 @@ export const EVENT_QUERY_COMMANDS = specs.map(([n, a, d]) => [`${n} <file>${a}`,
 const scalar = (v) => v === null || ['string', 'number', 'boolean'].includes(typeof v);
 const time = (v) => (z.iso.datetime().safeParse(v).success ? Date.parse(v) : null);
 export function eventQueryReport(content, command, args = []) {
-  if (typeof content !== 'string' || Buffer.byteLength(content) > 10 * 1024 * 1024)
-    throw new Error('Transcript must be text up to10MiB.');
   const { rows } = transcriptData(content);
-  if (rows.length > 20000) throw new Error('At most20000 events supported.');
+  if (rows.length > 20000) throw new Error('At most 20000 events supported.');
   let result;
   const literal = (value) => {
     if (typeof value !== 'string' || value.length > 1000) throw new Error('Give a scalar JSON literal.');
@@ -55,7 +53,7 @@ export function eventQueryReport(content, command, args = []) {
   };
   const pointers = () => {
     const ps = args.flat();
-    if (!ps.length || ps.length > 100) throw new Error('Give1 to100 pointers.');
+    if (!ps.length || ps.length > 100) throw new Error('Give 1 to 100 pointers.');
     ps.forEach(pointerParts);
     return ps;
   };
@@ -160,7 +158,7 @@ export function eventQueryReport(content, command, args = []) {
       const ps = projected(),
         ns = numeric(ps);
       if (ns.some((v) => Math.abs(v.value) > 1e12))
-        throw new Error('Numeric aggregation supports magnitudes up to1e12.');
+        throw new Error('Numeric aggregation supports magnitudes up to 1e12.');
       const values = ns.map((v) => v.value),
         total = values.reduce((n, v) => n + v, 0);
       let value = null;

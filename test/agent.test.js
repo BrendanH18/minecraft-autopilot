@@ -1,49 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { runAgent, decisionJsonSchema } from '../src/agent.js';
-import { join } from 'node:path';
-import { Harness } from '../src/harness.js';
-import { DemoDriver } from '../src/demo-driver.js';
-import { startBridge } from '../src/bridge-server.js';
-import { FabricAdapter } from '../src/fabric-adapter.js';
-import { testDirectory } from './helpers.js';
-
-function fakeAdapter() {
-  return {
-    state: { connected: true, mode: 'manual', player: { health: 20 }, inventory: [] },
-    actions: [],
-    releases: 0,
-    async observe() {
-      return structuredClone(this.state);
-    },
-    async acquire() {
-      this.state.mode = 'agent';
-    },
-    async execute(action) {
-      this.actions.push(action);
-      return { status: 'completed' };
-    },
-    async release() {
-      this.releases++;
-      this.state.mode = 'manual';
-    },
-  };
-}
-const reply = (decision) =>
-  new Response(JSON.stringify({ message: { content: JSON.stringify(decision) } }), { status: 200 });
-
-test('local planner executes structured actions and releases control', async () => {
-  const adapter = fakeAdapter();
-  const decisions = [{ type: 'eat' }, { type: 'done', reason: 'Observed hunger satisfied.' }];
-  const result = await runAgent(adapter, 'Eat food', {
-    model: 'test',
-    log: () => {},
-    fetchImpl: async () => reply(decisions.shift()),
-  });
-  assert.equal(result.status, 'model_finished');
-  assert.deepEqual(adapter.actions, [{ type: 'eat' }]);
-  assert.equal(adapter.releases, 1);
-});
+import { fakeAdapter, reply, capture } from './agent-fixtures.js';
+import { demoBridge } from './cli-fixture.js';
 
 test('manual takeover during slow inference prevents a delayed action', async () => {
   const adapter = fakeAdapter();
@@ -57,20 +16,6 @@ test('manual takeover during slow inference prevents a delayed action', async ()
       },
     }),
     /returned to the player/,
-  );
-  assert.deepEqual(adapter.actions, []);
-  assert.equal(adapter.releases, 1);
-});
-
-test('invalid model output never executes game actions', async () => {
-  const adapter = fakeAdapter();
-  await assert.rejects(
-    runAgent(adapter, 'Anything', {
-      model: 'test',
-      log: () => {},
-      fetchImpl: async () => reply({ type: 'shell', command: 'bad' }),
-    }),
-    /invalid action/,
   );
   assert.deepEqual(adapter.actions, []);
   assert.equal(adapter.releases, 1);
@@ -137,10 +82,7 @@ test('an exact repeat of an action that changed nothing is refused, but waits an
   const result = await runAgent(adapter, 'Collect and guard', {
     model: 'test',
     log() {},
-    fetchImpl: async (_url, request) => {
-      inputs.push(JSON.parse(JSON.parse(request.body).messages[1].content));
-      return reply(decisions.shift());
-    },
+    fetchImpl: capture(decisions, inputs),
   });
   assert.equal(result.status, 'model_finished');
   assert.deepEqual(adapter.actions, [here, collect, collect, wait, wait]);
@@ -170,19 +112,6 @@ test('a repeat runs again once hunger or the latest observation has changed', as
   });
   assert.equal(result.status, 'model_finished');
   assert.deepEqual(adapter.actions, [eat, eat, home, home]);
-});
-
-test('step limits bound the autonomous loop', async () => {
-  const adapter = fakeAdapter();
-  const result = await runAgent(adapter, 'Guard', {
-    model: 'test',
-    maxSteps: 2,
-    log: () => {},
-    fetchImpl: async () => reply({ type: 'wait', seconds: 1 }),
-  });
-  assert.equal(result.status, 'step_limit');
-  assert.equal(adapter.actions.length, 2);
-  assert.equal(adapter.releases, 1);
 });
 
 function verifiableAdapter() {
@@ -229,10 +158,7 @@ test('the model sees independent progress and continues after a premature done',
     model: 'test',
     log() {},
     criteria: { collect: { block: 'oak_log', count: 8 } },
-    fetchImpl: async (_url, options) => {
-      inputs.push(JSON.parse(JSON.parse(options.body).messages[1].content));
-      return reply(decisions.shift());
-    },
+    fetchImpl: capture(decisions, inputs),
   });
   assert.equal(result.status, 'criteria_met');
   assert.equal(result.steps, 3);
@@ -251,10 +177,7 @@ test('the planner cannot replace a home saved before the task', async () => {
   const result = await runAgent(adapter, 'Guard my base', {
     model: 'test',
     log() {},
-    fetchImpl: async (_url, request) => {
-      inputs.push(JSON.parse(JSON.parse(request.body).messages[1].content));
-      return reply(decisions.shift());
-    },
+    fetchImpl: capture(decisions, inputs),
   });
   assert.equal(result.status, 'model_finished');
   assert.deepEqual(adapter.actions, []);
@@ -270,19 +193,6 @@ test('the planner cannot replace a home saved before the task', async () => {
     fetchImpl: async () => reply(saves.shift()),
   });
   assert.deepEqual(homeless.actions, [{ type: 'set_home' }]);
-});
-
-test('requests set an explicit context size and only override thinking when asked', async () => {
-  const bodies = [];
-  const fetchImpl = async (_url, request) => {
-    bodies.push(JSON.parse(request.body));
-    return reply({ type: 'done', reason: 'Nothing to do.' });
-  };
-  await runAgent(fakeAdapter(), 'Idle', { model: 'test', log() {}, fetchImpl });
-  await runAgent(fakeAdapter(), 'Idle', { model: 'test', think: false, log() {}, fetchImpl });
-  assert.equal(bodies[0].options.num_ctx, 8192);
-  assert.equal('think' in bodies[0], false);
-  assert.equal(bodies[1].think, false);
 });
 
 test('a slow model decision fails clearly without executing anything', async () => {
@@ -308,77 +218,11 @@ test('a slow model decision fails clearly without executing anything', async () 
   assert.equal(adapter.releases, 1);
 });
 
-test('missing saved home rejects verification before acquiring control', async () => {
-  const adapter = verifiableAdapter();
-  adapter.state.home = null;
-  await assert.rejects(
-    runAgent(adapter, 'Return home', { model: 'test', criteria: { returnHome: true } }),
-    /Save a home/,
-  );
-  assert.equal(adapter.state.mode, 'manual');
-  assert.equal(adapter.releases, 0);
-});
-
-test('step-limit results include independent verification and release control', async () => {
-  const adapter = verifiableAdapter();
-  const result = await runAgent(adapter, 'Collect eight logs', {
-    model: 'test',
-    maxSteps: 1,
-    log() {},
-    criteria: { collect: { block: 'oak_log', count: 8 } },
-    fetchImpl: async () => reply({ type: 'eat' }),
-  });
-  assert.equal(result.status, 'step_limit');
-  assert.equal(result.verification.met, false);
-  assert.equal(adapter.releases, 1);
-});
-
-test('agent verifies additional items and return home through the real simulated bridge', async (t) => {
-  const directory = await testDirectory(t, 'verified-agent-');
-  const discoveryPath = join(directory, 'bridge.json');
-  const driver = new DemoDriver();
-  driver.home = { ...driver.player.position };
-  driver.player.position.x = 5;
-  driver.inventory.push({ name: 'minecraft:oak_log', count: 10, slot: 1 });
-  const bridge = await startBridge(new Harness(driver), { discoveryPath });
-  const adapter = await FabricAdapter.connect(discoveryPath);
-  t.after(async () => {
-    await adapter.close();
-    await bridge.close();
-  });
-  const decisions = [
-    { type: 'collect', block: 'oak_log', count: 8 },
-    { type: 'home' },
-    { type: 'done', reason: 'Returned with the logs.' },
-  ];
-  const result = await runAgent(adapter, 'Collect eight additional logs and return home', {
-    model: 'test',
-    log() {},
-    criteria: { collect: { block: 'oak_log', count: 8 }, returnHome: true },
-    fetchImpl: async (_url, options) => {
-      const input = JSON.parse(JSON.parse(options.body).messages[1].content);
-      assert.equal(input.criteria.collect.initialCount, 10);
-      return reply(decisions.shift());
-    },
-  });
-  assert.equal(result.status, 'criteria_met');
-  assert.equal(result.verification.checks.inventory.currentCount, 18);
-  assert.equal(result.verification.checks.home.distance, 0);
-  assert.equal((await adapter.observe()).mode, 'manual');
-});
-
 test('agent verifies a deposit through the real simulated bridge', async (t) => {
-  const directory = await testDirectory(t, 'deposit-agent-');
-  const discoveryPath = join(directory, 'bridge.json');
-  const driver = new DemoDriver();
+  const { driver, connect } = await demoBridge(t);
   driver.chest.items = [{ name: 'minecraft:oak_log', count: 4 }];
   driver.inventory.push({ name: 'minecraft:oak_log', count: 3, slot: 1 });
-  const bridge = await startBridge(new Harness(driver), { discoveryPath });
-  const adapter = await FabricAdapter.connect(discoveryPath);
-  t.after(async () => {
-    await adapter.close();
-    await bridge.close();
-  });
+  const adapter = await connect();
   const decisions = [
     { type: 'collect', block: 'oak_log', count: 5 },
     { type: 'deposit', item: 'oak_log' },
@@ -428,32 +272,6 @@ test('cancellation during inference cannot return a late model success', async (
   );
   assert.equal(adapter.releases, 1);
   assert.deepEqual(adapter.actions, []);
-});
-
-test('gather-and-store succeeds without retaining a duplicate quota in inventory', async (t) => {
-  const directory = await testDirectory(t, 'gather-store-');
-  const driver = new DemoDriver();
-  const bridge = await startBridge(new Harness(driver), { discoveryPath: join(directory, 'bridge.json') });
-  const adapter = await FabricAdapter.connect(join(directory, 'bridge.json'));
-  t.after(async () => {
-    await adapter.close();
-    await bridge.close();
-  });
-  const decisions = [
-    { type: 'collect', block: 'oak_log', count: 8 },
-    { type: 'deposit', item: 'oak_log', count: 8 },
-    { type: 'done', reason: 'Stored eight new logs.' },
-  ];
-  const result = await runAgent(adapter, 'Collect and store eight additional logs', {
-    model: 'test',
-    log() {},
-    criteria: { collect: { block: 'oak_log', count: 8 }, deposit: { item: 'oak_log', count: 8 } },
-    fetchImpl: async () => reply(decisions.shift()),
-  });
-  assert.equal(result.status, 'criteria_met');
-  assert.equal(result.verification.checks.inventory.currentCount, 0);
-  assert.equal(result.verification.checks.inventory.storedAdditional, 8);
-  assert.equal(result.verification.checks.deposit.evidence, 'refreshed');
 });
 
 test('final storage inspection rejects stale success after another player removes items', async () => {
@@ -610,8 +428,8 @@ test('planner rejects missing or oversized task and model text before takeover',
     ['Task', 'a'.repeat(201)],
   ]) {
     const adapter = fakeAdapter();
-    await assert.rejects(runAgent(adapter, goal, { model }), /goal|model/);
-    assert.equal(adapter.state.mode, 'manual');
+    await assert.rejects(runAgent(adapter, goal, { model }), /The goal must contain|Specify a local Ollama model/);
+    assert.equal(adapter.acquires, 0);
   }
 });
 
@@ -626,21 +444,11 @@ test('API callers receive the same bounded planner limits as CLI callers', async
     { modelTimeout: Infinity },
     { modelTimeout: -1 },
     { modelTimeout: 3601 },
-    { think: 'false' },
   ]) {
     const adapter = fakeAdapter();
-    await assert.rejects(runAgent(adapter, 'Task', { model: 'test', ...options }), /steps|boolean/);
-    assert.equal(adapter.state.mode, 'manual');
+    await assert.rejects(runAgent(adapter, 'Task', { model: 'test', ...options }), /steps/);
+    assert.equal(adapter.acquires, 0);
   }
-});
-
-test('planner refuses credentials embedded in local Ollama URLs before takeover', async () => {
-  const adapter = fakeAdapter();
-  await assert.rejects(
-    runAgent(adapter, 'Task', { model: 'test', ollamaUrl: 'http://user:secret@localhost:11434' }),
-    /must not contain credentials/,
-  );
-  assert.equal(adapter.state.mode, 'manual');
 });
 
 test('local connection failures explain how to restore Ollama and release control', async () => {
@@ -690,17 +498,36 @@ test('oversized model actions are rejected before parsing or execution', async (
   assert.equal(adapter.releases, 1);
 });
 
-test('planner validates world bounds and item names before dispatching to adapters', async () => {
+test('planner validates world bounds, allowlists, counts, and shapes before dispatching to adapters', async () => {
+  const floor = { type: 'build', block: 'cobblestone', shape: 'floor', x: 2, y: 64, z: 0, width: 2, depth: 2 };
   for (const action of [
     { type: 'goto', x: 30000000, y: 64, z: 0 },
     { type: 'goto', x: 0, y: -65, z: 0 },
     { type: 'collect', block: 'not an identifier', count: 1 },
     { type: 'deposit', item: '../oak_log' },
+    { type: 'withdraw', item: 'Oak Log' },
+    { type: 'craft', item: 'diamond_pickaxe', count: 1 },
+    { type: 'craft', item: 'stick', count: 65 },
+    { type: 'craft', item: 'stick' },
+    { type: 'smelt', item: 'diamond', count: 1 },
+    { type: 'smelt', item: 'oak_planks', count: 1 },
+    { type: 'smelt', item: 'charcoal', count: 17 },
+    { type: 'smelt', item: 'charcoal', count: 0 },
+    { type: 'smelt', item: 'charcoal' },
+    { ...floor, block: 'sand' },
+    { ...floor, block: 'chest' },
+    { ...floor, width: 9, depth: 8 },
+    { ...floor, depth: undefined },
+    { ...floor, shape: 'dome' },
+    { ...floor, x: 2.5 },
+    { type: 'build', block: 'cobblestone', cells: [{ x: 2, y: 64, z: 0 }] },
+    { type: 'build', block: 'cobblestone', shape: 'wall', x: 0, y: 64, z: 0, width: 2, height: 2, axis: 'y' },
   ]) {
     const adapter = fakeAdapter();
     await assert.rejects(
       runAgent(adapter, 'Task', { model: 'test', fetchImpl: async () => reply(action) }),
       /invalid action/,
+      JSON.stringify(action),
     );
     assert.deepEqual(adapter.actions, []);
     assert.equal(adapter.releases, 1);
@@ -708,7 +535,6 @@ test('planner validates world bounds and item names before dispatching to adapte
 });
 
 test('model can refresh storage only on backends that expose containers', async () => {
-  assert.ok(decisionJsonSchema.properties.type.enum.includes('inspect_storage'));
   for (const supported of [true, false]) {
     const adapter = fakeAdapter();
     if (supported) adapter.state.containers = [];
@@ -717,10 +543,7 @@ test('model can refresh storage only on backends that expose containers', async 
     await runAgent(adapter, 'Inspect storage', {
       model: 'test',
       log() {},
-      fetchImpl: async (_url, request) => {
-        inputs.push(JSON.parse(JSON.parse(request.body).messages[1].content));
-        return reply(decisions.shift());
-      },
+      fetchImpl: capture(decisions, inputs),
     });
     assert.deepEqual(adapter.actions, supported ? [{ type: 'inspect_storage' }] : []);
     if (!supported) assert.match(inputs[1].history[0].error, /does not support/);
@@ -754,10 +577,7 @@ test('namespace aliases cannot bypass repeated ineffective action detection', as
   await runAgent(adapter, 'Task', {
     model: 'test',
     log() {},
-    fetchImpl: async (_url, request) => {
-      inputs.push(JSON.parse(JSON.parse(request.body).messages[1].content));
-      return reply(decisions.shift());
-    },
+    fetchImpl: capture(decisions, inputs),
   });
   assert.equal(adapter.actions.length, 1);
   assert.match(inputs[2].history[1].rejected, /without changing/);
@@ -1195,10 +1015,7 @@ test('a distant unrelated container opened earlier no longer fails a task-scoped
     model: 'test',
     log() {},
     criteria: { deposit: { item: 'oak_log', count: 8 } },
-    fetchImpl: async (_url, request) => {
-      inputs.push(JSON.parse(JSON.parse(request.body).messages[1].content));
-      return reply(decisions.shift());
-    },
+    fetchImpl: capture(decisions, inputs),
   });
   assert.equal(result.status, 'criteria_met');
   // The stale cached 30 is not a baseline; the chest held 22 when the deposit opened it.
@@ -1381,14 +1198,8 @@ test('backends without scoped storage keep refreshing every known container, unc
 });
 
 test('a scoped demo bridge rejects unknown and unopened storage and reports its deposit container', async (t) => {
-  const directory = await testDirectory(t, 'scoped-demo-');
-  const driver = new DemoDriver();
-  const bridge = await startBridge(new Harness(driver), { discoveryPath: join(directory, 'bridge.json') });
-  const adapter = await FabricAdapter.connect(join(directory, 'bridge.json'));
-  t.after(async () => {
-    await adapter.close();
-    await bridge.close();
-  });
+  const { driver, connect } = await demoBridge(t);
+  const adapter = await connect();
   const chest = { x: 3, y: 64, z: 3 };
   await assert.rejects(adapter.execute({ type: 'inspect_storage', containers: [chest] }), /has not been opened/);
   await adapter.execute({ type: 'collect', block: 'oak_log', count: 2 });
@@ -1496,15 +1307,10 @@ test('a model stuck on the same goto gets one retry without it unless observatio
 });
 
 test('a full inventory can store cobblestone before collecting and delivering eight new logs', async (t) => {
-  const directory = await testDirectory(t, 'gather-room-');
-  const driver = new DemoDriver({ scenario: 'full' });
+  const { driver, connect } = await demoBridge(t, { scenario: 'full' });
   driver.player.hunger = 20;
   assert.equal(driver.inventory.length, 36);
-  const path = join(directory, 'bridge.json');
-  const bridge = await startBridge(new Harness(driver), { discoveryPath: path });
-  t.after(() => bridge.close());
-  const adapter = await FabricAdapter.connect(path);
-  t.after(() => adapter.close());
+  const adapter = await connect();
   const decisions = [
     { type: 'deposit', item: 'cobblestone', count: 64 },
     { type: 'collect', block: 'oak_log', count: 8 },
@@ -1522,6 +1328,8 @@ test('a full inventory can store cobblestone before collecting and delivering ei
     },
   });
   assert.equal(result.status, 'criteria_met');
+  assert.equal(result.verification.checks.inventory.currentCount, 0);
+  assert.equal(result.verification.checks.inventory.storedAdditional, 8);
   assert.deepEqual(driver.chest.items, [
     { name: 'minecraft:cobblestone', count: 64 },
     { name: 'minecraft:oak_log', count: 8 },

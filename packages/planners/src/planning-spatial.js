@@ -1,5 +1,5 @@
-import { demand, sum, same, sequence } from './offline-kit.js';
-import { wholeCeil, wholeFloor } from './resource-rounding.js';
+import { command, demand, sum, same, sequence } from './offline-kit.js';
+import { wholeCeil, wholeFloor, budgetFits, difference, differenceFits, fitFloor } from './resource-rounding.js';
 
 const addV = (a, b) => a.map((v, i) => v + b[i]);
 const subV = (a, b) => a.map((v, i) => v - b[i]);
@@ -96,10 +96,21 @@ function rotateY([x, y, z], d) {
     s = Math.sin(a);
   return [x * c + z * s, y, -x * s + z * c];
 }
-function matches(a, b, t) {
-  return a.every((v) => b.some((w) => norm(subV(v, w)) <= t)) && b.every((v) => a.some((w) => norm(subV(v, w)) <= t));
+const near = (v, w, t) => differenceFits(norm(subV(v, w)), t, ...v, ...w);
+function matches(a, transform, t) {
+  const b = a.map(transform);
+  return a.every((v) => b.some((w) => near(v, w, t))) && b.every((v) => a.some((w) => near(v, w, t)));
 }
-const command = (signature, types, description, run) => ({ signature, types, description, run });
+function ranges(origin, points) {
+  const p = one(origin);
+  return points.map((v) => norm(subV(v, p)));
+}
+const extent = (points) => Math.max(...points.flat().map(Math.abs));
+// Radius after an Archimedean turn count; an inward spiral may end exactly at the center.
+function archRadius(initial, growth, turns) {
+  demand(budgetFits(-growth * turns, initial));
+  return Math.max(0, initial + growth * turns);
+}
 
 export const SPATIAL_GROUPS = [
   {
@@ -208,13 +219,13 @@ export const SPATIAL_GROUPS = [
         'parallel <a> <b> <tolerance>',
         ['points3', 'points3', 'r'],
         'Test paired nonzero directions by sine-angle tolerance.',
-        (a, b, t) => pair(a, b, (v, w) => norm(cross(unit(v), unit(w))) <= t),
+        (a, b, t) => pair(a, b, (v, w) => differenceFits(norm(cross(unit(v), unit(w))), t, 1)),
       ),
       command(
         'orthogonal <a> <b> <tolerance>',
         ['points3', 'points3', 'r'],
         'Test paired nonzero directions by absolute cosine tolerance.',
-        (a, b, t) => pair(a, b, (v, w) => Math.abs(dot(unit(v), unit(w))) <= t),
+        (a, b, t) => pair(a, b, (v, w) => differenceFits(Math.abs(dot(unit(v), unit(w))), t, 1)),
       ),
       command('elevation <vectors>', ['points3'], 'Compute signed elevation above the X/Z plane in degrees.', (a) =>
         a.map((v) => {
@@ -834,8 +845,8 @@ export const SPATIAL_GROUPS = [
         ['p', 'p', 'q'],
         'Subtract explicit total opening area, rejecting excess.',
         (w, h, o) => {
-          demand(o <= w * h);
-          return w * h - o;
+          demand(budgetFits(o, w * h));
+          return difference(w * h, o);
         },
       ),
       command(
@@ -844,7 +855,7 @@ export const SPATIAL_GROUPS = [
         'Maximum equally gapped windows between margins.',
         (w, m, a, g) => {
           demand(w >= 2 * m);
-          return Math.max(0, wholeFloor((w - 2 * m + g) / (a + g)));
+          return fitFloor((w - 2 * m + g) / (a + g), (n) => budgetFits(2 * m + n * (a + g), w + g));
         },
       ),
       command(
@@ -852,8 +863,8 @@ export const SPATIAL_GROUPS = [
         ['p', 'q', 'q', 'p', 'q'],
         'Maximum rows above a sill and below a head margin.',
         (h, s, m, a, g) => {
-          demand(h >= s + m);
-          return Math.max(0, wholeFloor((h - s - m + g) / (a + g)));
+          demand(budgetFits(s + m, h));
+          return fitFloor(Math.max(0, h - s - m + g) / (a + g), (n) => budgetFits(s + m + n * (a + g), h + g));
         },
       ),
       command(
@@ -862,8 +873,8 @@ export const SPATIAL_GROUPS = [
         'Left offset for a centered row of openings.',
         (w, n, a, g) => {
           const used = n * a + (n - 1) * g;
-          demand(used <= w);
-          return (w - used) / 2;
+          demand(budgetFits(used, w));
+          return difference(w, used) / 2;
         },
       ),
       command(
@@ -871,8 +882,8 @@ export const SPATIAL_GROUPS = [
         ['p', 's', 'p'],
         'Equal gaps including both wall ends.',
         (w, n, a) => {
-          demand(n * a <= w);
-          return (w - n * a) / (n + 1);
+          demand(budgetFits(n * a, w));
+          return difference(w, n * a) / (n + 1);
         },
       ),
       command(
@@ -905,10 +916,10 @@ export const SPATIAL_GROUPS = [
         'Order whole unjoined lintel members cut from supplied stock lengths.',
         (w, b, n, s) => {
           const member = w + 2 * b;
-          demand(member <= s);
+          demand(budgetFits(member, s));
           const perStock = wholeFloor(s / member),
             stocks = wholeCeil(n / perStock);
-          return { stocks, waste: stocks * s - n * member };
+          return { stocks, waste: difference(stocks * s, n * member) };
         },
       ),
       command(
@@ -928,7 +939,7 @@ export const SPATIAL_GROUPS = [
         ['p', 'p', 's', 's', 'q'],
         'Clear pane dimensions after internal bars.',
         (w, h, c, r, b) => {
-          demand(w > (c - 1) * b && h > (r - 1) * b);
+          demand(!budgetFits(w, (c - 1) * b) && !budgetFits(h, (r - 1) * b));
           return [(w - (c - 1) * b) / c, (h - (r - 1) * b) / r];
         },
       ),
@@ -946,9 +957,9 @@ export const SPATIAL_GROUPS = [
         ['p', 's', 'p', 'p'],
         'Check equal solid pier widths against a supplied minimum.',
         (w, n, a, m) => {
-          demand(n * a < w);
+          demand(!budgetFits(w, n * a));
           const width = (w - n * a) / (n + 1);
-          return { width, passes: width >= m };
+          return { width, passes: differenceFits(m, width, w) };
         },
       ),
       command('bay-width <wall-width> <bays>', ['p', 's'], 'Compute equal facade bay width.', (w, n) => w / n),
@@ -969,8 +980,8 @@ export const SPATIAL_GROUPS = [
         ['p', 'q', 'p'],
         'Compute remaining height above a window in one story.',
         (s, b, h) => {
-          demand(b + h <= s);
-          return s - b - h;
+          demand(budgetFits(b + h, s));
+          return budgetFits(s, b + h) ? 0 : s - b - h;
         },
       ),
       command(
@@ -1013,18 +1024,14 @@ export const SPATIAL_GROUPS = [
         'arch-radius <initial> <growth> <turns>',
         ['q', 'n', 'q'],
         'Radius after a supplied number of Archimedean turns.',
-        (r, g, t) => {
-          demand(r + g * t >= 0);
-          return r + g * t;
-        },
+        archRadius,
       ),
       command(
         'arch-point <initial> <growth> <turns>',
         ['q', 'n', 'q'],
         'X/Z coordinate at a nonnegative Archimedean turn.',
         (r, g, t) => {
-          const radius = r + g * t;
-          demand(radius >= 0);
+          const radius = archRadius(r, g, t);
           return [radius * Math.cos(t * 2 * Math.PI), radius * Math.sin(t * 2 * Math.PI)];
         },
       ),
@@ -1033,10 +1040,10 @@ export const SPATIAL_GROUPS = [
         ['q', 'n', 'q', 's'],
         'Endpoint-inclusive samples of an Archimedean spiral.',
         (r, g, t, n) => {
-          demand(Math.min(r, r + g * t) >= 0);
+          archRadius(r, g, t);
           return sequence(n + 1, (i) => {
             const u = (t * i) / n,
-              v = r + g * u;
+              v = Math.max(0, r + g * u);
             return [v * Math.cos(u * 2 * Math.PI), v * Math.sin(u * 2 * Math.PI)];
           });
         },
@@ -1247,45 +1254,25 @@ export const SPATIAL_GROUPS = [
         'x-symmetric <points> <plane-x> <tolerance>',
         ['points3', 'n', 'q'],
         'Check whether every point has a reflected partner across an X-plane.',
-        (a, x, t) =>
-          matches(
-            a,
-            a.map((v) => [2 * x - v[0], v[1], v[2]]),
-            t,
-          ),
+        (a, x, t) => matches(a, (v) => [2 * x - v[0], v[1], v[2]], t),
       ),
       command(
         'y-symmetric <points> <plane-y> <tolerance>',
         ['points3', 'n', 'q'],
         'Check reflected partners across a Y-plane.',
-        (a, y, t) =>
-          matches(
-            a,
-            a.map((v) => [v[0], 2 * y - v[1], v[2]]),
-            t,
-          ),
+        (a, y, t) => matches(a, (v) => [v[0], 2 * y - v[1], v[2]], t),
       ),
       command(
         'z-symmetric <points> <plane-z> <tolerance>',
         ['points3', 'n', 'q'],
         'Check reflected partners across a Z-plane.',
-        (a, z, t) =>
-          matches(
-            a,
-            a.map((v) => [v[0], v[1], 2 * z - v[2]]),
-            t,
-          ),
+        (a, z, t) => matches(a, (v) => [v[0], v[1], 2 * z - v[2]], t),
       ),
       command(
         'rotational-check <points> <degrees> <tolerance>',
         ['points3', 'n', 'q'],
         'Check point-set invariance under a supplied Y rotation.',
-        (a, d, t) =>
-          matches(
-            a,
-            a.map((v) => rotateY(v, d)),
-            t,
-          ),
+        (a, d, t) => matches(a, (v) => rotateY(v, d), t),
       ),
       command(
         'central-check <points> <center> <tolerance>',
@@ -1293,11 +1280,7 @@ export const SPATIAL_GROUPS = [
         'Check point-set invariance under point reflection.',
         (a, c, t) => {
           const v = one(c);
-          return matches(
-            a,
-            a.map((p) => subV(mulV(v, 2), p)),
-            t,
-          );
+          return matches(a, (p) => subV(mulV(v, 2), p), t);
         },
       ),
       command(
@@ -1310,8 +1293,7 @@ export const SPATIAL_GROUPS = [
         'missing-x <points> <plane-x> <tolerance>',
         ['points3', 'n', 'q'],
         'List reflected X-plane partners absent from the supplied set.',
-        (a, x, t) =>
-          distinct(a.map((v) => [2 * x - v[0], v[1], v[2]]).filter((v) => !a.some((p) => norm(subV(v, p)) <= t))),
+        (a, x, t) => distinct(a.map((v) => [2 * x - v[0], v[1], v[2]]).filter((v) => !a.some((p) => near(v, p, t)))),
       ),
       command(
         'fundamental-x <points> <plane-x>',
@@ -1331,10 +1313,9 @@ export const SPATIAL_GROUPS = [
     name: 'landmark',
     note: 'Offline coordinate survey calculations on caller-supplied [x,y,z] landmarks. Range and bearing geometry ignores occlusion, terrain, measurement uncertainty unless explicit, and dimension transitions. No observations are fetched.',
     commands: [
-      command('ranges <origin> <landmarks>', ['points3', 'points3'], 'Compute 3D ranges from one origin.', (o, a) => {
-        const p = one(o);
-        return a.map((v) => norm(subV(v, p)));
-      }),
+      command('ranges <origin> <landmarks>', ['points3', 'points3'], 'Compute 3D ranges from one origin.', (o, a) =>
+        ranges(o, a),
+      ),
       command(
         'horizontal-ranges <origin> <landmarks>',
         ['points3', 'points3'],
@@ -1358,9 +1339,10 @@ export const SPATIAL_GROUPS = [
         ['points3', 'points3'],
         'Return first nearest landmark index, zero-based.',
         (o, a) => {
-          const p = one(o),
-            d = a.map((v) => norm(subV(v, p)));
-          return d.indexOf(Math.min(...d));
+          const d = ranges(o, a),
+            nearest = Math.min(...d),
+            scale = extent([...o, ...a]);
+          return d.findIndex((v) => differenceFits(v, nearest, scale));
         },
       ),
       command(
@@ -1368,9 +1350,10 @@ export const SPATIAL_GROUPS = [
         ['points3', 'points3'],
         'Return first farthest landmark index, zero-based.',
         (o, a) => {
-          const p = one(o),
-            d = a.map((v) => norm(subV(v, p)));
-          return d.indexOf(Math.max(...d));
+          const d = ranges(o, a),
+            farthest = Math.max(...d),
+            scale = extent([...o, ...a]);
+          return d.findIndex((v) => differenceFits(farthest, v, scale));
         },
       ),
       command(
@@ -1379,11 +1362,8 @@ export const SPATIAL_GROUPS = [
         'Select landmarks within a closed 3D range band.',
         (o, a, l, h) => {
           demand(h >= l);
-          const p = one(o);
-          return a.filter((v) => {
-            const d = norm(subV(v, p));
-            return d >= l && d <= h;
-          });
+          const d = ranges(o, a);
+          return a.filter((v, i) => differenceFits(l, d[i], ...o[0], ...v) && differenceFits(d[i], h, ...o[0], ...v));
         },
       ),
       command(
@@ -1391,18 +1371,16 @@ export const SPATIAL_GROUPS = [
         ['points3', 'points3'],
         'Sort landmarks by 3D distance with stable ties.',
         (o, a) => {
-          const p = one(o);
-          return [...a].sort((v, w) => norm(subV(v, p)) - norm(subV(w, p)));
+          const p = one(o),
+            scale = extent([p, ...a]);
+          return [...a].sort((v, w) => difference(norm(subV(v, p)) + scale, norm(subV(w, p)) + scale));
         },
       ),
       command(
         'range-margin <origin> <landmarks> <maximum>',
         ['points3', 'points3', 'q'],
         'Report signed range margins to a supplied maximum.',
-        (o, a, m) => {
-          const p = one(o);
-          return a.map((v) => m - norm(subV(v, p)));
-        },
+        (o, a, m) => ranges(o, a).map((d) => m - d),
       ),
       command(
         'elevation-angles <origin> <landmarks>',
@@ -1496,8 +1474,14 @@ export const SPATIAL_GROUPS = [
         (b, r, s) => {
           const x = (r * r - s * s + b * b) / (2 * b),
             z2 = r * r - x * x;
-          demand(z2 >= -1e-8);
-          const z = Math.sqrt(Math.max(0, z2));
+          // No side may exceed the other two together; a tie puts the point on the baseline.
+          const sides = [
+            [b, r + s],
+            [r, s + b],
+            [s, r + b],
+          ];
+          demand(z2 >= -1e-8 || sides.every(([side, others]) => budgetFits(side, others)));
+          const z = sides.some(([side, others]) => budgetFits(others, side)) ? 0 : Math.sqrt(Math.max(0, z2));
           return [
             [x, z],
             [x, -z],
@@ -1534,21 +1518,13 @@ export const SPATIAL_GROUPS = [
         'measurement-residuals <estimate> <landmarks> <ranges>',
         ['points3', 'points3', 'L'],
         'Subtract measured ranges from predicted 3D ranges.',
-        (e, a, r) => {
-          same(a, r);
-          const p = one(e);
-          return a.map((v, i) => norm(subV(v, p)) - r[i]);
-        },
+        (e, a, r) => pair(ranges(e, a), r, (d, measured) => d - measured),
       ),
       command(
         'range-rms <estimate> <landmarks> <ranges>',
         ['points3', 'points3', 'L'],
         'RMS residual over explicit measured landmark ranges.',
-        (e, a, r) => {
-          same(a, r);
-          const p = one(e);
-          return Math.sqrt(sum(a.map((v, i) => (norm(subV(v, p)) - r[i]) ** 2)) / a.length);
-        },
+        (e, a, r) => Math.sqrt(sum(pair(ranges(e, a), r, (d, measured) => (d - measured) ** 2)) / a.length),
       ),
       command(
         'sphere-shell <range> <error>',
@@ -1679,8 +1655,8 @@ export const SPATIAL_GROUPS = [
         ['p', 'q', 'q'],
         'Residual unallocated open area after disjoint buildings and streets.',
         (d, b, s) => {
-          demand(b + s <= d);
-          return d - b - s;
+          demand(budgetFits(b + s, d));
+          return budgetFits(d, b + s) ? 0 : d - b - s;
         },
       ),
       command(
@@ -1695,7 +1671,7 @@ export const SPATIAL_GROUPS = [
         'Count whole lots after symmetric end reserves.',
         (e, l, r) => {
           demand(2 * r <= e);
-          return wholeFloor((e - 2 * r) / l);
+          return fitFloor((e - 2 * r) / l, (n) => budgetFits(2 * r + n * l, e));
         },
       ),
       command(

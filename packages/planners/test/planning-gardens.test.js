@@ -2,7 +2,6 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { calculateOffline } from '../src/offline-kit.js';
 import { gardenGroups } from '../src/planning-gardens.js';
-import { testStudyWorkflows } from './planning-study-workflow-checks.js';
 import { orchardCases, greenhouseCases as publishedGreenhouseCases } from '../src/planning-examples-gardens.js';
 
 const greenhouseCases = [...publishedGreenhouseCases, ['aisle-cart', ['2,7,4', 3, 1], [3, 0, 1]]];
@@ -17,7 +16,6 @@ for (const [i, cases] of [orchardCases, greenhouseCases].entries()) {
   });
   for (const [name, args, expected] of cases) {
     test(`${group.name} ${name}`, () => assert.deepEqual(calculateOffline(group, name, args).result, expected));
-    testStudyWorkflows(group.name, name, args, expected);
   }
 }
 

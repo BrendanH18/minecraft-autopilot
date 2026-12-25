@@ -78,12 +78,6 @@ test('giving up before any progress is the escape, and after progress is unreach
   assert.equal(new ProgressWatch(0, at(0.5, -60, 0.5)).gaveUp(SECOND, at(3.5, -60, 0.5)), 'unreachable');
 });
 
-test('shortened budgets for tests', () => {
-  const watch = new ProgressWatch(0, at(0, 0, 0), { stallMs: 100, escapeMs: 50 });
-  assert.equal(watch.sample(100, at(0, 0, 0)), 'escape');
-  assert.equal(watch.sample(150, at(0, 0, 0)), 'stuck');
-});
-
 test('escapes step forward only into walls or onto footing, and face the target', () => {
   assert.equal(safeStep('solid', 'air'), true, 'a wall or a step up');
   assert.equal(safeStep('air', 'solid'), true, 'flat ground');

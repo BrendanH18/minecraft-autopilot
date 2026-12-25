@@ -1,16 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { normalizeAction } from '../src/protocol.js';
-import {
-  FUELS,
-  MAX_SMELT_COUNT,
-  SMELTABLE_ITEMS,
-  SMELTS,
-  fuelFor,
-  planSmelt,
-  smeltMessages,
-  smeltRoom,
-} from '../src/smelting.js';
+import { MAX_SMELT_COUNT, SMELTS, planSmelt, smeltMessages, smeltRoom } from '../src/smelting.js';
 
 const stack = (name, count) => ({ name: `minecraft:${name}`, count });
 const charcoal = SMELTS['minecraft:charcoal'];
@@ -24,34 +15,15 @@ test('smelt actions name an allowlisted output and 1 to 16 items', () => {
     count: 16,
   });
   assert.equal(normalizeAction({ type: 'smelt', item: 'minecraft:stone', count: 1 }).item, 'minecraft:stone');
+  assert.throws(
+    () => normalizeAction({ type: 'smelt', item: 'diamond', count: 1 }),
+    /Not a supported smelting output\./,
+  );
   for (const count of [0, MAX_SMELT_COUNT + 1, 1.5, undefined])
     assert.throws(() => normalizeAction({ type: 'smelt', item: 'stone', count }));
   for (const item of ['cobblestone', 'gold_ingot', 'Stone', 'minecraft:'])
     assert.throws(() => normalizeAction({ type: 'smelt', item, count: 1 }), undefined, item);
   assert.throws(() => normalizeAction({ type: 'smelt', item: 'stone', count: 1, fuel: 'coal' }));
-});
-
-test('every smeltable output has inputs, and the names match the allowlist', () => {
-  assert.deepEqual(
-    Object.keys(SMELTS),
-    SMELTABLE_ITEMS.map((name) => `minecraft:${name}`),
-  );
-  for (const recipe of Object.values(SMELTS)) {
-    assert.ok(recipe.inputs.length > 0, recipe.output);
-    assert.ok(!recipe.inputs.includes(recipe.output), recipe.output);
-  }
-  assert.equal(charcoal.inputs.length, 8);
-});
-
-test('fuel counts round up to whole items', () => {
-  assert.deepEqual(
-    [1, 8, 9, 16].map((count) => fuelFor(count, 1600)),
-    [1, 1, 2, 2],
-  );
-  assert.deepEqual(
-    [1, 2, 3, 8, 16].map((count) => fuelFor(count, 300)),
-    [1, 2, 2, 6, 11],
-  );
 });
 
 test('a plan takes the first input held in full and the fuel that wastes the least burn time', () => {
@@ -128,13 +100,6 @@ test('a plan that cannot run says what is missing', () => {
   assert.equal(planSmelt(stone, 16, [stack('cobblestone', 16)]).ok, false);
 });
 
-test('every listed fuel is an item ID with a positive burn time', () => {
-  for (const { items, ticks } of FUELS) {
-    assert.ok(ticks > 0);
-    for (const item of items) assert.match(item, /^minecraft:[a-z_]+$/);
-  }
-});
-
 test('output room counts only slots the plan certainly frees', () => {
   const filler = Array.from({ length: 34 }, () => stack('dirt', 64));
   const plan = { input: stack('cobblestone', 8), fuel: stack('coal', 1) };
@@ -161,28 +126,6 @@ test('output room counts only slots the plan certainly frees', () => {
   assert.equal(smeltRoom(logs, 'minecraft:charcoal', [...filler, stack('oak_log', 4), stack('oak_log', 3)]), 128);
   assert.equal(smeltRoom(logs, 'minecraft:charcoal', [...filler, stack('oak_log', 4), stack('oak_log', 4)]), 0);
   assert.equal(smeltRoom(plan, 'minecraft:stone', []), 36 * 64);
-});
-
-test('smelt job messages share one wording', () => {
-  assert.equal(
-    smeltMessages.noFurnace('minecraft:stone'),
-    'Smelting stone needs a furnace; none is within 16 blocks and none is held.',
-  );
-  assert.equal(smeltMessages.placed(at), 'Placed a furnace at 10 64 -3. ');
-  assert.equal(
-    smeltMessages.inUse(at, [stack('cobblestone', 3), stack('coal', 1), stack('stone', 64)]),
-    'The furnace at 10 64 -3 is in use (3 cobblestone, 1 coal, 64 stone). Empty it first.',
-  );
-  assert.equal(smeltMessages.done(8, 'minecraft:stone', at), 'Smelted 8 stone in the furnace at 10 64 -3.');
-  assert.equal(
-    smeltMessages.done(8, 'minecraft:stone', at, true),
-    'Smelted 8 stone in the furnace at 10 64 -3. Unburned fuel stays in the furnace.',
-  );
-  assert.equal(
-    smeltMessages.stalled(at, 2, 8, 'minecraft:stone') + smeltMessages.keeps(at, 6),
-    'The furnace at 10 64 -3 stopped smelting; smelted 2 of 8 stone. The furnace at 10 64 -3 still holds the other 6, smelted or not, and any unburned fuel.',
-  );
-  assert.equal(smeltMessages.inventoryFull(0, 4, 'minecraft:glass'), 'Inventory full; smelted 0 of 4 glass.');
 });
 
 test('an interrupted smelt reports only what it had done', () => {

@@ -4,18 +4,7 @@
  * builds fixtures with console commands, drives the bot through the repo CLI and bridge client, verifies with
  * independent `data get` reads, and writes a JSON results file. Results need human review before they count.
  *
- * `--backend fabric` runs the same scenarios against the Fabric development client instead (a fresh `runClient`
- * per scenario, joined with quick play). That is a pre-check for the keyboard sessions; it uses the development
- * client, not the packaged jars, so its results are never evidence for a RELEASE.md box.
- *
- * `--backend fabric --packaged` runs them with the release archive's three jars instead: Fabric Loader in production
- * mode (Loom's `runProductionClient`) with only those jars in the client's mods folder. That catches remapping,
- * refmap, nested-jar and dependency-set problems the development client cannot, but it is still Loom's launcher on
- * Xvfb, not a normal launcher, so these results are pre-checks too.
- *
- * A `--model` run inside a Boat check uses the sandbox CPU or the explicitly selected RunPod tunnel.
- * Both find prompt, parsing and tool-call bugs before the owner's session. Their results are marked
- * `modelPrecheck`, and `acceptance review-bot` rejects them as real-model evidence.
+ * Fabric, packaged and Boat or RunPod `--model` runs are pre-checks, never release evidence: docs/LIVE-ACCEPTANCE.md.
  */
 import { parseArgs } from 'node:util';
 import { basename, dirname, join, resolve } from 'node:path';
@@ -75,7 +64,6 @@ import {
   environment,
 } from './live-acceptance/processes.js';
 
-export { SEED, WORLD_SETUP };
 const fabricAgentScenarios = [fabricModelScenario, fabricMcpScenario, ...storeModelScenarios];
 const scenarios = [
   ...sharedScenarios,
@@ -159,7 +147,9 @@ const USAGE = `Usage: node scripts/live-bot-acceptance.js (--scenario <id> ... |
 Scenarios: ${sharedScenarios.map(({ id }) => id).join(', ')}
 Generated forests (one per server, explicit --scenario only): ${forestScenarios.map(({ id }) => id).join(', ')}
 Fabric agent scenarios: ${fabricAgentScenarios.map(({ id }) => id).join(', ')}
+Fabric F7 panel and home scenarios: ${[...panelScenarios, bankScenario].map(({ id }) => id).join(', ')}
 Fabric takeover scenarios: ${takeoverIds.join(', ')}
+Guided handoff scenarios: ${guidedHandoffScenarios.map(({ id }) => id).join(', ')}
 Packaged-only scenario: ${handoffScenario.id}`;
 
 export function parseOptions(argv, env = process.env) {
@@ -427,15 +417,28 @@ const privateFields = new Set([
   'approvalCode',
   'startWith',
 ]);
+const DETAIL_LIMIT = 4000;
 const compact = (value) => {
   if (value === undefined) return undefined;
   try {
     const text = JSON.stringify(value, (key, part) => (privateFields.has(key) ? undefined : part));
-    return text.length <= 4000 ? JSON.parse(text) : `${text.slice(0, 4000)}…`;
+    return text.length <= DETAIL_LIMIT ? JSON.parse(text) : `${text.slice(0, DETAIL_LIMIT)}…`;
   } catch {
     return '[unserializable]';
   }
 };
+
+/** Shortens a packaged smoke report's problem list so compact() keeps the report an object. */
+function smokeDetail(report) {
+  const kept = [...report.problems];
+  let detail = report;
+  while (kept.length && JSON.stringify(detail).length > DETAIL_LIMIT) {
+    kept.pop();
+    const left = report.problems.length - kept.length;
+    detail = { ...report, problems: [...kept, `${left} more in the scenario's reason`] };
+  }
+  return detail;
+}
 
 /** The scenario-facing API; every method is backed by the injectable console/bridge/CLI. */
 export function createContext({ record, options, serverConsole, bridge, deps, signal, proxy = null }) {
@@ -703,7 +706,7 @@ export async function runScenario(scenario, { options, deps, serverConsole, sign
         'packaged-smoke: production mode, the archive mods, no mixin or linkage errors',
         async () => {
           const report = await deps.checkPackagedClient({ gameDir: where.client });
-          ctx.note('packagedSmoke', report);
+          ctx.note('packagedSmoke', smokeDetail(report));
           if (!report.pass) throw new Error(`Packaged smoke check failed: ${report.problems.join('; ')}`);
           return report;
         },

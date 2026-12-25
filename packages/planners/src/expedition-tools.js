@@ -1,25 +1,19 @@
 import {
   inventoryView,
   playerPosition,
-  uniqueContainers,
   FOOD_VALUES,
   maxStackSize,
   freeSlotsView,
   itemName,
 } from '../../../src/cli-views.js';
-import { navNumber, navPoint } from './navigation.js';
-import { parseStockKit } from './stock-tools.js';
+import { axes, distance, navPoint, within } from './navigation.js';
+import { observedStorage, parseStockKit } from './stock-tools.js';
+import { ledgerNumber as number } from './ledger-tools.js';
+import { decimalParts } from './resource-rounding.js';
+import { registerCommandTable } from './command-table.js';
 
 const NOTE =
   'Planning estimates only; no actions or refreshes. Speeds, work times, rates, yields, and fuel values are supplied by you. Straight-line travel ignores terrain and hazards. Food ignores saturation, effects, and waste. Stack capacity ignores components and restrictions. Storage is last observed and may be incomplete or stale.';
-const axes = ['x', 'y', 'z'];
-const distance = (a, b) => Math.hypot(...axes.map((k) => a[k] - b[k]));
-function number(value, min = 0, max = 1_000_000, integer = false) {
-  const n = navNumber(value);
-  if (n < min || n > max || (integer && !Number.isSafeInteger(n)))
-    throw new Error(`Use ${integer ? 'an integer' : 'a number'} from ${min} to ${max}.`);
-  return n;
-}
 const positive = (v) => number(v, 0.000001);
 const count = (v) => number(v, 0, 1_000_000, true);
 const slots = (v) => number(v, 0, 35, true);
@@ -31,13 +25,9 @@ function foodValue(name) {
 }
 function decimalBudget(duration, rate) {
   // Preserve decimal budgets through whole-item rounding and boundary decisions.
-  const factors = [number(duration), number(rate)].map((n) => {
-    const [mantissa, exponent = '0'] = String(n).split('e'),
-      [whole, fraction = ''] = mantissa.split('.');
-    return { units: BigInt(whole + fraction), scale: fraction.length - Number(exponent) };
-  });
+  const factors = [number(duration), number(rate)].map(decimalParts);
   const units = factors[0].units * factors[1].units,
-    scale = factors[0].scale + factors[1].scale;
+    scale = -(factors[0].exponent + factors[1].exponent);
   const denominator = 10n ** BigInt(scale);
   return {
     units,
@@ -124,8 +114,7 @@ export function expeditionReport(state, command, args = []) {
     .filter((i) => FOOD_VALUES[i.name.slice(10)])
     .map((i) => ({ ...i, hungerEach: foodValue(i.name) }));
   const totalHunger = foods.reduce((n, i) => n + i.count * i.hungerEach, 0);
-  const known = uniqueContainers(state.containers),
-    opened = known.filter((c) => Array.isArray(c.items));
+  const { known, opened, storage } = observedStorage(state);
   const home = state.home;
   const homeKnown = Boolean(
     home &&
@@ -135,12 +124,6 @@ export function expeditionReport(state, command, args = []) {
   );
   const homeDistance = homeKnown ? distance(origin, home) : null;
   const homeReason = homeKnown ? null : 'A home with coordinates in the same known dimension is required.';
-  const storage = (data) => ({
-    supported: Array.isArray(state.containers),
-    contents: 'last_observed',
-    unopened: known.length - opened.length,
-    ...data,
-  });
   const kit = (values) =>
     parseStockKit(values).map((i) => ({ ...i, carried: held(i.name), missing: Math.max(0, i.count - held(i.name)) }));
   const sources = (name) =>
@@ -182,25 +165,29 @@ export function expeditionReport(state, command, args = []) {
       const point = navPoint(args[0]),
         speed = positive(args[1]),
         deadlineSeconds = number(args[2]),
-        travelSeconds = distance(origin, point) / speed,
-        slack = deadlineSeconds - travelSeconds;
+        length = distance(origin, point),
+        travelSeconds = length / speed,
+        slack = deadlineSeconds - travelSeconds,
+        feasibleEstimate = within(length, deadlineSeconds * speed, [origin, point]);
       result = {
         point,
         travelSeconds,
         deadlineSeconds,
-        feasibleEstimate: slack >= 0,
+        feasibleEstimate,
         departureDelaySeconds: Math.max(0, slack),
-        lateBySeconds: Math.max(0, -slack),
+        lateBySeconds: feasibleEstimate ? 0 : -slack,
       };
       break;
     }
     case 'route-budget': {
       const speed = positive(args[0]),
         budgetSeconds = number(args[1]),
-        stops = route(origin, args.slice(2)).map((p) => ({
+        legs = route(origin, args.slice(2)),
+        points = [origin, ...legs.map((p) => p.point)],
+        stops = legs.map((p) => ({
           ...p,
           arrivalSeconds: p.cumulative / speed,
-          withinBudget: p.cumulative / speed <= budgetSeconds,
+          withinBudget: within(p.cumulative, budgetSeconds * speed, points),
         }));
       result = {
         budgetSeconds,
@@ -213,13 +200,14 @@ export function expeditionReport(state, command, args = []) {
     case 'home-deadline': {
       const speed = positive(args[0]),
         budgetSeconds = number(args[1]),
-        travelSeconds = homeKnown ? homeDistance / speed : null;
+        travelSeconds = homeKnown ? homeDistance / speed : null,
+        onTime = homeKnown && within(homeDistance, budgetSeconds * speed, [origin, home]);
       result = {
         known: homeKnown,
         budgetSeconds,
         travelSeconds,
         workSeconds: homeKnown ? Math.max(0, budgetSeconds - travelSeconds) : null,
-        lateBySeconds: homeKnown ? Math.max(0, travelSeconds - budgetSeconds) : null,
+        lateBySeconds: homeKnown ? (onTime ? 0 : travelSeconds - budgetSeconds) : null,
         reason: homeReason,
       };
       break;
@@ -519,7 +507,9 @@ export function expeditionReport(state, command, args = []) {
         budgetSeconds,
         requirements: kit(args.slice(2)).map((i) => {
           const candidates = sources(i.name)
-            .filter((c) => c.available >= i.missing && (2 * c.distance) / speed <= budgetSeconds)
+            .filter(
+              (c) => c.available >= i.missing && within(2 * c.distance, budgetSeconds * speed, [origin, c.position]),
+            )
             .sort((a, b) => a.distance - b.distance);
           return {
             ...i,
@@ -541,12 +531,8 @@ export function registerExpeditionTools(program, { view }) {
   const group = program
     .command('expedition')
     .description('Read-only trip, food, collection, and manual production budgets. Rates are explicit estimates.');
-  for (const [signature, description] of EXPEDITION_COMMANDS) {
-    const name = signature.split(' ')[0];
-    group
-      .command(signature)
-      .description(description)
-      .action((...values) => view((state) => expeditionReport(state, name, values.slice(0, -2).flat())));
-  }
+  registerCommandTable(group, EXPEDITION_COMMANDS, (name, args) =>
+    view((state) => expeditionReport(state, name, args.flat())),
+  );
   return group;
 }

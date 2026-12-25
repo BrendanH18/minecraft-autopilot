@@ -10,24 +10,6 @@ The immediate milestone is an experimental **v0.1.0** on Minecraft 1.21.1. Readi
 
 Implemented: Fabric control, server bot, authenticated bridge/leases, CLI, MCP, Ollama planning, navigation, bounded collection, eating/retreat, explicit handoff, independent criteria, task-scoped storage verification, chest withdrawals, allowlisted basic crafting, and verified packaging. Recorded live results are in [DEVELOPMENT.md](DEVELOPMENT.md#validation).
 
-The November audit identified recovery and verification gaps. The following source changes have regression coverage. The bot side has offline live runs awaiting review; the Fabric side still requires live acceptance:
-
-- Fabric backs off automatic eating for ten seconds after failed consumption. Action and retreat deadlines are checked before eating, so failed food use cannot indefinitely defer recovery.
-- Bot mining has a separate deadline and up to sixty seconds for a return attempt. Takeover, cancellation, expiry, death, and survival interruption still stop collection without starting recovery.
-- If the bot runs out of matching blocks, a pickup during the return can still satisfy the collection quota. A failed return remains a failed action.
-- Combined collection/deposit criteria for the same item check the net increase across inventory and storage, so storing the collected quota does not require gathering a duplicate quota.
-- Deposit verification never uses cached contents for success. On every backend, each container's baseline is the live contents the task's first deposit read there, and the final check reopens only the task's containers. Failed inspection cannot pass using cached contents. Ordinary observations remain last-observed snapshots.
-- Fabric timing policy is extracted into a helper tested without Minecraft. Controller/game integration still needs live tests; helper tests do not establish full backend parity.
-
-## Audit (20 November 2026)
-
-- **Fabric has not run live since 11 November.** That development-client run covered deposits, fresh inspection, and F8 during a transfer. Fabric task-scoped inspection and the full-inventory stop (`31bec80`), and Fabric withdraw and craft (`4cf0b0d`), have only helper tests. Bot crafting passed its mocked tests and still failed intermittently on its first real server (`6d83b48`), so expect similar findings on Fabric.
-- **Bot step 4 is further along than the checklist shows.** Clean offline runs in Boat passed the ten recovery and storage scenarios (`1b1d7f4`) and the eight withdrawal and crafting scenarios (`f0eecd8`). They still need a person's review on the release candidate. The real-model scenarios have not been run.
-- **Most recent effort went outside the critical path.** About half of the last 50 commits added offline planners, recipes, and study combinations. `src/planning-*.js` is 23,008 of the 43,630 lines in `src/*.js`, and most of `docs/` and `test/` serve those tools. None of that work advances a release gate. It does add review, CI, and CLI start-up cost: `src/cli.js` imports every tool group, even for `stop` and `mcp`.
-- **Code review found Fabric crafting risks.** Automatic eating checks only for an open screen, and an inventory-grid craft has none, so eating can start mid-craft and pause `FabricStorage.tick` for up to 5 s against the crafting step's 5 s timeout. Placing a held crafting table trusts the client's predicted block, not the server. The allowlist is defined twice, in `src/recipes.js` and `CraftingRecipes.java`, with no parity test.
-- **Evidence can look more current than it is.** `acceptance status` checks each gate on its own. It does not show that every gate's evidence came from one candidate commit and archive, or that the launcher loaded those jars. The bot runner's results file is separate from acceptance sessions.
-- **Stale documentation** said Fabric ignored scoped inspection, that Fabric had no full-inventory stop, that the bot runner had never run, and that crafting was unimplemented. These were corrected with this audit.
-
 ## Six-month plan: 23 November 2026 – 9 May 2027
 
 Each month is four weeks. Every month's work assumes the month before it shipped. If v0.1.0 slips, its remaining gates come first and later months move back by the same amount. Dates are targets; releases still depend on reviewed acceptance, not the calendar.

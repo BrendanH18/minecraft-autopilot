@@ -36,19 +36,19 @@ def existing_plans():
     # behavior and does not depend on the formatting of their recipe tables.
     source = """
         import { Command } from 'commander';
+        import { registerRecipeGroups } from './packages/planners/src/recipe-groups.js';
+        const methods = JSON.parse(process.argv[1]);
         const plans = [];
-        for (const [group, method] of Object.entries(JSON.parse(process.argv[1]))) {
-          const module = await import(`./packages/planners/src/${group}-tools.js`);
-          const register = module[`register${group[0].toUpperCase()}${group.slice(1)}Tools`];
-          const program = new Command().exitOverride();
-          register(program, { print({ result }) {
-            const station = group === 'ornamentplan' && result.output.endsWith('_glazed_terracotta')
-              ? 'smelting' : method;
-            plans.push([station, result.output, result.produced, result.ingredients]);
-          } });
-          for (const command of program.commands[0].commands) {
-            program.parse([group, command.name(), '1'], { from: 'user' });
-          }
+        let group;
+        const program = new Command().exitOverride();
+        registerRecipeGroups(program, { print({ result }) {
+          const station = group === 'ornamentplan' && result.output.endsWith('_glazed_terracotta')
+            ? 'smelting' : methods[group];
+          plans.push([station, result.output, result.produced, result.ingredients]);
+        } });
+        for (const recipes of program.commands) {
+          group = recipes.name();
+          for (const command of recipes.commands) program.parse([group, command.name(), '1'], { from: 'user' });
         }
         console.log(JSON.stringify(plans));
     """

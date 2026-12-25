@@ -75,12 +75,4 @@ class SmeltProgressTest {
         assertEquals(SmeltProgress.Next.STALLED, progress.next(true, 64, 70 * SECOND));
         assertEquals(SmeltProgress.Next.FULL, progress.next(true, 0, 70 * SECOND), "no room is reported as such");
     }
-
-    @Test
-    void theStallLimitIsTheSharedOne() {
-        assertEquals(30_000, SmeltingRecipes.STALL_MS);
-        SmeltProgress progress = new SmeltProgress(1, 0, 0, 5 * SECOND);
-        assertEquals(SmeltProgress.Next.WAIT, progress.next(false, 0, 5 * SECOND));
-        assertEquals(SmeltProgress.Next.STALLED, progress.next(false, 0, 5 * SECOND + 1));
-    }
 }

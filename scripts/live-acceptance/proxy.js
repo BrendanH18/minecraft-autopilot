@@ -15,12 +15,11 @@ const directionsOf = (direction) => {
 };
 
 /**
- * Listens on `host` (an ephemeral port unless `listenPort` is given) and forwards each connection to
- * `targetHost`:`port`. `pause(direction)` holds that direction for every open and later connection; `resume`
+ * Listens on an ephemeral loopback port and forwards each connection to 127.0.0.1:`port`. `pause(direction)` holds that direction for every open and later connection; `resume`
  * delivers what was held, in order. When one side closes, the other side is ended once its held bytes are delivered.
  * `close()` stops listening and closes every connection at once.
  */
-export async function startProxy({ port, targetHost = '127.0.0.1', host = '127.0.0.1', listenPort = 0 }) {
+export async function startProxy({ port }) {
   const paused = { toServer: false, toClient: false };
   const delivered = { toServer: 0, toClient: 0 };
   const lanes = new Set();
@@ -76,7 +75,7 @@ export async function startProxy({ port, targetHost = '127.0.0.1', host = '127.0
   const server = createServer((client) => {
     connections++;
     open++;
-    const upstream = netConnect({ host: targetHost, port });
+    const upstream = netConnect({ host: '127.0.0.1', port });
     const pair = [client, upstream];
     const own = [lane('toServer', client, upstream), lane('toClient', upstream, client)];
     let closing = pair.length;
@@ -94,7 +93,7 @@ export async function startProxy({ port, targetHost = '127.0.0.1', host = '127.0
   });
   await new Promise((resolve, reject) => {
     server.once('error', reject);
-    server.listen(listenPort, host, () => {
+    server.listen(0, '127.0.0.1', () => {
       server.off('error', reject);
       resolve();
     });
@@ -106,9 +105,7 @@ export async function startProxy({ port, targetHost = '127.0.0.1', host = '127.0
     return { connections, open, paused: { ...paused }, delivered: { ...delivered }, held };
   };
   return {
-    host,
     port: server.address().port,
-    target: { host: targetHost, port },
     /** Holds `toServer`, `toClient`, or both (the default). Returns the stats at the pause. */
     pause(direction) {
       for (const each of directionsOf(direction)) paused[each] = true;

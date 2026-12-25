@@ -34,12 +34,9 @@ test('deposit actions name an item, default to everything held, with bounded cou
   assert.throws(() => normalizeAction({ type: 'deposit', item: 'Oak Log' }));
 });
 
-test('storage inspection is bounded to an action with no model-supplied fields', async () => {
+test('storage inspection takes either no fields or 1 to 16 integer block positions', () => {
   assert.deepEqual(normalizeAction({ type: 'inspect_storage' }), { type: 'inspect_storage' });
   assert.throws(() => normalizeAction({ type: 'inspect_storage', x: 100 }));
-});
-
-test('scoped storage inspection names 1 to 16 integer block positions and nothing else', () => {
   const containers = [
     { x: 3, y: 64, z: -2 },
     { x: -29_999_984, y: -64, z: 29_999_984 },

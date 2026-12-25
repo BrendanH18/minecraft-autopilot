@@ -1,4 +1,5 @@
 import { numeric, positive, count, size, sequence, checked } from './spatial-inputs.js';
+import { budgetFits, difference, fitFloor, wholeCeil, wholeFloor } from './resource-rounding.js';
 
 const NOTE =
   'Abstract light geometry only: maximum source level minus unobstructed Manhattan distance, floored at zero. No occlusion, skylight, game-version behavior, spawning safety, or actual light propagation is checked. Source levels and rates are supplied assumptions. No sources are placed.';
@@ -57,6 +58,9 @@ export const LIGHTPLAN_COMMANDS = [
   ],
 ];
 
+const meets = (source, distance, minimum) => minimum === 0 || budgetFits(minimum + distance, source);
+const wholeReach = (source, used) => fitFloor(source - used, (n) => budgetFits(used + n, source));
+
 export function lightplanCalculation(command, args = []) {
   const spec = LIGHTPLAN_COMMANDS.find(([s]) => s.split(' ')[0] === command);
   if (!spec) throw new Error(`Unknown lightplan command: ${command}.`);
@@ -76,18 +80,21 @@ export function lightplanCalculation(command, args = []) {
       break;
     }
     case 'vertical-reach': {
-      const remaining = numeric(a[0], 0) - positive(a[1]) - Math.abs(numeric(a[2]));
-      result = remaining < 0 ? -1 : remaining;
+      const s = numeric(a[0], 0),
+        m = positive(a[1]),
+        h = Math.abs(numeric(a[2]));
+      if (!meets(s, h, m)) result = -1;
+      else result = difference(s, m + h) === 0 ? 0 : s - m - h;
       break;
     }
     case 'line-spacing': {
-      const r = Math.floor(numeric(a[0], 0) - positive(a[1]));
+      const r = wholeReach(numeric(a[0], 0), positive(a[1]));
       if (r < 0) throw new Error('Source is below minimum.');
       result = 2 * r + 1;
       break;
     }
     case 'square-spacing': {
-      const r = Math.floor(numeric(a[0], 0) - positive(a[1]));
+      const r = wholeReach(numeric(a[0], 0), positive(a[1]));
       if (r < 0) throw new Error('Source is below minimum.');
       result = 2 * Math.floor(r / 2) + 1;
       break;
@@ -125,10 +132,10 @@ export function lightplanCalculation(command, args = []) {
       const s = numeric(a[0], 0),
         x = numeric(a[1]),
         n = size(a[2]),
-        m = numeric(a[3], 0),
-        r = s - m;
-      result =
-        m === 0 ? n : r < 0 ? 0 : Math.max(0, Math.min(n - 1, Math.floor(x + r)) - Math.max(0, Math.ceil(x - r)) + 1);
+        m = numeric(a[3], 0);
+      if (m === 0) result = n;
+      else if (s < m) result = 0;
+      else result = Math.max(0, Math.min(n - 1, wholeReach(s + x, m)) - Math.max(0, -wholeReach(s, x + m)) + 1);
       break;
     }
     case 'line-deficits': {
@@ -137,7 +144,7 @@ export function lightplanCalculation(command, args = []) {
         m = numeric(a[3], 0);
       result = sequence(size(a[2]), (i) => ({
         index: i,
-        deficit: Math.max(0, m - Math.max(0, s - Math.abs(i - x))),
+        deficit: meets(s, Math.abs(i - x), m) ? 0 : m - Math.max(0, s - Math.abs(i - x)),
       })).filter((p) => p.deficit > 0);
       break;
     }
@@ -180,7 +187,7 @@ export function lightplanCalculation(command, args = []) {
       break;
     }
     case 'hanging-limit': {
-      result = Math.max(-1, Math.floor(numeric(a[0], 0) - positive(a[1]) - numeric(a[2], 0)));
+      result = Math.max(-1, wholeReach(numeric(a[0], 0), positive(a[1]) + numeric(a[2], 0)));
       break;
     }
     case 'wall-row-count': {
@@ -190,11 +197,11 @@ export function lightplanCalculation(command, args = []) {
       break;
     }
     case 'fuel-budget': {
-      result = count(a[0]) * Math.ceil(numeric(a[1], 0) / positive(a[2]));
+      result = count(a[0]) * wholeCeil(numeric(a[1], 0) / positive(a[2]));
       break;
     }
     case 'replacement-cycle': {
-      result = count(a[0]) * Math.floor(numeric(a[2], 0) / positive(a[1]));
+      result = count(a[0]) * wholeFloor(numeric(a[2], 0) / positive(a[1]));
       break;
     }
     case 'coverage-lower-bound': {
@@ -203,7 +210,10 @@ export function lightplanCalculation(command, args = []) {
       break;
     }
     case 'level-margin': {
-      result = Math.max(0, numeric(a[0], 0) - numeric(a[1], 0)) - numeric(a[2], 0);
+      const s = numeric(a[0], 0),
+        d = numeric(a[1], 0),
+        m = numeric(a[2], 0);
+      result = difference(s, d + m) === 0 ? 0 : Math.max(0, s - d) - m;
       break;
     }
     case 'rectangle-audit': {
@@ -213,12 +223,14 @@ export function lightplanCalculation(command, args = []) {
         w = size(a[3]),
         d = size(a[4]),
         m = numeric(a[5], 0),
-        levels = sequence(w * d, (i) => Math.max(0, s - Math.abs((i % w) - x) - Math.abs(Math.floor(i / w) - z)));
+        dx = (i) => Math.abs((i % w) - x),
+        dz = (i) => Math.abs(Math.floor(i / w) - z),
+        levels = sequence(w * d, (i) => Math.max(0, s - dx(i) - dz(i)));
       result = {
         minimum: Math.min(...levels),
         maximum: Math.max(...levels),
         mean: levels.reduce((v, n) => v + n, 0) / levels.length,
-        belowMinimum: levels.filter((n) => n < m).length,
+        belowMinimum: levels.filter((_, i) => !meets(s, dx(i) + dz(i), m)).length,
       };
       break;
     }

@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { Command } from 'commander';
-import { SCENE_COMMANDS, sceneReport, registerSceneTools } from '../src/scene-tools.js';
+import { sceneReport, registerSceneTools } from '../src/scene-tools.js';
 const state = () => ({
   connected: true,
   player: { position: { x: 0, y: 64, z: 0 }, dimension: 'minecraft:overworld' },
@@ -64,11 +64,19 @@ test('container-clearance deduplicates containers', () =>
     sceneReport(state(), 'container-clearance').entries.map((p) => p.nearestObservedThreat),
     [1, 2],
   ));
-test('threat-separation computes distinct pair and handles too few', () => {
+test('threat distances use every axis, and separation needs two threats', () => {
   assert.equal(sceneReport(state(), 'threat-separation').pair.distance, 3);
   const s = state();
   s.threats = [];
   assert.equal(sceneReport(s, 'threat-separation').pair, null);
+  s.threats = [
+    { type: 'zombie', x: 3, y: 64, z: 4 },
+    { type: 'skeleton', x: 6, y: 64, z: 8 },
+  ];
+  s.blocks = [{ name: 'minecraft:oak_log', x: 3, y: 64, z: 3 }];
+  assert.equal(sceneReport(s, 'threat-separation').pair.distance, 5);
+  assert.equal(sceneReport(s, 'threats-around', ['0,64,0', '5']).entries.length, 1);
+  assert.equal(sceneReport(s, 'block-clearance', ['oak_log']).entries[0].nearestObservedThreat, 1);
 });
 test('block-centers computes grouped mean', () =>
   assert.deepEqual(sceneReport(state(), 'block-centers').groups, [
@@ -116,22 +124,4 @@ test('query validation rejects bad ranges, coordinates, homes and unknown comman
   assert.throws(() => sceneReport(s, 'blocks-home', ['1']), /saved home/);
   s.connected = false;
   assert.throws(() => sceneReport(s, 'location-gaps'), /Enter a world/);
-});
-test('exactly 25 unique scene commands are exposed', () =>
-  assert.equal(new Set(SCENE_COMMANDS.map(([s]) => s.split(' ')[0])).size, 25));
-
-// The threats a real Mineflayer bot reports (test/mineflayer-driver.test.js checks the observation itself).
-test('spatial scene queries use the threat coordinates of a real bot observation', () => {
-  const observed = {
-    connected: true,
-    player: { position: { x: 0, y: 64, z: 0 }, dimension: 'minecraft:overworld' },
-    threats: [
-      { type: 'minecraft:zombie', distance: 5, x: 3, y: 64, z: 4 },
-      { type: 'minecraft:skeleton', distance: 10, x: 6, y: 64, z: 8 },
-    ],
-  };
-  assert.equal(sceneReport(observed, 'threats-around', ['0,64,0', '5']).entries.length, 1);
-  assert.equal(sceneReport(observed, 'threat-separation').pair.distance, 5);
-  observed.blocks = [{ name: 'minecraft:oak_log', x: 3, y: 64, z: 3 }];
-  assert.equal(sceneReport(observed, 'block-clearance', ['oak_log']).entries[0].nearestObservedThreat, 1);
 });

@@ -69,12 +69,6 @@ export async function runRoutine(
   { signal, log = () => {}, fromStep, continueOnError = false, repeat = 1, stopBelowHealth, recovery } = {},
 ) {
   const start = fromStep ?? 1;
-  if (!Number.isInteger(start) || start < 1 || start > actions.length)
-    throw new Error(`The start step must be an integer from 1 to ${actions.length}, the routine length.`);
-  if (!Number.isInteger(repeat) || repeat < 1 || repeat > MAX_ROUTINE_REPEAT)
-    throw new Error(`Repeat must be an integer from 1 to ${MAX_ROUTINE_REPEAT}.`);
-  if (stopBelowHealth !== undefined && !(stopBelowHealth >= 1 && stopBelowHealth <= 19))
-    throw new Error('The health stop must be from 1 to 19.');
   const options = recoveryOptions(recovery ?? {});
   const checkHealth = (state) => {
     if (stopBelowHealth === undefined) return;

@@ -41,6 +41,7 @@ export function region(value) {
   return { min: corner(Math.min), max: corner(Math.max) };
 }
 export const blockOf = ({ x, y, z }) => ({ x: Math.floor(x), y: Math.floor(y), z: Math.floor(z) });
+export const distance = (a, b) => Math.hypot(a.x - b.x, a.y - b.y, a.z - b.z);
 export const sameBlock = (a, b) => !!a && !!b && axes.every((k) => a[k] === b[k]);
 export function selectedStorage(state, area, requiredLogRoom = 0) {
   const container = state.containers?.find((c) => sameBlock(c, area.storage));
@@ -55,7 +56,6 @@ export function selectedStorage(state, area, requiredLogRoom = 0) {
 }
 export const inside = (p, b) => !!b && axes.every((k) => b.min[k] <= p[k] && p[k] <= b.max[k]);
 export const editable = (scope, p) => !scope.protect.some((b) => inside(p, b));
-export const canHarvest = (scope, p) => inside(p, scope.plot) && editable(scope, p);
 export function* harvestCells(scope) {
   const { min, max } = scope.plot;
   for (let y = min.y; y <= max.y; y++)
@@ -77,10 +77,7 @@ export function taskArea(input, state) {
   if (!state.home || !sameBlock(blockOf(state.home), scope.home))
     throw new Error('Save home and preview again. The task must use the original home.');
   if (!insideWalk(scope, state.player?.position)) throw new Error('Move inside the task radius around home.');
-  const distance = (p) => Math.hypot(p.x - scope.home.x, p.y - scope.home.y, p.z - scope.home.z);
-  const { x, y, z } = state.player.position;
-  if (Math.hypot(x - state.home.x, y - state.home.y, z - state.home.z) > 2)
-    throw new Error('Start within two blocks of the original home.');
+  if (distance(state.player.position, state.home) > 2) throw new Error('Start within two blocks of the original home.');
   if (scope.plot) {
     const { min, max } = scope.plot;
     if (axes.reduce((n, k) => n * (max[k] - min[k] + 1), 1) > 4096)
@@ -89,7 +86,8 @@ export function taskArea(input, state) {
       throw new Error('The gathering plot extends outside the task radius.');
   }
   for (const p of [scope.storage, scope.station, ...(scope.build ?? [])].filter(Boolean)) {
-    if (distance(p) > 12) throw new Error('Keep storage, workstations and the shed within 12 blocks of home.');
+    if (distance(p, scope.home) > 12)
+      throw new Error('Keep storage, workstations and the shed within 12 blocks of home.');
     if (!insideWalk(scope, p) || !editable(scope, p))
       throw new Error(`Block ${p.x},${p.y},${p.z} is protected or outside the task radius.`);
   }

@@ -1,10 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { spawnSync } from 'node:child_process';
-import { Command } from 'commander';
-import { shapeCalculation, registerShapeTools, SHAPE_COMMANDS } from '../src/shape-tools.js';
-import { close } from './assert-close.js';
-import { CLI_PATH } from './cli-path.js';
+import { shapeCalculation, registerShapeTools } from '../src/shape-tools.js';
+import { testGeometryCalculator } from './calculator-suite.js';
 const cases = [
   ['signed-area', ['0,0;2,0;2,2;0,2'], 4],
   ['winding', ['0,0;2,0;2,2;0,2'], 'counterclockwise'],
@@ -179,44 +176,7 @@ const cases = [
   ['diagonals', ['0,0;2,0;2,2;0,2'], 2],
   ['vertex-angle-sum', ['0,0;2,0;2,2;0,2'], 360],
 ];
-test('shape: 25 documented and distinct commands', () => {
-  assert.equal(SHAPE_COMMANDS.length, 25);
-  assert.equal(new Set(SHAPE_COMMANDS.map(([s]) => s.split(' ')[0])).size, 25);
-});
-for (const [command, args, expected] of cases) {
-  test(`shape ${command}: direct expected result and Commander behavior`, async () => {
-    const result = shapeCalculation(command, args);
-    close(result.result, expected, 1e-8);
-    assert.match(result.note, /Offline|Continuous|Abstract/);
-    const program = new Command().exitOverride();
-    let printed;
-    registerShapeTools(program, {
-      print: (value) => {
-        printed = value;
-      },
-    });
-    await program.parseAsync(['shape', command, ...args], { from: 'user' });
-    close(printed.result, expected, 1e-8);
-  });
-  test(`shape ${command}: real CLI`, () => {
-    const run = spawnSync(process.execPath, [CLI_PATH, 'shape', command, ...args], {
-      encoding: 'utf8',
-      timeout: 15000,
-    });
-    assert.equal(run.status, 0, run.stderr);
-    close(JSON.parse(run.stdout).result, expected, 1e-8);
-  });
-  test(`shape ${command}: malformed input rejected`, () => {
-    assert.throws(() => shapeCalculation(command, []));
-    assert.throws(() =>
-      shapeCalculation(
-        command,
-        args.map((v, i) => (i === 0 ? 'NaN' : v)),
-      ),
-    );
-  });
-}
-test('shape: unknown command rejected', () => assert.throws(() => shapeCalculation('unknown', [])));
+testGeometryCalculator('shape', shapeCalculation, registerShapeTools, cases);
 test('shape rejects bow-tie, degenerate, repeated and excessive polygons', () => {
   for (const p of [
     '0,0;2,2;0,2;2,0',

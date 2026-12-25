@@ -1,11 +1,18 @@
 import { checked, sequence } from './spatial-inputs.js';
 
-// Small shared boundary for batch 10's pure, caller-supplied planning tools.
+// Small shared boundary for pure, caller-supplied planning tools.
 // No bridge, files, model, or mutable gameplay state is available here.
 export function demand(condition, message = 'Inputs do not describe a valid plan.') {
   if (!condition) throw new Error(message);
 }
+export const command = (signature, types, description, run) => ({ signature, types, description, run });
 export const sum = (values) => values.reduce((a, b) => a + b, 0);
+export const mod = (value, base) => ((value % base) + base) % base;
+// Whole nonnegative inputs.
+export function gcd(a, b) {
+  while (b) [a, b] = [b, a % b];
+  return a;
+}
 // Preserve low-order terms across long sequences of receipts or durations.
 export function compensatedAdder(initial = 0) {
   let total = initial,
@@ -17,6 +24,12 @@ export function compensatedAdder(initial = 0) {
     total = next;
     return total;
   };
+}
+export function countsById(ids, quantities) {
+  if (quantities) same(ids, quantities);
+  const counts = new Map();
+  for (const [i, id] of ids.entries()) counts.set(id, (counts.get(id) ?? 0) + (quantities?.[i] ?? 1));
+  return counts;
 }
 export function same(...lists) {
   demand(
@@ -39,9 +52,9 @@ function scalar(value, type) {
 
 export function readInput(value, type) {
   if ('nqpicrs'.includes(type) && type.length === 1) return scalar(value, type);
-  if (type === 'indexes') {
+  if (type === 'indexes' || type === 'ids') {
     demand(typeof value === 'string', 'Supply a comma-separated index list, or an empty string.');
-    return value.trim() === '' ? [] : readInput(value, 'C');
+    return value.trim() === '' ? [] : readInput(value, type === 'ids' ? 'S' : 'C');
   }
   if (['l', 'L', 'P', 'C', 'S'].includes(type)) {
     demand(typeof value === 'string', 'Supply a comma-separated numeric list.');

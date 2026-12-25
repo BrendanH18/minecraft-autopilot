@@ -39,5 +39,3 @@ mc-agent packing merge 40 20 64
 mc-agent packing fragmentation 20,30,0,10 64
 mc-agent packing split 10 4
 ```
-
-These calculations do not read inventory, acquire control, or execute a routine. They do not infer recipes, prices, fuel properties, stack sizes, or world conditions. Review assumptions before acting.

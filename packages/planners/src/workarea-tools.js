@@ -1,23 +1,16 @@
-import { navPoint, navNumber } from './navigation.js';
+import { axes, cuboid, navPoint } from './navigation.js';
+import { ledgerNumber } from './ledger-tools.js';
+import { registerCommandTable } from './command-table.js';
 
-const axes = ['x', 'y', 'z'];
 const NOTE =
   'Offline discrete block-cell geometry. Corner coordinates are floored and both endpoint cells are included. No excavation, placement, terrain, ownership, support, or safety checks. Use one dimension for all inputs.';
-function integer(v, min = 0, max = 1e6) {
-  const n = navNumber(v);
-  if (!Number.isSafeInteger(n) || n < min || n > max) throw new Error(`Use an integer from ${min} to ${max}.`);
-  return n;
-}
+const integer = (v, min = 0, max = 1e6) => ledgerNumber(v, min, max, true);
 function safe(n) {
   if (!Number.isSafeInteger(n) || n < 0) throw new Error('Cell count exceeds the safe integer range.');
   return n;
 }
 function box(a, b) {
-  const ps = [a, b].map(navPoint).map((p) => Object.fromEntries(axes.map((k) => [k, Math.floor(p[k])])));
-  return {
-    min: Object.fromEntries(axes.map((k) => [k, Math.min(...ps.map((p) => p[k]))])),
-    max: Object.fromEntries(axes.map((k) => [k, Math.max(...ps.map((p) => p[k]))])),
-  };
+  return cuboid([a, b].map(navPoint).map((p) => Object.fromEntries(axes.map((k) => [k, Math.floor(p[k])]))));
 }
 const size = (b) => Object.fromEntries(axes.map((k) => [k, b.max[k] - b.min[k] + 1]));
 const cells = (b) => (b ? safe(Object.values(size(b)).reduce((n, v) => safe(n * v), 1)) : 0);
@@ -298,10 +291,6 @@ export function workareaCalculation(command, args = []) {
 
 export function registerWorkareaTools(program, { print }) {
   const group = program.command('workarea').description('Offline inclusive block-area partitions and cell accounting.');
-  for (const [signature, description] of WORKAREA_COMMANDS)
-    group
-      .command(signature)
-      .description(description)
-      .action((...values) => print(workareaCalculation(signature.split(' ')[0], values.slice(0, -2))));
+  registerCommandTable(group, WORKAREA_COMMANDS, (name, args) => print(workareaCalculation(name, args)));
   return group;
 }

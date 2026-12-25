@@ -3,10 +3,9 @@
 // and checks the outcome with independent server reads. Kept apart from scenarios.js, which spreads them in.
 import { collectWithRecovery } from '../../src/collect-recovery.js';
 import { bridgeItemTotals, distance, itemTotals, parseDataReply, sameTotals } from './nbt-parse.js';
+import { at, center, forceload, killDrops, laneOrigin, point, resetPlayer, STAND, teleport } from './lane.js';
+import { bridgeAgrees } from './vitals.js';
 
-// Superflat 1.21.1 and lane spacing as in scenarios.js.
-const STAND = -60;
-const laneOrigin = (lane) => ({ x: 96 + 64 * lane, z: 0 });
 const LOG = 'minecraft:oak_log';
 const COBBLESTONE = 'minecraft:cobblestone';
 const AXE = 'minecraft:iron_axe';
@@ -21,13 +20,6 @@ const OVERFLOW = 16;
 const RELEASE =
   'docs/ROADMAP.md: month 4 recovery (inventory recovery: store when full; tool recovery: withdraw or craft a replacement); supplemental, not a v0.1 release gate';
 
-const at = (o, dx, y, dz) => `${o.x + dx} ${y} ${o.z + dz}`;
-const point = (o, dx, y, dz) => ({ x: o.x + dx, y, z: o.z + dz });
-const center = (p) => ({ x: p.x + 0.5, y: p.y, z: p.z + 0.5 });
-const forceload = (o, verb) => `forceload ${verb} ${o.x - 16} ${o.z - 16} ${o.x + 16} ${o.z + 16}`;
-const killDrops = (o) => `kill @e[type=item,x=${o.x},y=${STAND},z=${o.z},distance=..32]`;
-const resetPlayer = (bot) => [`clear ${bot}`, `effect clear ${bot}`];
-const teleport = (bot, p) => `tp ${bot} ${p.x} ${p.y} ${p.z}`;
 const groundItems = (o, id, extra = '') =>
   `@e[type=item,x=${o.x},y=${STAND},z=${o.z},distance=..32,nbt={Item:{id:"${id}"}}${extra}]`;
 const chestItems = (items) => items.map(([id, count], slot) => `{Slot:${slot}b,id:"${id}",count:${count}}`).join(',');
@@ -36,7 +28,7 @@ const chestItems = (items) => items.map(([id, count], slot) => `{Slot:${slot}b,i
  * Every main slot full (an iron axe, 34 cobblestone stacks and 58 oak logs: room for six logs) beside an 18-log patch
  * five blocks west. `storage` puts a chest three blocks east: empty, full of cobblestone, or none at all.
  */
-function overflowPlan({ bot, lane }, storage) {
+export function overflowPlan({ bot, lane }, storage) {
   const o = laneOrigin(lane);
   const start = center(point(o, 0, STAND, 0));
   const chest = storage === 'none' ? null : point(o, 3, STAND, 0);
@@ -244,10 +236,7 @@ async function runOverflow(ctx, plan, storage) {
   ctx.check('axe and cobblestone stacks unchanged', after.totals[AXE] === 1 && after.totals[COBBLESTONE] === 34 * 64, {
     after: after.totals,
   });
-  ctx.check('bridge inventory agrees with the server', sameTotals(bridgeItemTotals(state.inventory), after.totals), {
-    bridge: bridgeItemTotals(state.inventory),
-    server: after.totals,
-  });
+  bridgeAgrees(ctx, state, after.totals);
   if (storage === 'empty') {
     ctx.check(
       `recovery completed: collect → deposit → collect, ${OVERFLOW} collected and 64 stored in one trip`,
@@ -357,10 +346,7 @@ async function runToolRecovery(ctx, plan, { source, ensurePickaxe, blocked }) {
     ground: after.ground,
     mined,
   });
-  ctx.check('bridge inventory agrees with the server', sameTotals(bridgeItemTotals(state.inventory), after.totals), {
-    bridge: bridgeItemTotals(state.inventory),
-    server: after.totals,
-  });
+  bridgeAgrees(ctx, state, after.totals);
   if (blocked) {
     ctx.check(
       'after the pickaxe breaks the failed return ends recovery with the server-observed progress',

@@ -42,6 +42,6 @@ export function runPlanningExample(group, command) {
   const entry = examples.find(([exampleGroup, exampleCommand]) => exampleGroup === group && exampleCommand === command);
   demand(entry, `No worked example for ${group} ${command}. Run study examples to list them.`);
   const [, , args, expected] = entry;
-  const report = calculateOffline(resolvePlanner(group, command), command, args);
+  const report = calculateOffline(resolvePlanner(group), command, args);
   return { group, command, args: structuredClone(args), expected: structuredClone(expected), ...report };
 }

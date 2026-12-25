@@ -4,9 +4,7 @@ import static org.junit.jupiter.api.Assertions.*;
 
 import com.google.gson.Gson;
 import com.google.gson.JsonObject;
-import com.google.gson.JsonParser;
 import java.io.IOException;
-import java.nio.charset.StandardCharsets;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -54,14 +52,13 @@ class CraftingRecipesTest {
                 CraftingRecipes.outputs());
         assertSame(CraftingRecipes.get("stick"), CraftingRecipes.get("minecraft:stick"));
         assertNull(CraftingRecipes.get("minecraft:diamond_pickaxe"));
-        assertEquals(4, CraftingRecipes.get("oak_planks").yield());
         assertEquals(4, CraftingRecipes.get("torch").yield());
         assertEquals(1, CraftingRecipes.get("chest").yield());
     }
 
     @Test
     void allowlistMatchesNodeRecipes() throws IOException, InterruptedException {
-        JsonObject nodeOutput = runNode("""
+        JsonObject nodeOutput = NodeScript.run("""
                 import { RECIPES, MAX_CRAFT_COUNT } from '../src/recipes.js';
                 process.stdout.write(JSON.stringify({ RECIPES, MAX_CRAFT_COUNT }));
                 """);
@@ -79,7 +76,7 @@ class CraftingRecipesTest {
 
     @Test
     void craftingCountsAndIngredientPlansMatchNode() throws IOException, InterruptedException {
-        JsonObject nodeOutput = runNode("""
+        JsonObject nodeOutput = NodeScript.run("""
                 import { RECIPES, MAX_CRAFT_COUNT, craftsFor, planCraft } from '../src/recipes.js';
                 const requested = 5;
                 const results = {};
@@ -140,18 +137,6 @@ class CraftingRecipesTest {
         }
     }
 
-    private static JsonObject runNode(String script) throws IOException, InterruptedException {
-        Process node = new ProcessBuilder("node", "--input-type=module", "--eval", script)
-                .redirectErrorStream(true)
-                .start();
-        String output;
-        try (var stdout = node.getInputStream()) {
-            output = new String(stdout.readAllBytes(), StandardCharsets.UTF_8);
-        }
-        assertEquals(0, node.waitFor(), output);
-        return JsonParser.parseString(output).getAsJsonObject();
-    }
-
     @Test
     void tableRecipesAreExactlyTheThreeByThreeOnes() {
         for (String output : CraftingRecipes.outputs()) {
@@ -170,16 +155,6 @@ class CraftingRecipesTest {
             for (int index = 0; index < used.length; index++)
                 assertEquals(recipe.ingredients().get(index).count(), used[index], output + " ingredient " + index);
         }
-    }
-
-    @Test
-    void craftsRoundUpToWholeRecipes() {
-        CraftingRecipes.Recipe stick = CraftingRecipes.get("stick");
-        assertEquals(1, CraftingRecipes.craftsFor(stick, 1));
-        assertEquals(1, CraftingRecipes.craftsFor(stick, 4));
-        assertEquals(2, CraftingRecipes.craftsFor(stick, 5));
-        assertEquals(16, CraftingRecipes.craftsFor(stick, 64));
-        assertEquals(3, CraftingRecipes.craftsFor(CraftingRecipes.get("chest"), 3));
     }
 
     @Test

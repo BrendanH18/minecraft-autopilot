@@ -1,16 +1,8 @@
-import { navNumber, navPoint } from './navigation.js';
+import { axes, between, bounded, cuboid, distance, navNumber, navPoint, route, within } from './navigation.js';
 
 const NOTE =
   'Offline straight-line geometry in one dimension; terrain, hazards, movement physics, and portal links are not checked.';
-const axes = ['x', 'y', 'z'];
-const distance = (a, b) => Math.hypot(...axes.map((axis) => b[axis] - a[axis]));
 const horizontal = (a, b) => Math.hypot(b.x - a.x, b.z - a.z);
-const blend = (a, b, t) => Object.fromEntries(axes.map((axis) => [axis, a[axis] + (b[axis] - a[axis]) * t]));
-const checkedPoint = (p) => navPoint(axes.map((axis) => p[axis]).join(','));
-function route(values) {
-  if (values.length < 2 || values.length > 50) throw new Error('Give 2 to 50 route points.');
-  return values.map(navPoint);
-}
 function nonnegative(value) {
   const n = navNumber(value);
   if (n < 0 || n > 1e10) throw new Error('Use a nonnegative value no greater than 10000000000.');
@@ -21,21 +13,15 @@ function degrees(value) {
   if (Math.abs(n) > 360) throw new Error('Angle must be between -360 and 360 degrees.');
   return (n * Math.PI) / 180;
 }
-function box(a, b) {
-  return {
-    min: Object.fromEntries(axes.map((axis) => [axis, Math.min(a[axis], b[axis])])),
-    max: Object.fromEntries(axes.map((axis) => [axis, Math.max(a[axis], b[axis])])),
-  };
-}
 const clamp = (p, bounds) =>
   Object.fromEntries(axes.map((axis) => [axis, Math.max(bounds.min[axis], Math.min(bounds.max[axis], p[axis]))]));
-function projection(a, b, p) {
+export function projection(a, b, p) {
   const delta = axes.map((axis) => b[axis] - a[axis]);
   const denominator = delta.reduce((sum, n) => sum + n * n, 0);
   const fraction = denominator
     ? Math.max(0, Math.min(1, axes.reduce((sum, axis, i) => sum + (p[axis] - a[axis]) * delta[i], 0) / denominator))
     : 0;
-  const point = blend(a, b, fraction);
+  const point = between(a, b, fraction);
   return { point, fraction, distance: distance(point, p) };
 }
 function legs(points) {
@@ -51,26 +37,26 @@ function legs(points) {
 function at(points, target) {
   const segments = legs(points),
     total = segments.reduce((sum, leg) => sum + leg.distance, 0);
-  if (target > total) throw new Error('Requested distance exceeds route length.');
+  if (!within(target, total, points)) throw new Error('Requested distance exceeds route length.');
+  const end = Math.min(target, total);
   let covered = 0;
   for (const leg of segments) {
-    if (target <= covered + leg.distance)
+    if (end <= covered + leg.distance)
       return {
-        point: blend(leg.from, leg.to, leg.distance ? (target - covered) / leg.distance : 0),
+        point: between(leg.from, leg.to, leg.distance ? (end - covered) / leg.distance : 0),
         leg: leg.leg,
         distance: target,
         total,
       };
     covered += leg.distance;
   }
-  return { point: points.at(-1), leg: segments.length, distance: target, total };
 }
 
 /** Coordinates are protocol-bounded; no calculator connects to a backend. */
 export function geometryCalculation(name, ...args) {
   let result;
   const points = () => route(args);
-  const pairBox = () => box(navPoint(args[0]), navPoint(args[1]));
+  const pairBox = () => cuboid([navPoint(args[0]), navPoint(args[1])]);
   switch (name) {
     case 'route-legs':
       result = { legs: legs(points()) };
@@ -145,13 +131,7 @@ export function geometryCalculation(name, ...args) {
       const p = route(args.slice(1)),
         target = nonnegative(args[0]),
         end = at(p, target),
-        kept = [p[0]];
-      let cumulative = 0;
-      for (const leg of legs(p)) {
-        cumulative += leg.distance;
-        if (cumulative >= target) break;
-        kept.push(leg.to);
-      }
+        kept = p.slice(0, end.leg);
       if (distance(kept.at(-1), end.point)) kept.push(end.point);
       result = { points: kept, distance: target };
       break;
@@ -195,7 +175,7 @@ export function geometryCalculation(name, ...args) {
         radius = nonnegative(args[1]),
         point = navPoint(args[2]),
         measured = distance(center, point);
-      result = { center, radius, point, distance: measured, contains: measured <= radius };
+      result = { center, radius, point, distance: measured, contains: within(measured, radius, [center, point]) };
       break;
     }
     case 'box-volume': {
@@ -216,7 +196,7 @@ export function geometryCalculation(name, ...args) {
     }
     case 'box-intersection': {
       const a = pairBox(),
-        b = box(navPoint(args[2]), navPoint(args[3]));
+        b = cuboid([navPoint(args[2]), navPoint(args[3])]);
       const min = Object.fromEntries(axes.map((axis) => [axis, Math.max(a.min[axis], b.min[axis])])),
         max = Object.fromEntries(axes.map((axis) => [axis, Math.min(a.max[axis], b.max[axis])]));
       const intersects = axes.every((axis) => min[axis] <= max[axis]);
@@ -225,7 +205,7 @@ export function geometryCalculation(name, ...args) {
     }
     case 'box-union': {
       const a = pairBox(),
-        b = box(navPoint(args[2]), navPoint(args[3]));
+        b = cuboid([navPoint(args[2]), navPoint(args[3])]);
       result = {
         min: Object.fromEntries(axes.map((axis) => [axis, Math.min(a.min[axis], b.min[axis])])),
         max: Object.fromEntries(axes.map((axis) => [axis, Math.max(a.max[axis], b.max[axis])])),
@@ -243,9 +223,10 @@ export function geometryCalculation(name, ...args) {
     case 'sphere-box': {
       const center = navPoint(args[0]),
         radius = nonnegative(args[1]),
-        bounds = box(navPoint(args[2]), navPoint(args[3])),
-        nearest = clamp(center, bounds);
-      result = { intersects: distance(center, nearest) <= radius, nearest, distance: distance(center, nearest) };
+        bounds = cuboid([navPoint(args[2]), navPoint(args[3])]),
+        nearest = clamp(center, bounds),
+        measured = distance(center, nearest);
+      result = { intersects: within(measured, radius, [center, nearest]), nearest, distance: measured };
       break;
     }
     case 'chunk-distance': {
@@ -258,19 +239,19 @@ export function geometryCalculation(name, ...args) {
     }
     case 'chunk-center': {
       const p = navPoint(args[0]);
-      result = { point: checkedPoint({ x: Math.floor(p.x / 16) * 16 + 8, y: p.y, z: Math.floor(p.z / 16) * 16 + 8 }) };
+      result = { point: bounded({ x: Math.floor(p.x / 16) * 16 + 8, y: p.y, z: Math.floor(p.z / 16) * 16 + 8 }) };
       break;
     }
     case 'block-center': {
       const p = navPoint(args[0]);
-      result = { point: checkedPoint(Object.fromEntries(axes.map((axis) => [axis, Math.floor(p[axis]) + 0.5]))) };
+      result = { point: bounded(Object.fromEntries(axes.map((axis) => [axis, Math.floor(p[axis]) + 0.5]))) };
       break;
     }
     case 'bearing-target': {
       const p = navPoint(args[0]),
         yaw = degrees(args[1]),
         length = nonnegative(args[2]);
-      result = { point: checkedPoint({ x: p.x - Math.sin(yaw) * length, y: p.y, z: p.z + Math.cos(yaw) * length }) };
+      result = { point: bounded({ x: p.x - Math.sin(yaw) * length, y: p.y, z: p.z + Math.cos(yaw) * length }) };
       break;
     }
     case 'rotate': {
@@ -280,7 +261,7 @@ export function geometryCalculation(name, ...args) {
         dx = p.x - pivot.x,
         dz = p.z - pivot.z;
       result = {
-        point: checkedPoint({
+        point: bounded({
           x: pivot.x + dx * Math.cos(angle) - dz * Math.sin(angle),
           y: p.y,
           z: pivot.z + dx * Math.sin(angle) + dz * Math.cos(angle),

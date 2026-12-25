@@ -12,19 +12,15 @@ import java.nio.file.StandardCopyOption;
 final class SavedHomes {
     private final Path file;
     private IOException loadFailure;
-    private JsonObject entries;
+    private JsonObject entries = new JsonObject();
 
     SavedHomes(Path file) {
         this.file = file;
-        JsonObject loaded = new JsonObject();
-        IOException failure = null;
         try {
-            loaded = read(file);
+            entries = read(file);
         } catch (IOException exception) {
-            failure = exception;
+            loadFailure = exception;
         }
-        entries = loaded;
-        loadFailure = failure;
     }
 
     private static JsonObject read(Path file) throws IOException {

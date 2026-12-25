@@ -5,7 +5,8 @@
 import { randomUUID } from 'node:crypto';
 import { HALTS, LIFECYCLE_SCENARIOS, describeExpectation } from '../../src/lifecycle-scenarios.js';
 import { bridgeItemTotals, distance, itemTotals, parseDataReply, sameTotals } from './nbt-parse.js';
-import { groundCobblestone, LOG, laneOrigin, STAND, scriptedPlanner, WORN_PICKAXE } from './scenarios.js';
+import { at, center, laneOrigin, point, STAND } from './lane.js';
+import { groundCobblestone, LOG, scriptedPlanner, WORN_PICKAXE } from './scenarios.js';
 
 // Lanes 40 and up, clear of the shared scenario table's lanes.
 export const FIRST_LANE = 40;
@@ -52,10 +53,6 @@ const RELEASE_TAKEOVER = {
   build: 'RELEASE.md has no box for this: build is experimental and outside the v0.1.0 release gates.',
 };
 const EXPERIMENTAL = new Set(['smelt', 'build']);
-
-const at = (o, dx, y, dz) => `${o.x + dx} ${y} ${o.z + dz}`;
-const point = (o, dx, y, dz) => ({ x: o.x + dx, y, z: o.z + dz });
-const center = (p) => ({ x: p.x + 0.5, y: p.y, z: p.z + 0.5 });
 
 /**
  * The fixture for one scenario: a cleared 64-block lane with a start, a walk target 40 blocks east, and what the
@@ -546,9 +543,6 @@ const TABLE = [
 const expiryCommand = (spec, plan) =>
   typeof spec.expiryCommand === 'function' ? spec.expiryCommand(plan) : spec.expiryCommand;
 
-/** Checklist items the runner leaves to a person, and why. */
-export const NOT_SCRIPTED = Object.freeze({});
-
 // How long the proxy may hold the server's replies. The server drops a client that leaves a keep-alive unanswered
 // for 15 s and the client gives up after 30 s without a packet; the hold stays well under both.
 export const HOLD = Object.freeze({ clickMs: 2000, newSessionMs: 2500, maxMs: 8000 });
@@ -666,7 +660,6 @@ export const takeoverScenarios = TABLE.map((spec, index) => {
     keyboard: ['f8', 'escape', 'inventory', 'escape-screen', 'death', 'kick'].includes(spec.trigger),
     // Every takeover scenario joins through the runner's pausable proxy; only stop-held pauses it.
     proxy: true,
-    lifecycle: spec.id,
     spec,
     ...(spec.storageStepDelayTicks && { storageStepDelayTicks: spec.storageStepDelayTicks }),
     // Smelt and build are outside the release gates: a suite runs their items only with `--experimental`.
@@ -691,13 +684,6 @@ export const takeoverIds = takeoverScenarios.map((scenario) => scenario.id);
 
 // ---------------------------------------------------------------------------------------------------------------
 
-const deferred = () => {
-  let resolve;
-  const promise = new Promise((done) => {
-    resolve = done;
-  });
-  return { promise, resolve };
-};
 const settledOf = (promise) =>
   promise.then(
     (value) => ({ ok: true, value }),
@@ -844,8 +830,8 @@ async function startActivity(ctx, plan, spec, session) {
   if (activity === 'idle') {
     const adapter = await ctx.connect();
     session.adapters.push(adapter);
-    const inference = deferred();
-    const answer = deferred();
+    const inference = Promise.withResolvers();
+    const answer = Promise.withResolvers();
     const fetchImpl = scriptedPlanner([plan.decision], {
       before: {
         0: async () => {
@@ -894,7 +880,6 @@ async function startActivity(ctx, plan, spec, session) {
     session.cleanups.push(() => cli.stop());
     return {
       cli,
-      model,
       settled: cli.exited,
       finish: async () => {
         cli.resume();
@@ -923,7 +908,6 @@ async function startActivity(ctx, plan, spec, session) {
     return {
       cli,
       settled: cli.exited,
-      finish: () => cli.exited,
       ready: () => moving(ctx, start),
     };
   }
@@ -1002,9 +986,7 @@ async function startActivity(ctx, plan, spec, session) {
   const timeoutMs = activity.startsWith('collect') ? 120_000 : 60_000;
   return {
     adapter,
-    action,
     settled,
-    finish: () => settled,
     ready: async () => {
       if (!readyWhen) {
         return moving(ctx, start, action.type, previous);
@@ -1061,18 +1043,10 @@ async function trigger(ctx, plan, spec, handle) {
     case 'kill':
       handle.cli.kill();
       return { killed: handle.cli.pid };
-    case 'teleport':
-      return ctx.server.command(plan.hooks.teleport);
-    case 'death':
-      return ctx.server.command(`kill ${ctx.bot}`);
-    case 'kick':
-      return ctx.server.command(plan.hooks.kick);
-    case 'fill':
-      return ctx.server.command(plan.hooks.fillLastSlot);
     case 'wear':
       return { sent: null };
     default:
-      throw new Error(`Unknown trigger ${spec.trigger}.`);
+      return ctx.server.command(TRIGGERS[spec.trigger].during(plan)[0]);
   }
 }
 
@@ -1184,9 +1158,6 @@ export function nothingResumed(jobId, state) {
   return !state.job || (!!jobId && state.job.id === jobId && state.job.status === 'cancelled');
 }
 
-/** The address the client joined: the runner's proxy when the scenario goes through it, else the server itself. */
-export const serverAddress = (ctx) => `127.0.0.1:${ctx.proxy?.port ?? ctx.options.port}`;
-
 /**
  * disconnect-collect after the kick: `mc-agent job` at the disconnect screen, rejoin through the client's screens,
  * then check that nothing resumed (bridge, independent reads, the target logs, the old lease). Returns whether the
@@ -1200,7 +1171,8 @@ async function rejoinChecks(ctx, plan, expect, { jobId, leaseId, handle, atKick 
   const atScreen = await job('mc-agent job at the disconnect screen');
   ctx.check('mc-agent job at the disconnect screen shows manual control and no running job', atScreen.ok, atScreen);
 
-  const address = serverAddress(ctx);
+  // The runner's proxy, which the client first joined through.
+  const address = `127.0.0.1:${ctx.proxy.port}`;
   const rejoined = await ctx.step(
     `rejoin: Tab and Enter (Back to server list), click Direct Connection, type ${address}, Enter`,
     async () => {
@@ -1218,7 +1190,7 @@ async function rejoinChecks(ctx, plan, expect, { jobId, leaseId, handle, atKick 
         },
         { timeoutMs: REJOIN.joinMs, intervalMs: 250 },
       );
-      return { address, sent, joined, proxy: ctx.proxy?.stats?.() ?? null };
+      return { address, sent, joined, proxy: ctx.proxy.stats() };
     },
   );
   const online = await ctx.server.command('list');
@@ -1511,9 +1483,7 @@ async function runTakeover(ctx, plan, spec, lifecycle) {
         break;
       }
       triggeredAt = ctx.now();
-      sent = await ctx.step(TRIGGERS[spec.trigger].text({ ...plan, bot: ctx.bot }), () =>
-        trigger(ctx, plan, spec, handle),
-      );
+      sent = await ctx.step(TRIGGERS[spec.trigger].text(plan), () => trigger(ctx, plan, spec, handle));
       // A worn pickaxe breaks once the second block is mined, after walking to it if need be.
       const timeoutMs = ['suspend', 'kill'].includes(spec.trigger) ? 20_000 : spec.trigger === 'wear' ? 30_000 : 10_000;
       after = await ctx.step('wait for the bridge to show the transition', () =>
@@ -1794,7 +1764,7 @@ const parseJson = (text) => {
 };
 
 /** The promise's value, or `late()` after `timeoutMs`; polled in short sleeps so no long timer outlives it. */
-async function settleWithin(ctx, promise, timeoutMs, late) {
+export async function settleWithin(ctx, promise, timeoutMs, late) {
   let outcome = null;
   promise.then((value) => {
     outcome = { value };
@@ -1837,10 +1807,6 @@ async function runHeldStop(ctx, plan, spec, lifecycle) {
     return at;
   };
   try {
-    if (!proxy) {
-      ctx.check("the client joined through the runner's pausable proxy", false, { proxy: null });
-      return;
-    }
     const probe = await ctx.connect();
     session.adapters.push(probe);
     const baseline = await ctx.step('independent baseline before the command', () => reads(ctx, plan, expect.halts));

@@ -1,16 +1,10 @@
-import { demand, same, sequence, sum } from './offline-kit.js';
+import { command, demand, same, sequence, sum } from './offline-kit.js';
 
-const command = (signature, types, description, run) => ({ signature, types, description, run });
 const perRow = (a, b, fn) => {
   same(a, b);
   return a.map((value, i) => fn(value, b[i]));
 };
 const fits = (span, margin, pitch) => Math.max(0, Math.ceil((span - 2 * margin) / pitch));
-
-function openingArea(openings, width, height) {
-  demand(openings <= width * height, 'Openings exceed the face area.');
-  return width * height - openings;
-}
 
 const orchard = [
   command(
@@ -304,7 +298,9 @@ const greenhouse = [
     'Count rectangular shell wall blocks, counting corners once and subtracting openings.',
     (w, l, h, holes) => {
       demand(w >= 3 && l >= 3, 'The shell needs an interior.');
-      return openingArea(holes, 2 * (w + l) - 4, h);
+      const area = (2 * (w + l) - 4) * h;
+      demand(holes <= area, 'Openings exceed the face area.');
+      return area - holes;
     },
   ),
   command(

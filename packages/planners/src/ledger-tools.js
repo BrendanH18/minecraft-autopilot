@@ -1,7 +1,7 @@
 import { open } from 'node:fs/promises';
 import { constants } from 'node:fs';
 import { parseSnapshot, itemName, FOOD_VALUES, maxStackSize } from '../../../src/cli-views.js';
-import { parseStockKit } from './stock-tools.js';
+import { names as allowed, parseStockKit } from './stock-tools.js';
 import { navNumber } from './navigation.js';
 
 const NOTE =
@@ -40,12 +40,10 @@ export function ledgerItems(value) {
       n = row.count;
     if (!Number.isSafeInteger(n) || n < 0) throw new Error('Item counts must be nonnegative safe integers.');
     const total = (map.get(name) ?? 0) + n;
-    if (!Number.isSafeInteger(total)) throw new Error('Item total exceeds safe integer precision.');
     if (total > 1_000_000_000) throw new Error('Item quantity exceeds the supported one-billion-item evidence bound.');
     if (total) map.set(name, total);
   }
   const aggregate = [...map.values()].reduce((n, v) => n + v, 0);
-  if (!Number.isSafeInteger(aggregate)) throw new Error('Total exceeds safe integer precision.');
   if (aggregate > 1_000_000_000) throw new Error('Item total exceeds the supported one-billion-item evidence bound.');
   return map;
 }
@@ -60,18 +58,14 @@ const hungerEach = (name) => (Object.hasOwn(FOOD_VALUES, name.slice(10)) ? FOOD_
 export const ledgerHunger = (map) => [...map].reduce((n, [name, count]) => n + count * hungerEach(name), 0);
 export const ledgerStacks = (map) =>
   [...map].reduce((n, [name, count]) => n + Math.ceil(count / maxStackSize(name).maxStack), 0);
-const sum = (map) => [...map.values()].reduce((n, v) => n + v, 0);
-const rows = (a, b) =>
+export const sum = (map) => [...map.values()].reduce((n, v) => n + v, 0);
+export const rows = (a, b) =>
   [...new Set([...a.keys(), ...b.keys()])].sort().map((name) => ({
     name,
     before: a.get(name) ?? 0,
     after: b.get(name) ?? 0,
     delta: (b.get(name) ?? 0) - (a.get(name) ?? 0),
   }));
-function allowed(values) {
-  if (!values.length || values.length > 100) throw new Error('Give 1 to 100 item names.');
-  return new Set(values.map(itemName));
-}
 
 export const LEDGER_COMMANDS = [
   ['item-percent <before> <after> <item>', 'Report percent quantity change; a zero baseline has no percentage.'],

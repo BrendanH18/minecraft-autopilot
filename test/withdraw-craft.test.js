@@ -1,21 +1,13 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { EventEmitter } from 'node:events';
-import { randomUUID } from 'node:crypto';
 import { setImmediate as nextTurn } from 'node:timers/promises';
-import minecraftData from 'minecraft-data';
 import recipeLoader from 'prismarine-recipe';
 import { Vec3 } from 'vec3';
 import { DemoDriver } from '../src/demo-driver.js';
 import { MineflayerDriver } from '../src/mineflayer-driver.js';
-import { normalizeAction } from '../src/protocol.js';
+import { flatWorldBot, held, registry, run } from './fake-bot.js';
 
-const registry = minecraftData('1.21.1');
 const { Recipe } = recipeLoader(registry);
-const run = (driver, action, signal = new AbortController().signal, progress = []) =>
-  driver.execute(normalizeAction(action), { signal, onProgress: (message) => progress.push(message) });
-const held = (inventory, name) =>
-  inventory.filter((stack) => stack.name === name).reduce((sum, stack) => sum + stack.count, 0);
 
 test('demo withdraw takes from the chest, reports it with its prior contents, and updates the observation', async () => {
   const driver = new DemoDriver({ scenario: 'stocked' });
@@ -166,23 +158,12 @@ function botFixture(
     tableOpens = true,
   } = {},
 ) {
-  const bot = new EventEmitter();
-  const world = new Map(Object.entries(blocks));
-  const slots = Array(36).fill(null);
-  const stackSize = (name) => registry.itemsByName[name].stackSize;
-  const give = (name, count) => {
-    for (const stack of slots.filter((stack) => stack?.name === name)) {
-      const added = Math.min(count, stackSize(name) - stack.count);
-      stack.count += added;
-      count -= added;
-    }
-    for (let slot = 0; count > 0 && slot < 36; slot++)
-      if (!slots[slot]) {
-        slots[slot] = { name, count: Math.min(count, stackSize(name)) };
-        count -= slots[slot].count;
-      }
-    return count;
-  };
+  const { bot, world, slots, trips, give } = flatWorldBot({
+    start,
+    blocks,
+    items,
+    properties: { type: 'single', waterlogged: false },
+  });
   const take = (name, count) => {
     for (const stack of slots.filter((stack) => stack?.name === name)) {
       const taken = Math.min(count, stack.count);
@@ -194,12 +175,7 @@ function botFixture(
     });
     assert.equal(count, 0, `took more ${name} than held`);
   };
-  for (const [name, count] of items) give(name, count);
-  const stacks = () =>
-    slots
-      .map((stack, index) => stack && { ...stack, slot: 9 + index, type: registry.itemsByName[stack.name].id })
-      .filter(Boolean);
-  const log = { trips: [], windows: [], batches: [], crafts: [], placed: [], equipped: [], tables: [], clicks: [] };
+  const log = { trips, windows: [], batches: [], crafts: [], placed: [], equipped: [], tables: [], clicks: [] };
   // The output recipesAll was last asked for: the table window's result slot shows it once the grid is filled.
   let output = null;
   // A crafting grid whose result slot shows the requested output once any cell is filled.
@@ -228,47 +204,11 @@ function botFixture(
       },
     };
   };
-  const blockAt = (position) => {
-    const key = `${position.x},${position.y},${position.z}`;
-    const name = world.get(key) ?? (position.y < 64 ? 'stone' : 'air');
-    return {
-      name,
-      type: registry.blocksByName[name].id,
-      position,
-      boundingBox: name === 'air' ? 'empty' : 'block',
-      getProperties: () => ({ facing: 'west', type: 'single', waterlogged: false }),
-    };
-  };
   Object.assign(bot, {
-    registry,
-    entity: { position: start },
-    entities: {},
-    username: 'Test',
-    player: { uuid: randomUUID() },
-    game: { dimension: 'overworld' },
-    health: 20,
-    food: 20,
-    currentWindow: null,
     // The player's own window: result slot 0, 2x2 grid 1-4, main slots from 9.
-    inventory: Object.assign(craftingWindow({ type: 'minecraft:inventory', start: 9 }), { items: stacks }),
-    pathfinder: {
-      setMovements() {},
-      setGoal() {},
-      goto: async (goal) => {
-        log.trips.push({ x: goal.x, y: goal.y, z: goal.z });
-        bot.entity.position = new Vec3(goal.x + 1.5, goal.y, goal.z + 0.5);
-      },
-    },
-    findBlocks: ({ matching, maxDistance }) =>
-      [...world]
-        .map(([key, name]) => ({ position: new Vec3(...key.split(',').map(Number)), name }))
-        .filter(
-          ({ position, name }) =>
-            [matching].flat().includes(registry.blocksByName[name].id) &&
-            position.distanceTo(bot.entity.position) <= maxDistance,
-        )
-        .map(({ position }) => position),
-    blockAt,
+    inventory: Object.assign(craftingWindow({ type: 'minecraft:inventory', start: 9 }), {
+      items: bot.inventory.items,
+    }),
     openContainer: async (block) => {
       const key = `${block.position.x},${block.position.y},${block.position.z}`;
       const stored = (contents[key] ??= {});
@@ -278,7 +218,7 @@ function botFixture(
         inventoryEnd: 63,
         get slots() {
           const all = Array(63).fill(null);
-          for (const stack of stacks()) all[27 + stack.slot - 9] = stack;
+          for (const stack of bot.inventory.items()) all[27 + stack.slot - 9] = stack;
           return all;
         },
         containerItems: () =>
@@ -388,10 +328,6 @@ function botFixture(
       world.set(`${at.x},${at.y},${at.z}`, 'crafting_table');
       take('crafting_table', 1);
     },
-    clearControlStates() {},
-    deactivateItem() {},
-    stopDigging() {},
-    quit: () => bot.emit('end', 'Closed'),
   });
   const driver = new MineflayerDriver(bot, { host: 'fixture', port: 25565 }, {}, 'unused');
   t.after(() => driver.close());
@@ -598,6 +534,33 @@ test('a crafting table within 16 blocks is walked to without digging, and a bloc
     (await run(placing.driver, { type: 'craft', item: 'chest', count: 1 })).message,
     /^Placed a crafting table at -1 64 0\./,
   );
+});
+
+test('a held table is never placed against a block that a click would open or use', async (t) => {
+  for (const ground of [
+    'loom',
+    'dispenser',
+    'jukebox',
+    'note_block',
+    'ender_chest',
+    'shulker_box',
+    'beacon',
+    'furnace',
+  ]) {
+    const { driver, log } = botFixture(t, {
+      blocks: { '1,63,0': ground },
+      items: [
+        ['crafting_table', 1],
+        ['oak_planks', 8],
+      ],
+    });
+    assert.match(
+      (await run(driver, { type: 'craft', item: 'chest', count: 1 })).message,
+      /^Placed a crafting table at 0 64 1\./,
+      ground,
+    );
+    assert.deepEqual(log.placed, ['(0, 64, 1)'], ground);
+  }
 });
 
 test('crafting stops between crafts on handoff and when the result would have no room', async (t) => {

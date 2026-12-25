@@ -14,8 +14,6 @@ ordered from -384 to 384. Nearest limits are integers from 1 to 1000. Grid sizes
 range from 1 to 60,000,000 and align to the world origin; negative indices use
 floor division. Grids count entries, not unique entity identities.
 
-Each command below is an independently callable addition (local numbering 1–25).
-
 1. `blocks-cylinder <radius> <minimum-rise> <maximum-rise>`: select observed blocks by horizontal distance and relative height.
 2. `blocks-corridor <from> <to> <width>`: select blocks within width of a finite 3D segment, including spherical end caps.
 3. `blocks-nearest-k <point> <limit>`: select up to limit blocks nearest an arbitrary point, retaining input order on ties.
@@ -58,8 +56,3 @@ mc-agent terrain threats-nearest-k 10,64,10 5
 mc-agent terrain block-components oak_log
 mc-agent terrain block-cross-section y 64
 ```
-
-`packages/planners/test/terrain-tools.test.js` checks expected behavior and Commander dispatch for
-all 25 commands, plus bounds, unsupported collections, duplicate cells, negative
-grid indices, and degenerate segments. No live Fabric acceptance claim follows
-from these reports or their fixture tests.

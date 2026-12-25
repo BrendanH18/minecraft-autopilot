@@ -3,11 +3,10 @@
 // Each scenario checks the job against independent server reads: the player's Inventory and Pos, and the furnace
 // block entity's Items. Kept apart from scenarios.js, which spreads them in.
 import { smeltMessages } from '../../src/smelting.js';
-import { bridgeItemTotals, distance, itemTotals, sameTotals } from './nbt-parse.js';
+import { distance, itemTotals, sameTotals } from './nbt-parse.js';
+import { around, at, center, forceload, killDrops, laneOrigin, point, resetPlayer, STAND, teleport } from './lane.js';
+import { bridgeAgrees } from './vitals.js';
 
-// Superflat 1.21.1 and lane spacing as in scenarios.js.
-const STAND = -60;
-const laneOrigin = (lane) => ({ x: 96 + 64 * lane, z: 0 });
 const FURNACE = 'minecraft:furnace';
 const COBBLESTONE = 'minecraft:cobblestone';
 const STONE = 'minecraft:stone';
@@ -20,14 +19,7 @@ const NEXT_ITEM_MS = 40_000;
 const RELEASE =
   'docs/ROADMAP.md: month 5 smelting (exact counts, missing fuel, a furnace in use, a placed furnace, and cancel or stop mid-smelt); experimental and supplemental, not a v0.1 release gate';
 
-const at = (o, dx, y, dz) => `${o.x + dx} ${y} ${o.z + dz}`;
-const point = (o, dx, y, dz) => ({ x: o.x + dx, y, z: o.z + dz });
-const center = (p) => ({ x: p.x + 0.5, y: p.y, z: p.z + 0.5 });
 const xyz = ({ x, y, z }) => `${x} ${y} ${z}`;
-const forceload = (o, verb) => `forceload ${verb} ${o.x - 16} ${o.z - 16} ${o.x + 16} ${o.z + 16}`;
-const killDrops = (o) => `kill @e[type=item,x=${o.x},y=${STAND},z=${o.z},distance=..32]`;
-const resetPlayer = (bot) => [`clear ${bot}`, `effect clear ${bot}`];
-const teleport = (bot, p) => `tp ${bot} ${p.x} ${p.y} ${p.z}`;
 const short = (id) => id.replace('minecraft:', '');
 const describe = (held) =>
   Object.entries(held)
@@ -44,16 +36,7 @@ function smeltPlan({ bot, lane }, { furnace = 'empty', held }) {
   const start = center(point(o, 0, STAND, 0));
   const where = furnace === 'none' ? null : point(o, 2, STAND, 0);
   const area = `${at(o, -4, STAND, -4)} ${at(o, 4, STAND + 3, 4)}`;
-  const beside = [
-    [1, 0],
-    [0, 1],
-    [-1, 0],
-    [0, -1],
-    [1, 1],
-    [-1, 1],
-    [-1, -1],
-    [1, -1],
-  ].map(([dx, dz]) => point(o, dx, STAND, dz));
+  const beside = around(o);
   const stock = furnace === 'busy' ? `{Items:[{Slot:2b,id:"${INGOT}",count:64}]}` : '';
   return {
     origin: o,
@@ -142,11 +125,6 @@ const baseline = (ctx, plan, before) =>
       (plan.points.furnace ? before.block && sameSlots(before.furnace, plan.stock) : before.beside.length === 0),
     { before, held: plan.held, stock: plan.stock },
   );
-const bridgeAgrees = (ctx, state, server) =>
-  ctx.check('bridge inventory agrees with the server', sameTotals(bridgeItemTotals(state.inventory), server), {
-    bridge: bridgeItemTotals(state.inventory),
-    server,
-  });
 
 async function runSmelt(ctx, plan, { item, count, expected }) {
   const { furnace, start } = plan.points;

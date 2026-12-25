@@ -186,7 +186,7 @@ export function selectRoutine(actions, command, ...args) {
 }
 
 export const SELECT_ROUTINE_COMMANDS = [
-  ['item <file> <item>', 'Keep all collect/deposit requests mentioning one item.'],
+  ['item <file> <item>', 'Keep all requests mentioning one item.'],
   ['except-item <file> <item>', 'Remove requests mentioning one item.'],
   ['types <file> <types...>', 'Keep an explicit set of action types.'],
   ['between-types <file> <start-type> <end-type>', 'Extract the first inclusive ordered type-delimited section.'],
@@ -202,8 +202,8 @@ export const SELECT_ROUTINE_COMMANDS = [
   ['goto-sphere <file> <center> <radius>', 'Keep goto destinations inside an inclusive sphere.'],
   ['goto-chunk <file> <chunk-x> <chunk-z>', 'Keep goto destinations in one horizontal chunk.'],
   ['goto-altitude <file> <minimum> <maximum>', 'Keep goto destinations in an inclusive altitude range.'],
-  ['first-per-item <file>', 'Keep the first collect and first deposit request for each item.'],
-  ['last-per-item <file>', 'Keep the last collect and last deposit request for each item.'],
+  ['first-per-item <file>', 'Keep the first request of each action type for each item.'],
+  ['last-per-item <file>', 'Keep the last request of each action type for each item.'],
   ['every-nth <file> <start> <stride>', 'Keep periodically spaced original steps.'],
   ['indices <file> <steps...>', 'Keep distinct selected steps in original order.'],
   ['exclude-indices <file> <steps...>', 'Remove distinct selected steps.'],

@@ -1,8 +1,6 @@
-import { demand, same, sequence, sum } from './offline-kit.js';
+import { command, countsById, demand, same, sequence, sum, mod } from './offline-kit.js';
 
-const command = (signature, types, description, run) => ({ signature, types, description, run });
 const batches = (count, capacity) => Math.ceil(count / capacity);
-const mod = (value, base) => ((value % base) + base) % base;
 
 function indices(count) {
   return sequence(count, (i) => i);
@@ -29,13 +27,6 @@ function locateEntry(lengths, page) {
     offset -= length;
   }
   throw new Error('Page exceeds the publication length.');
-}
-
-function countsById(ids, quantities) {
-  if (quantities) same(ids, quantities);
-  const counts = new Map();
-  for (const [i, id] of ids.entries()) counts.set(id, (counts.get(id) ?? 0) + (quantities?.[i] ?? 1));
-  return counts;
 }
 
 const mapCommands = [
@@ -480,13 +471,9 @@ const bookCommands = [
   ),
   command(
     'copy-collation <observed-pages> <expected-count>',
-    ['indexes', 's'],
+    ['ids', 's'],
     'Report the first out-of-order, missing or excess page in an observed sequence.',
     (observed, count) => {
-      demand(
-        observed.every((page) => page > 0),
-        'Page numbers must be positive.',
-      );
       const mismatch = observed.findIndex((p, i) => p !== i + 1 || i >= count);
       if (mismatch >= 0)
         return { position: mismatch + 1, expected: mismatch < count ? mismatch + 1 : null, actual: observed[mismatch] };
@@ -588,10 +575,7 @@ const bannerCommands = [
     'mirror-wing <left-wing> <center-color>',
     ['S', 's'],
     'Build a symmetric hanging order around a central banner.',
-    (left, center) => {
-      demand(left.length * 2 + 1 <= 1000, 'Mirrored hall exceeds 1000 banners.');
-      return [...left, center, ...left.toReversed()];
-    },
+    (left, center) => [...left, center, ...left.toReversed()],
   ),
   command(
     'symmetry-repairs <color-ids>',
@@ -645,17 +629,12 @@ const bannerCommands = [
   ),
   command(
     'wash-down <current-pattern> <target-prefix>',
-    ['S', 'indexes'],
+    ['S', 'ids'],
     'Count top layers to remove to reach the specified lower-layer recipe, or null if impossible.',
-    (current, target) => {
-      demand(
-        target.every((id) => id > 0),
-        'Layer IDs must be positive.',
-      );
-      return target.length <= current.length && target.every((v, i) => current[i] === v)
+    (current, target) =>
+      target.length <= current.length && target.every((v, i) => current[i] === v)
         ? current.length - target.length
-        : null;
-    },
+        : null,
   ),
   command(
     'dye-budget <layer-color-ids> <copies> <dye-stocks>',
@@ -788,13 +767,9 @@ const bannerCommands = [
   ),
   command(
     'template-checkout <pattern-ids> <available-ids>',
-    ['S', 'indexes'],
+    ['S', 'ids'],
     'List distinct missing reusable template IDs in recipe order.',
     (patterns, available) => {
-      demand(
-        available.every((id) => id > 0),
-        'Template IDs must be positive.',
-      );
       const have = new Set(available);
       return [...new Set(patterns)].filter((id) => !have.has(id));
     },
@@ -810,14 +785,10 @@ const bannerCommands = [
   ),
   command(
     'replacement-plan <mounted-designs> <desired-designs> <spare-designs>',
-    ['S', 'S', 'indexes'],
+    ['S', 'S', 'ids'],
     'Allocate removed banners and spare copies to mismatched positions, then list designs still needed.',
     (mounted, desired, spares) => {
       same(mounted, desired);
-      demand(
-        spares.every((id) => id > 0),
-        'Design IDs must be positive.',
-      );
       const stock = countsById(spares);
       const changes = indices(mounted.length).filter((i) => mounted[i] !== desired[i]);
       for (const i of changes) stock.set(mounted[i], (stock.get(mounted[i]) ?? 0) + 1);
@@ -833,17 +804,12 @@ const bannerCommands = [
   ),
   command(
     'layer-diff <mounted-layers> <desired-layers>',
-    ['indexes', 'indexes'],
+    ['ids', 'ids'],
     'List one-based differing layer positions including added and removed layers.',
-    (mounted, desired) => {
-      demand(
-        [...mounted, ...desired].every((id) => id > 0),
-        'Layer IDs must be positive.',
-      );
-      return indices(Math.max(mounted.length, desired.length))
+    (mounted, desired) =>
+      indices(Math.max(mounted.length, desired.length))
         .filter((i) => mounted[i] !== desired[i])
-        .map((i) => ({ position: i + 1, from: mounted[i] ?? null, to: desired[i] ?? null }));
-    },
+        .map((i) => ({ position: i + 1, from: mounted[i] ?? null, to: desired[i] ?? null })),
   ),
 ];
 

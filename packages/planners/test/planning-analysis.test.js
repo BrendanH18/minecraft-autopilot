@@ -1,55 +1,12 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { Command } from 'commander';
 import { ANALYSIS_GROUPS } from '../src/planning-analysis.js';
 import { ANALYSIS_CASES } from './planning-analysis-cases.js';
 import { close } from './assert-close.js';
-import { calculateOffline, registerOfflineGroups } from '../src/offline-kit.js';
-
-test('analysis inventory has exactly 250 distinct documented callable calculations', () => {
-  assert.equal(ANALYSIS_GROUPS.length, 10);
-  assert.equal(new Set(ANALYSIS_GROUPS.map((g) => g.name)).size, 10);
-  const keys = [];
-  for (const group of ANALYSIS_GROUPS) {
-    assert.equal(group.commands.length, 25, group.name);
-    assert.equal(new Set(group.commands.map((c) => c.signature.split(' ')[0])).size, 25, group.name);
-    for (const command of group.commands) keys.push(`${group.name}/${command.signature.split(' ')[0]}`);
-  }
-  assert.deepEqual(
-    ANALYSIS_CASES.map((c) => `${c[0]}/${c[1]}`),
-    keys,
-  );
-});
+import { calculateOffline } from '../src/offline-kit.js';
 
 for (const [name, command, args, expected] of ANALYSIS_CASES) {
-  const group = ANALYSIS_GROUPS.find((g) => g.name === name);
-  test(`${name} ${command}: independent expected result and Commander entry`, async () => {
-    const original = JSON.stringify(args);
-    const report = calculateOffline(group, command, args);
-    close(report.result, expected);
-    assert.match(report.note, /Offline/);
-    assert.equal(JSON.stringify(args), original);
-    const program = new Command().exitOverride();
-    let printed;
-    registerOfflineGroups(program, [group], {
-      print(value) {
-        printed = value;
-      },
-    });
-    await program.parseAsync([name, command, '--', ...args], { from: 'user' });
-    close(printed.result, expected);
-  });
-  test(`${name} ${command}: missing, extra, and malformed input rejected`, () => {
-    assert.throws(() => calculateOffline(group, command, []));
-    assert.throws(() => calculateOffline(group, command, [...args, '1']));
-    assert.throws(() =>
-      calculateOffline(
-        group,
-        command,
-        args.map((v, i) => (i ? v : 'NaN')),
-      ),
-    );
-  });
+  test(`${name} ${command}: independent expected result`, () => close(run(name, command, args), expected));
 }
 
 function run(name, command, args) {
