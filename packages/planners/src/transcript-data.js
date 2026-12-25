@@ -1,5 +1,7 @@
 import { readTranscript } from '../../../src/transcript.js';
 
+export { transcriptData } from '../../../src/transcript.js';
+
 export const TRANSCRIPT_NOTE =
   'Offline recorded evidence only. Decisions are requests, not proof of execution; missing outcomes, timings, settings, and usage remain unknown. Inter-event gaps include unrecorded work and are not model latency.';
 export const eventTypes = new Set(['start', 'decision', 'result', 'error', 'rejection', 'finish']);
@@ -19,36 +21,6 @@ export function timestamp(value) {
   const time = Date.parse(value);
   return Number.isFinite(time) ? time : null;
 }
-export function transcriptData(content) {
-  if (typeof content !== 'string') throw new Error('The transcript must be text.');
-  const rows = [],
-    invalid = [],
-    runs = [];
-  let run = null;
-  content.split('\n').forEach((text, i) => {
-    if (!text.trim()) return;
-    let data;
-    try {
-      data = JSON.parse(text);
-    } catch {}
-    const valid = data !== null && typeof data === 'object' && !Array.isArray(data) && typeof data.event === 'string';
-    if (!run || (valid && (data.event === 'start' || run.finished))) {
-      run = { run: runs.length + 1, rows: [], invalid: [], finished: false };
-      runs.push(run);
-    }
-    if (!valid) {
-      const row = { line: i + 1, run: run.run, text };
-      invalid.push(row);
-      run.invalid.push(row);
-      return;
-    }
-    const row = { line: i + 1, run: run.run, data };
-    rows.push(row);
-    run.rows.push(row);
-    if (data.event === 'finish') run.finished = true;
-  });
-  return { rows, invalid, runs };
-}
 export const countBy = (rows, key) => {
   const counts = new Map();
   for (const row of rows) {
@@ -57,7 +29,6 @@ export const countBy = (rows, key) => {
   }
   return [...counts].map(([value, count]) => ({ value, count }));
 };
-export const starts = (data) => data.rows.filter((r) => r.data.event === 'start');
 export const finishes = (data) => data.rows.filter((r) => r.data.event === 'finish');
 export const decisions = (data) => data.rows.filter((r) => r.data.event === 'decision');
 export function runInfo(run) {

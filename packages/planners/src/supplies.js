@@ -1,4 +1,4 @@
-import { COLLECTIBLE_BLOCKS } from '../../../src/objective.js';
+import { COLLECTIBLE_BLOCKS } from '../../../src/recipes.js';
 import {
   inventoryView,
   itemName,
@@ -6,17 +6,18 @@ import {
   foodView,
   freeSlotsView,
   maxStackSize,
+  observedStackSize,
   uniqueContainers,
   distanceTo,
 } from '../../../src/cli-views.js';
+import { registerCommandTable } from './command-table.js';
+import { aggregate as counts, sum as total } from './stock-tools.js';
 
 const short = (name) => name.replace(/^minecraft:/, '');
 const tool = (name) =>
   /_(?:sword|pickaxe|axe|shovel|hoe)$/.test(name) ||
   /^(?:bow|crossbow|trident|shield|shears|fishing_rod|flint_and_steel)$/.test(short(name));
 const armor = (name) => /_(?:helmet|chestplate|leggings|boots)$/.test(name) || short(name) === 'elytra';
-const counts = (stacks) => inventoryView({ inventory: stacks }).items;
-const total = (stacks) => stacks.reduce((sum, stack) => sum + stack.count, 0);
 const quantity = (value, minimum = 1) => {
   const number = Number(value);
   if (!/^\d+$/.test(String(value)) || !Number.isSafeInteger(number) || number < minimum || number > 1_000_000)
@@ -283,7 +284,7 @@ export function suppliesReport(state, command, args = []) {
       };
     }
     case 'nonstackable':
-      return { items: items.filter((item) => maxStackSize(item.name).maxStack === 1), note: packingNote };
+      return { items: items.filter((item) => observedStackSize(item.name).maxStack === 1), note: packingNote };
     case 'partial-stacks':
       return {
         stacks: stacks
@@ -291,7 +292,7 @@ export function suppliesReport(state, command, args = []) {
             name: stack.name,
             slot: stack.slot ?? null,
             count: stack.count,
-            ...maxStackSize(stack.name),
+            ...observedStackSize(stack.name),
           }))
           .filter((stack) => stack.count < stack.maxStack)
           .map((stack) => ({ ...stack, remaining: stack.maxStack - stack.count })),
@@ -299,7 +300,7 @@ export function suppliesReport(state, command, args = []) {
       };
     case 'consolidation': {
       const estimates = items.map((item) => {
-        const size = maxStackSize(item.name),
+        const size = observedStackSize(item.name),
           occupied = stacks.filter((stack) => stack.name === item.name).length;
         return {
           ...item,
@@ -324,12 +325,6 @@ export function registerSupplies(program, { view }) {
   const group = program
     .command('supplies')
     .description('Read-only inventory and last-observed storage planning reports.');
-  for (const [signature, description] of supplyCommands) {
-    const name = signature.split(' ')[0];
-    group
-      .command(signature)
-      .description(description)
-      .action((...values) => view((state) => suppliesReport(state, name, values.slice(0, -2))));
-  }
+  registerCommandTable(group, supplyCommands, (name, args) => view((state) => suppliesReport(state, name, args)));
   return group;
 }

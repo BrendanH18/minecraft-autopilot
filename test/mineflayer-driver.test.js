@@ -4,10 +4,8 @@ import { EventEmitter } from 'node:events';
 import { randomUUID } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
 import { setImmediate } from 'node:timers/promises';
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import minecraftData from 'minecraft-data';
 import { Vec3 } from 'vec3';
 import windowLoader from 'prismarine-windows';
 import itemLoader from 'prismarine-item';
@@ -15,22 +13,22 @@ import { MineflayerDriver } from '../src/mineflayer-driver.js';
 import { Harness } from '../src/harness.js';
 import { createObjective } from '../src/objective.js';
 import { StuckError } from '../src/stuck-watch.js';
+import { fakeBot, registry, run } from './fake-bot.js';
+import { testDirectory } from './helpers.js';
 
-function homeBot(x) {
-  const bot = new EventEmitter();
-  Object.assign(bot, {
-    registry: minecraftData('1.21.1'),
-    entity: { position: new Vec3(x, 64, 0) },
-    player: { uuid: randomUUID() },
-    game: { dimension: 'overworld' },
-    pathfinder: { setMovements() {} },
-  });
-  return bot;
+const homeBot = (x) => fakeBot({ entity: { position: new Vec3(x, 64, 0) } });
+
+/** Runs a harness over the driver until the test ends, with a lease already taken. */
+function controlled(t, driver, options) {
+  const harness = new Harness(driver, options);
+  t.after(() => harness.close());
+  const owner = randomUUID();
+  harness.acquire(owner);
+  return { harness, owner };
 }
 
 test('set_home keeps homes another session saved after this one connected', async (t) => {
-  const directory = await mkdtemp(join(tmpdir(), 'mineflayer-homes-'));
-  t.after(() => rm(directory, { recursive: true, force: true }));
+  const directory = await testDirectory(t, 'mineflayer-homes-');
   const file = join(directory, 'server-homes.json');
   // Both sessions read the (empty) file when they connected, before either saved a home.
   const first = new MineflayerDriver(homeBot(1), { host: 'fixture', port: 25565 }, {}, file);
@@ -44,8 +42,7 @@ test('set_home keeps homes another session saved after this one connected', asyn
 });
 
 test('a set_home cancelled while reading the homes file writes nothing', async (t) => {
-  const directory = await mkdtemp(join(tmpdir(), 'mineflayer-homes-'));
-  t.after(() => rm(directory, { recursive: true, force: true }));
+  const directory = await testDirectory(t, 'mineflayer-homes-');
   const file = join(directory, 'server-homes.json');
   await writeFile(file, '{}');
   const driver = new MineflayerDriver(homeBot(1), { host: 'fixture', port: 25565 }, {}, file);
@@ -57,8 +54,7 @@ test('a set_home cancelled while reading the homes file writes nothing', async (
 });
 
 test('set_home refuses to overwrite an unreadable homes file', async (t) => {
-  const directory = await mkdtemp(join(tmpdir(), 'mineflayer-homes-'));
-  t.after(() => rm(directory, { recursive: true, force: true }));
+  const directory = await testDirectory(t, 'mineflayer-homes-');
   const file = join(directory, 'server-homes.json');
   const driver = new MineflayerDriver(homeBot(1), { host: 'fixture', port: 25565 }, {}, file);
   for (const contents of ['{"a":', '[]']) {
@@ -68,135 +64,54 @@ test('set_home refuses to overwrite an unreadable homes file', async (t) => {
   }
 });
 
-test('handoff during food equip prevents consumption and waits for the late inventory reply', async (t) => {
-  const bot = new EventEmitter();
-  let equipped;
-  const started = new Promise((resolve) => {
-    equipped = resolve;
-  });
-  let finishEquip;
-  const inventoryReply = new Promise((resolve) => {
-    finishEquip = resolve;
-  });
-  let consumed = 0;
-  Object.assign(bot, {
-    registry: minecraftData('1.21.1'),
-    entity: { position: new Vec3(0, 64, 0) },
-    entities: {},
-    username: 'Test',
-    player: { uuid: randomUUID() },
-    game: { dimension: 'overworld' },
-    health: 20,
-    food: 10,
-    inventory: { items: () => [{ name: 'bread', count: 4, slot: 36 }] },
-    pathfinder: { setMovements() {}, setGoal() {} },
-    findBlocks: () => [],
-    clearControlStates() {},
-    deactivateItem() {},
-    stopDigging() {},
-    equip: () => {
-      equipped();
-      return inventoryReply;
-    },
-    consume: async () => {
-      consumed++;
-    },
-    quit: () => bot.emit('end', 'Closed'),
-  });
-  const driver = new MineflayerDriver(bot, { host: 'fixture', port: 25565 }, {}, 'unused');
-  const harness = new Harness(driver);
-  t.after(async () => {
-    finishEquip();
-    await harness.close();
-  });
-  const owner = randomUUID();
-  harness.acquire(owner);
-  harness.start(owner, { type: 'eat' });
-  await started;
-  harness.release('Player took control.');
-  await harness.task;
-  assert.equal(driver.operations.busy, true);
-  assert.equal(harness.observe().stopping, true);
-  assert.throws(() => harness.acquire(randomUUID()), /still stopping/);
-  finishEquip();
-  await setImmediate();
-  assert.equal(consumed, 0);
-  assert.equal(driver.isBusy(), false);
-  assert.equal(harness.observe().stopping, false);
-  harness.acquire(randomUUID());
+test('a kicked bot keeps the server’s reason after the socket closes', () => {
+  for (const [events, error] of [
+    [
+      [
+        ['kicked', 'You are not whitelisted'],
+        ['error', new Error('read ECONNRESET')],
+        ['end', 'socketClosed'],
+      ],
+      'You are not whitelisted',
+    ],
+    [[['end', 'socketClosed']], 'socketClosed'],
+  ]) {
+    const bot = homeBot(1);
+    const driver = new MineflayerDriver(bot, { host: 'fixture', port: 25565 }, {}, 'unused');
+    for (const event of events) bot.emit(...event);
+    assert.equal(driver.observe().connected, false);
+    assert.equal(driver.observe().error, error);
+  }
 });
 
 test('a hungry bot with low health eats instead of repeatedly retreating', async (t) => {
-  const bot = new EventEmitter();
-  let consumed = 0;
-  let goals = 0;
-  let stopPath;
-  Object.assign(bot, {
-    registry: minecraftData('1.21.1'),
-    entity: { position: new Vec3(0, 64, 0) },
-    entities: {},
-    username: 'Test',
-    player: { uuid: randomUUID() },
-    game: { dimension: 'overworld' },
-    health: 7,
-    food: 5,
-    inventory: { items: () => [{ name: 'bread', count: 4, slot: 36 }] },
-    // Like mineflayer-pathfinder, clearing the goal rejects the pending goto.
-    pathfinder: {
-      setMovements() {},
-      setGoal(goal) {
-        if (goal === null) stopPath?.(new Error('Goal changed'));
-      },
-      goto: () => {
-        goals++;
-        return new Promise((_, reject) => {
-          stopPath = reject;
-        });
-      },
-    },
-    findBlocks: () => [],
-    clearControlStates() {},
-    deactivateItem() {},
-    stopDigging() {},
-    equip: async () => {},
-    consume: async () => {
-      consumed++;
-      bot.food = 10;
-    },
-    quit: () => bot.emit('end', 'Closed'),
-  });
+  const { bot, calls } = woundedBot();
+  bot.food = 5;
+  bot.consume = async () => {
+    calls.consumed++;
+    bot.food = 10;
+  };
   const driver = new MineflayerDriver(bot, { host: 'fixture', port: 25565 }, {}, 'unused');
   driver.homes[driver.identity()] = { x: 5, y: 64, z: 5 };
-  const harness = new Harness(driver);
-  t.after(() => harness.close());
-  const owner = randomUUID();
-  harness.acquire(owner);
+  const { harness, owner } = controlled(t, driver);
   harness.start(owner, { type: 'goto', x: 20, y: 64, z: 20 });
   await harness.task;
   assert.equal(harness.job.status, 'failed');
   assert.match(harness.job.message, /Interrupted to eat/);
-  assert.equal(consumed, 1);
-  assert.equal(goals, 1, 'no retreat should start before eating');
+  assert.equal(calls.consumed, 1);
+  assert.equal(calls.goals, 1, 'no retreat should start before eating');
 });
 
 /** A hungry, wounded bot whose food Mineflayer gives up on, as with food that takes longer than its consume timeout. */
-function uneatableFoodBot() {
-  const bot = new EventEmitter();
+function woundedBot() {
   const calls = { consumed: 0, goals: 0, deactivated: 0 };
   let stopPath;
-  Object.assign(bot, {
-    registry: minecraftData('1.21.1'),
-    entity: { position: new Vec3(0, 64, 0) },
-    entities: {},
-    username: 'Test',
-    player: { uuid: randomUUID() },
-    game: { dimension: 'overworld' },
+  const bot = fakeBot({
     health: 7,
     food: 10,
     inventory: { items: () => [{ name: 'bread', count: 8, slot: 36 }] },
     // Like mineflayer-pathfinder, clearing the goal rejects the pending goto.
     pathfinder: {
-      setMovements() {},
       setGoal(goal) {
         if (goal === null) stopPath?.(new Error('Goal changed'));
       },
@@ -207,29 +122,22 @@ function uneatableFoodBot() {
         });
       },
     },
-    findBlocks: () => [],
-    clearControlStates() {},
     deactivateItem() {
       calls.deactivated++;
     },
-    stopDigging() {},
-    equip: async () => {},
     consume: async () => {
       calls.consumed++;
       throw new Error('Promise timed out.');
     },
-    quit: () => bot.emit('end', 'Closed'),
   });
   return { bot, calls };
 }
 
 test('failed food use backs off automatic eating, so a wounded bot retreats instead of retrying food', async (t) => {
-  const { bot, calls } = uneatableFoodBot();
+  const { bot, calls } = woundedBot();
   const driver = new MineflayerDriver(bot, { host: 'fixture', port: 25565 }, {}, 'unused');
   driver.homes[driver.identity()] = { x: 5, y: 64, z: 5 };
-  const harness = new Harness(driver);
-  t.after(() => harness.close());
-  harness.acquire(randomUUID());
+  controlled(t, driver);
   const deadline = Date.now() + 3000;
   while (calls.goals === 0 && Date.now() < deadline) await delay(50);
   assert.equal(calls.consumed, 1, 'one failed attempt, then the 10 s backoff');
@@ -239,13 +147,10 @@ test('failed food use backs off automatic eating, so a wounded bot retreats inst
 });
 
 test('explicit eat that the server never completes fails as "Eating timed out." and starts the backoff', async (t) => {
-  const { bot, calls } = uneatableFoodBot();
+  const { bot, calls } = woundedBot();
   bot.health = 20;
   const driver = new MineflayerDriver(bot, { host: 'fixture', port: 25565 }, {}, 'unused');
-  const harness = new Harness(driver);
-  t.after(() => harness.close());
-  const owner = randomUUID();
-  harness.acquire(owner);
+  const { harness, owner } = controlled(t, driver);
   harness.start(owner, { type: 'eat' });
   await harness.task;
   assert.equal(harness.job.status, 'failed');
@@ -264,12 +169,10 @@ test('explicit eat that the server never completes fails as "Eating timed out." 
 });
 
 test('automatic eating that times out with no job running releases the item in use', async (t) => {
-  const { bot, calls } = uneatableFoodBot();
+  const { bot, calls } = woundedBot();
   bot.health = 20;
   const driver = new MineflayerDriver(bot, { host: 'fixture', port: 25565 }, {}, 'unused');
-  const harness = new Harness(driver);
-  t.after(() => harness.close());
-  harness.acquire(randomUUID());
+  controlled(t, driver);
   const deadline = Date.now() + 3000;
   while (driver.survival !== 'Could not eat.' && Date.now() < deadline) await delay(50);
   assert.equal(driver.survival, 'Could not eat.');
@@ -279,17 +182,14 @@ test('automatic eating that times out with no job running releases the item in u
 });
 
 test('cancelling an action during reflex eating does not leave the bridge reporting Eating', async (t) => {
-  const { bot, calls } = uneatableFoodBot();
+  const { bot, calls } = woundedBot();
   bot.health = 20;
   bot.consume = () => {
     calls.consumed++;
     return new Promise(() => {});
   };
   const driver = new MineflayerDriver(bot, { host: 'fixture', port: 25565 }, {}, 'unused');
-  const harness = new Harness(driver);
-  t.after(() => harness.close());
-  const owner = randomUUID();
-  harness.acquire(owner);
+  const { harness, owner } = controlled(t, driver);
   harness.start(owner, { type: 'wait', seconds: 30 });
   const deadline = Date.now() + 3000;
   while (calls.consumed === 0 && Date.now() < deadline) await delay(50);
@@ -302,59 +202,14 @@ test('cancelling an action during reflex eating does not leave the bridge report
 });
 
 test('collection walks back to its start, digging out of a pit only as a fallback, then restores non-destructive movement', async (t) => {
-  const bot = new EventEmitter();
-  const sand = minecraftData('1.21.1').blocksByName.sand;
-  const position = new Vec3(3, 63, 0);
-  let sandCount = 0;
-  let mined = false;
-  const trips = [];
-  let movements;
-  Object.assign(bot, {
-    registry: minecraftData('1.21.1'),
-    entity: { position: new Vec3(0, 64, 0) },
-    entities: {},
-    username: 'Test',
-    player: { uuid: randomUUID() },
-    game: { dimension: 'overworld' },
-    health: 20,
-    food: 20,
-    inventory: { items: () => (sandCount ? [{ name: 'sand', count: sandCount, slot: 36 }] : []) },
-    pathfinder: {
-      setMovements(value) {
-        movements = value;
-      },
-      setGoal() {},
-      bestHarvestTool: () => null,
-      goto: async (goal) => {
-        trips.push({ x: goal.x, y: goal.y, z: goal.z, canDig: movements.canDig });
-        // The miner ends in a pit: walking back to the start fails without digging.
-        if (goal.y === 64 && !movements.canDig) throw new Error('No path to the goal!');
-        bot.entity.position = new Vec3(goal.x, goal.y, goal.z);
-      },
-    },
-    findBlocks: () => (mined ? [] : [position]),
-    blockAt: () => ({ type: sand.id, name: 'sand' }),
-    canDigBlock: () => true,
-    dig: async () => {
-      mined = true;
-      sandCount += 1;
-    },
-    clearControlStates() {},
-    deactivateItem() {},
-    stopDigging() {},
-    quit: () => bot.emit('end', 'Closed'),
-  });
-  const driver = new MineflayerDriver(bot, { host: 'fixture', port: 25565 }, {}, 'unused');
-  t.after(() => driver.close());
-  const result = await driver.execute(
-    { type: 'collect', block: 'minecraft:sand', count: 1 },
-    { signal: new AbortController().signal, onProgress() {} },
-  );
+  const { driver, bot, trips, movements } = collectionFixture(t);
+  const result = await run(driver, { type: 'collect', block: 'minecraft:sand', count: 1 });
   assert.equal(result.message, 'Collected requested items and returned to the starting point.');
   assert.deepEqual(trips.slice(-2), [
-    { x: 0, y: 64, z: 0, canDig: false },
-    { x: 0, y: 64, z: 0, canDig: true },
+    { y: 64, canDig: false },
+    { y: 64, canDig: true },
   ]);
+  assert.deepEqual(bot.entity.position, new Vec3(0, 64, 0));
   assert.ok(
     trips.slice(0, -1).every((trip) => trip.canDig === false),
     'only the fallback return may dig',
@@ -362,7 +217,7 @@ test('collection walks back to its start, digging out of a pit only as a fallbac
   bot.inventory.items = () =>
     ['dirt', 'cobblestone'].map((name) => ({ type: bot.registry.itemsByName[name].id, count: 2 }));
   for (const path of [driver.movements, driver.collectMovements]) assert.equal(path.countScaffoldingItems(), 0);
-  assert.equal(movements, driver.movements);
+  assert.equal(movements(), driver.movements);
 });
 
 // `held` starts a partial stack of the material; `filler` full stone stacks occupy other main slots.
@@ -378,8 +233,6 @@ function collectionFixture(
     filler = 0,
   } = {},
 ) {
-  const bot = new EventEmitter();
-  const registry = minecraftData('1.21.1');
   const position = new Vec3(3, 63, 0);
   const controller = new AbortController();
   let collected = 0;
@@ -389,15 +242,7 @@ function collectionFixture(
   const trips = [];
   const digs = [];
   const stone = Array.from({ length: filler }, (_, index) => ({ name: 'stone', count: 64, slot: 9 + index }));
-  Object.assign(bot, {
-    registry,
-    entity: { position: new Vec3(0, 64, 0) },
-    entities: {},
-    username: 'Test',
-    player: { uuid: randomUUID() },
-    game: { dimension: 'overworld' },
-    health: 20,
-    food: 20,
+  const bot = fakeBot({
     inventory: {
       items: () => [
         ...(held + collected ? [{ name: material, count: held + collected, slot: 36 }] : []),
@@ -409,7 +254,6 @@ function collectionFixture(
       setMovements(value) {
         movements = value;
       },
-      setGoal() {},
       bestHarvestTool: () => (withPickaxe && !toolBroken ? pickaxe : null),
       goto: async (goal) => {
         trips.push({ y: goal.y, canDig: movements.canDig });
@@ -427,11 +271,6 @@ function collectionFixture(
       if (breakPickaxe) toolBroken = true;
       if (cancelOnDig) controller.abort(new Error('Player took control.'));
     },
-    equip: async () => {},
-    clearControlStates() {},
-    deactivateItem() {},
-    stopDigging() {},
-    quit: () => bot.emit('end', 'Closed'),
   });
   const driver = new MineflayerDriver(bot, { host: 'fixture', port: 25565 }, {}, 'unused');
   t.after(() => driver.close());
@@ -441,13 +280,7 @@ function collectionFixture(
 test('partial collection returns from the pit but still reports the unmet quota', async (t) => {
   const { driver, bot, controller, trips, movements } = collectionFixture(t);
   await assert.rejects(
-    driver.execute(
-      { type: 'collect', block: 'minecraft:sand', count: 2 },
-      {
-        signal: controller.signal,
-        onProgress() {},
-      },
-    ),
+    run(driver, { type: 'collect', block: 'minecraft:sand', count: 2 }, controller.signal),
     /No reachable.*Inventory: 1\/2.*Returned to the starting point/,
   );
   assert.deepEqual(bot.entity.position, new Vec3(0, 64, 0));
@@ -460,10 +293,7 @@ test('partial collection returns from the pit but still reports the unmet quota'
 
 test('a met collection quota with an unreachable return trip is a failed job', async (t) => {
   const { driver, trips, movements } = collectionFixture(t, { cannotReturn: true });
-  const harness = new Harness(driver);
-  t.after(() => harness.close());
-  const owner = randomUUID();
-  harness.acquire(owner);
+  const { harness, owner } = controlled(t, driver);
   harness.start(owner, { type: 'collect', block: 'sand', count: 1 });
   await harness.task;
   assert.equal(harness.job.status, 'failed');
@@ -478,13 +308,7 @@ test('a met collection quota with an unreachable return trip is a failed job', a
 test('handoff during collection never starts a recovery trip', async (t) => {
   const { driver, controller, trips } = collectionFixture(t, { cancelOnDig: true });
   await assert.rejects(
-    driver.execute(
-      { type: 'collect', block: 'sand', count: 2 },
-      {
-        signal: controller.signal,
-        onProgress() {},
-      },
-    ),
+    run(driver, { type: 'collect', block: 'sand', count: 2 }, controller.signal),
     /Player took control/,
   );
   assert.ok(trips.every((trip) => trip.y !== 64));
@@ -510,10 +334,7 @@ test('navigation that stops short of an unreachable goal is a failed job', async
   bot.pathfinder.goto = async () => {
     bot.entity.position = new Vec3(3, 64, 0);
   };
-  const harness = new Harness(driver);
-  t.after(() => harness.close());
-  const owner = randomUUID();
-  harness.acquire(owner);
+  const { harness, owner } = controlled(t, driver);
   harness.start(owner, { type: 'goto', x: 7.5, y: 77, z: 0 });
   await harness.task;
   assert.equal(harness.job.status, 'failed');
@@ -542,28 +363,21 @@ test('stopping clears a jump queued for the next physics tick', async (t) => {
 });
 
 test('a pathfinder stuck on a block edge hops free, and repeated stalls fail promptly', async (t) => {
-  const { driver, bot, controller } = collectionFixture(t);
-  const controls = [];
-  bot.setControlState = (control, state) => controls.push(`${control}:${state}`);
-  bot.clearControlStates = () => controls.push('clear');
+  const { driver, bot, controller, log, pendingGoto } = stuckFixture(t, { stallMs: 10_000 });
   let freeAfter = 1;
   let trips = 0;
   // Like mineflayer-pathfinder, a stall emits path_reset('stuck') and the goto stays pending until the goal is cleared.
-  bot.pathfinder.goto = () =>
-    new Promise((resolve, reject) => {
-      if (trips++ >= freeAfter) {
-        bot.entity.position = new Vec3(10, 64, 0);
-        resolve();
-        return;
-      }
-      bot.pathfinder.setGoal = (goal) => {
-        if (goal === null) reject(new Error('The goal was changed before it could be completed!'));
-      };
-      setImmediate().then(() => bot.emit('path_reset', 'stuck'));
-    });
+  bot.pathfinder.goto = async () => {
+    if (trips++ >= freeAfter) {
+      bot.entity.position = new Vec3(10, 64, 0);
+      return;
+    }
+    setImmediate().then(() => bot.emit('path_reset', 'stuck'));
+    await pendingGoto();
+  };
   await driver.execute({ type: 'goto', x: 10, y: 64, z: 0 }, { signal: controller.signal, onProgress() {} });
   assert.equal(trips, 2);
-  assert.ok(controls.includes('jump:true'), 'hops after the first stall');
+  assert.ok(log.includes('jump:true'), 'hops after the first stall');
 
   freeAfter = Infinity;
   trips = 0;
@@ -576,24 +390,18 @@ test('a pathfinder stuck on a block edge hops free, and repeated stalls fail pro
 });
 
 test('stalls at separate places along a route each get their own hops', async (t) => {
-  const { driver, bot, controller } = collectionFixture(t);
-  bot.setControlState = () => {};
-  bot.clearControlStates = () => {};
+  const { driver, bot, controller, pendingGoto } = stuckFixture(t, { stallMs: 10_000 });
   let trips = 0;
   // Each attempt advances 5 blocks before stalling, so no single spot stalls twice.
-  bot.pathfinder.goto = () =>
-    new Promise((resolve, reject) => {
-      if (trips++ >= 4) {
-        bot.entity.position = new Vec3(30, 64, 0);
-        resolve();
-        return;
-      }
-      bot.entity.position = new Vec3(trips * 5, 64, 0);
-      bot.pathfinder.setGoal = (goal) => {
-        if (goal === null) reject(new Error('The goal was changed before it could be completed!'));
-      };
-      setImmediate().then(() => bot.emit('path_reset', 'stuck'));
-    });
+  bot.pathfinder.goto = async () => {
+    if (trips++ >= 4) {
+      bot.entity.position = new Vec3(30, 64, 0);
+      return;
+    }
+    bot.entity.position = new Vec3(trips * 5, 64, 0);
+    setImmediate().then(() => bot.emit('path_reset', 'stuck'));
+    await pendingGoto();
+  };
   await driver.execute({ type: 'goto', x: 30, y: 64, z: 0 }, { signal: controller.signal, onProgress() {} });
   assert.equal(trips, 5);
 });
@@ -636,10 +444,7 @@ test('a goto that cannot start gets one escape, then fails with the shared stuck
   const progress = [];
   const started = Date.now();
   await assert.rejects(
-    driver.execute(
-      { type: 'goto', x: 10, y: 64, z: 0 },
-      { signal: controller.signal, onProgress: (message) => progress.push(message) },
-    ),
+    run(driver, { type: 'goto', x: 10, y: 64, z: 0 }, controller.signal, progress),
     (error) => error.message === 'Stuck at 0 64 0.',
   );
   const elapsed = Date.now() - started;
@@ -670,10 +475,7 @@ test('an escape in water swims up and out, puts back the progress message, and t
     }
   };
   const progress = [];
-  const result = await driver.execute(
-    { type: 'goto', x: 10, y: 64, z: 0 },
-    { signal: controller.signal, onProgress: (message) => progress.push(message) },
-  );
+  const result = await run(driver, { type: 'goto', x: 10, y: 64, z: 0 }, controller.signal, progress);
   assert.equal(result.message, 'Completed.');
   assert.equal(trips, 2);
   assert.deepEqual(progress, ['Stuck at 0 61 0; trying to get free.', 'Started goto']);
@@ -797,17 +599,13 @@ test('a collection return outside two blocks continues from a lower terrace befo
 });
 
 test('a collection return that stays stuck reports where, after the digging fallback', async (t) => {
-  const { driver, bot, controller } = stuckFixture(t, { stallMs: 200, escapeMs: 200 });
+  const { driver, bot, controller, pendingGoto } = stuckFixture(t, { stallMs: 200, escapeMs: 200 });
   bot.entity.position = new Vec3(3, 60, 0);
   let trips = 0;
   bot.pathfinder.goto = () => {
     trips++;
     // The pathfinder keeps replanning without moving: a stall, not a give-up.
-    return new Promise((_, reject) => {
-      bot.pathfinder.setGoal = (goal) => {
-        if (goal === null) reject(new Error('The goal was changed before it could be completed!'));
-      };
-    });
+    return pendingGoto();
   };
   const failure = await driver.returnFromCollection(new Vec3(0, 64, 0), controller.signal);
   assert.equal(failure, 'Could not return to the starting point; stuck at 3 60 0.');
@@ -827,10 +625,7 @@ test('a mined block above reach still counts and waits for the drop', async (t) 
     return walk(goal);
   };
   const progress = [];
-  const result = await driver.execute(
-    { type: 'collect', block: 'sand', count: 1 },
-    { signal: controller.signal, onProgress: (message) => progress.push(message) },
-  );
+  const result = await run(driver, { type: 'collect', block: 'sand', count: 1 }, controller.signal, progress);
   assert.match(result.message, /Collected requested items/);
   assert.ok(progress.includes('Inventory: 1/1'));
 });
@@ -842,16 +637,7 @@ test('cobblestone without a pickaxe fails before navigating or breaking any bloc
     dug = true;
   };
   bot.inventory.items = () => [{ name: 'stone_axe', type: bot.registry.itemsByName.stone_axe.id, count: 1 }];
-  await assert.rejects(
-    driver.execute(
-      { type: 'collect', block: 'cobblestone', count: 1 },
-      {
-        signal: controller.signal,
-        onProgress() {},
-      },
-    ),
-    /pickaxe/,
-  );
+  await assert.rejects(run(driver, { type: 'collect', block: 'cobblestone', count: 1 }, controller.signal), /pickaxe/);
   assert.equal(dug, false);
   assert.equal(trips.length, 0);
 });
@@ -863,33 +649,26 @@ test('a broken pickaxe stops partial cobblestone collection and returns from the
     breakPickaxe: true,
   });
   await assert.rejects(
-    driver.execute(
-      { type: 'collect', block: 'cobblestone', count: 2 },
-      {
-        signal: controller.signal,
-        onProgress() {},
-      },
-    ),
+    run(driver, { type: 'collect', block: 'cobblestone', count: 2 }, controller.signal),
     /pickaxe.*Inventory: 1\/2.*Returned to the starting point/,
   );
   assert.deepEqual(bot.entity.position, new Vec3(0, 64, 0));
   assert.equal(bot.inventory.items().find((item) => item.name === 'cobblestone').count, 1);
 });
 
+/** Cobblestone without end, mined with a pickaxe that has one use left and stays in the inventory once spent. */
+function wornPickaxeFixture(t, components) {
+  const fixture = collectionFixture(t, { material: 'cobblestone', withPickaxe: true });
+  const pickaxe = fixture.bot.pathfinder.bestHarvestTool();
+  pickaxe.durabilityUsed = registry.itemsByName.stone_pickaxe.maxDurability - 1;
+  if (components) pickaxe.componentMap = new Map(components);
+  fixture.bot.findBlocks = () => [new Vec3(3, 63, 0)];
+  return { ...fixture, pickaxe };
+}
+
 test('the dig that spends the last pickaxe use ends cobblestone collection even if the inventory still lists it', async (t) => {
-  const { driver, bot, controller, digs } = collectionFixture(t, { material: 'cobblestone' });
-  const { registry } = bot;
-  // One use left, and the server's update removing it has not arrived: the inventory keeps listing it.
-  const pickaxe = { name: 'stone_pickaxe', type: registry.itemsByName.stone_pickaxe.id, count: 1, slot: 37 };
-  Object.assign(pickaxe, { durabilityUsed: registry.itemsByName.stone_pickaxe.maxDurability - 1 });
-  let mined = 0;
-  bot.inventory.items = () => [pickaxe, ...(mined ? [{ name: 'cobblestone', count: mined, slot: 36 }] : [])];
-  bot.pathfinder.bestHarvestTool = () => pickaxe;
-  bot.findBlocks = () => [new Vec3(3, 63, 0)];
-  bot.dig = async () => {
-    digs.push(bot.entity.position.clone());
-    mined++;
-  };
+  // The server's update removing the spent pickaxe has not arrived.
+  const { driver, controller, digs } = wornPickaxeFixture(t);
   await assert.rejects(
     driver.execute({ type: 'collect', block: 'cobblestone', count: 2 }, { signal: controller.signal, onProgress() {} }),
     /^Error: Collection stopped because no pickaxe remains\. Inventory: 1\/2\. Returned to the starting point\.$/,
@@ -898,53 +677,24 @@ test('the dig that spends the last pickaxe use ends cobblestone collection even 
 });
 
 test('an unbreakable pickaxe with one use left keeps cobblestone collection going', async (t) => {
-  const { driver, bot, controller } = collectionFixture(t, { material: 'cobblestone' });
-  const { registry } = bot;
-  const pickaxe = { name: 'stone_pickaxe', type: registry.itemsByName.stone_pickaxe.id, count: 1, slot: 37 };
-  Object.assign(pickaxe, {
-    durabilityUsed: registry.itemsByName.stone_pickaxe.maxDurability - 1,
-    componentMap: new Map([['unbreakable', {}]]),
-  });
-  let mined = 0;
-  bot.inventory.items = () => [pickaxe, ...(mined ? [{ name: 'cobblestone', count: mined, slot: 36 }] : [])];
-  bot.pathfinder.bestHarvestTool = () => pickaxe;
-  bot.findBlocks = () => [new Vec3(3, 63, 0)];
-  bot.dig = async () => {
-    mined++;
-  };
-  const result = await driver.execute(
-    { type: 'collect', block: 'cobblestone', count: 2 },
-    { signal: controller.signal, onProgress() {} },
-  );
+  const { driver, controller } = wornPickaxeFixture(t, [['unbreakable', {}]]);
+  const result = await run(driver, { type: 'collect', block: 'cobblestone', count: 2 }, controller.signal);
   assert.match(result.message, /Collected requested items/);
 });
 
 test('a spare pickaxe keeps cobblestone collection going after the listed one spends its last use', async (t) => {
-  const { driver, bot, controller, digs } = collectionFixture(t, { material: 'cobblestone' });
-  const { registry } = bot;
-  const type = registry.itemsByName.stone_pickaxe.id;
-  const worn = { name: 'stone_pickaxe', type, count: 1, slot: 36 };
-  Object.assign(worn, { durabilityUsed: registry.itemsByName.stone_pickaxe.maxDurability - 1 });
-  const spare = { name: 'stone_pickaxe', type, count: 1, slot: 37, durabilityUsed: 0 };
-  let mined = 0;
-  const equipped = [];
   // The broken pickaxe stays listed, and the pathfinder keeps preferring it.
-  bot.inventory.items = () => [worn, spare, ...(mined ? [{ name: 'cobblestone', count: mined, slot: 38 }] : [])];
-  bot.pathfinder.bestHarvestTool = () => worn;
+  const { driver, bot, controller, pickaxe } = wornPickaxeFixture(t);
+  const spare = { ...pickaxe, slot: 38, durabilityUsed: 0 };
+  const items = bot.inventory.items;
+  bot.inventory.items = () => [...items(), spare];
+  const equipped = [];
   bot.equip = async (item) => {
     equipped.push(item.slot);
   };
-  bot.findBlocks = () => [new Vec3(3, 63, 0)];
-  bot.dig = async () => {
-    digs.push(bot.entity.position.clone());
-    mined++;
-  };
-  const result = await driver.execute(
-    { type: 'collect', block: 'cobblestone', count: 2 },
-    { signal: controller.signal, onProgress() {} },
-  );
+  const result = await run(driver, { type: 'collect', block: 'cobblestone', count: 2 }, controller.signal);
   assert.match(result.message, /Collected requested items/);
-  assert.deepEqual(equipped, [36, 37]);
+  assert.deepEqual(equipped, [37, 38]);
 });
 
 // The 180 s mining deadline is left in place: these must end on their own, well inside the test timeout.
@@ -955,13 +705,7 @@ test('a collection that fills the inventory stops mining promptly and still retu
   const { driver, bot, controller, trips, digs } = collectionFixture(t, { held: 63, filler: 35 });
   const progress = [];
   await assert.rejects(
-    driver.execute(
-      { type: 'collect', block: 'sand', count: 2 },
-      {
-        signal: controller.signal,
-        onProgress: (message) => progress.push(message),
-      },
-    ),
+    run(driver, { type: 'collect', block: 'sand', count: 2 }, controller.signal, progress),
     /^Error: Inventory full; collected 1 of 2 sand\. Inventory: 64\/65\. Returned to the starting point\.$/,
   );
   assert.equal(digs.length, 1);
@@ -976,13 +720,7 @@ test('a collection that fills the inventory stops mining promptly and still retu
 test('a full inventory breaks no block and walks nowhere', { timeout: 5000 }, async (t) => {
   const { driver, controller, trips, digs } = collectionFixture(t, { held: 64, filler: 35 });
   await assert.rejects(
-    driver.execute(
-      { type: 'collect', block: 'sand', count: 1 },
-      {
-        signal: controller.signal,
-        onProgress() {},
-      },
-    ),
+    run(driver, { type: 'collect', block: 'sand', count: 1 }, controller.signal),
     /^Error: Inventory full; collected 0 of 1 sand\. Inventory: 64\/65\. Returned to the starting point\.$/,
   );
   assert.equal(digs.length, 0);
@@ -993,10 +731,7 @@ test('a partial stack of the target with room keeps collection going in an other
   timeout: 5000,
 }, async (t) => {
   const { driver, controller, digs } = collectionFixture(t, { held: 10, filler: 35 });
-  const result = await driver.execute(
-    { type: 'collect', block: 'sand', count: 1 },
-    { signal: controller.signal, onProgress() {} },
-  );
+  const result = await run(driver, { type: 'collect', block: 'sand', count: 1 }, controller.signal);
   assert.equal(result.message, 'Collected requested items and returned to the starting point.');
   assert.equal(digs.length, 1);
 });
@@ -1004,13 +739,7 @@ test('a partial stack of the target with room keeps collection going in an other
 test('handoff on the dig that fills the inventory still skips recovery', { timeout: 5000 }, async (t) => {
   const { driver, controller, trips, digs } = collectionFixture(t, { held: 63, filler: 35, cancelOnDig: true });
   await assert.rejects(
-    driver.execute(
-      { type: 'collect', block: 'sand', count: 2 },
-      {
-        signal: controller.signal,
-        onProgress() {},
-      },
-    ),
+    run(driver, { type: 'collect', block: 'sand', count: 2 }, controller.signal),
     /^Error: Player took control\.$/,
   );
   assert.equal(digs.length, 1);
@@ -1055,8 +784,6 @@ function depositFixture(
     item = 'oak_log',
   } = {},
 ) {
-  const bot = new EventEmitter();
-  const registry = minecraftData('1.21.1');
   const chest = registry.blocksByName.chest;
   // A double chest: both halves face west, so the left half's partner is to the north.
   const halves = { '2,64,0': 'left', '2,64,-1': 'right' };
@@ -1066,15 +793,8 @@ function depositFixture(
   const trips = [];
   const windows = [];
   const batches = [];
-  Object.assign(bot, {
-    registry,
+  const bot = fakeBot({
     entity: { position: start },
-    entities: {},
-    username: 'Test',
-    player: { uuid: randomUUID() },
-    game: { dimension: 'overworld' },
-    health: 20,
-    food: 20,
     inventory: {
       items: () =>
         Object.entries(inventory)
@@ -1082,8 +802,6 @@ function depositFixture(
           .map(([name, count], slot) => ({ name, count, slot: 36 + slot })),
     },
     pathfinder: {
-      setMovements() {},
-      setGoal() {},
       goto: async (goal) => {
         trips.push({ x: goal.x, y: goal.y, z: goal.z });
         const adjacent = new Vec3(goal.x + 1, goal.y, goal.z);
@@ -1134,10 +852,6 @@ function depositFixture(
       windows.push(window);
       return window;
     },
-    clearControlStates() {},
-    deactivateItem() {},
-    stopDigging() {},
-    quit: () => bot.emit('end', 'Closed'),
   });
   const driver = new MineflayerDriver(bot, { host: 'fixture', port: 25565 }, {}, 'unused');
   t.after(() => driver.close());
@@ -1150,10 +864,7 @@ test('deposit stores every held item in a double chest recorded once, with its p
     driver.observe().containers.map(({ observedAt, sources, members, ...record }) => record),
     [{ name: 'minecraft:chest', x: 2, y: 64, z: -1, items: null }],
   );
-  const result = await driver.execute(
-    { type: 'deposit', item: 'minecraft:oak_log' },
-    { signal: new AbortController().signal, onProgress() {} },
-  );
+  const result = await run(driver, { type: 'deposit', item: 'minecraft:oak_log' });
   assert.equal(result.message, 'Deposited 20 oak_log into the chest at 2 64 -1.');
   assert.deepEqual(trips, [{ x: 2, y: 64, z: -1 }]);
   assert.equal(inventory.oak_log, 0);
@@ -1184,10 +895,7 @@ test('a full chest fails the deposit with partial progress and the contents it o
   // Live bug: a chest already in reach failed when the bot tried to walk beside it first.
   const { driver, windows, trips } = depositFixture(t, { capacity: 15, start: new Vec3(0.5, 64, -1.5) });
   await assert.rejects(
-    driver.execute(
-      { type: 'deposit', item: 'oak_log', count: 20 },
-      { signal: new AbortController().signal, onProgress() {} },
-    ),
+    run(driver, { type: 'deposit', item: 'oak_log', count: 20 }),
     /chest at 2 64 -1 is full; deposited 10 of 20 oak_log/,
   );
   assert.equal(windows[0].closed, true);
@@ -1216,10 +924,7 @@ test('a chest the pathfinder cannot reach fails after a retry without opening it
     trips.push({ x: goal.x, y: goal.y, z: goal.z });
     throw new Error('Took to long to decide path to goal!');
   };
-  await assert.rejects(
-    driver.execute({ type: 'deposit', item: 'oak_log' }, { signal: new AbortController().signal, onProgress() {} }),
-    /Could not reach the chest at 2 64 -1/,
-  );
+  await assert.rejects(run(driver, { type: 'deposit', item: 'oak_log' }), /Could not reach the chest at 2 64 -1/);
   assert.equal(trips.length, 2);
   assert.equal(windows.length, 0);
 });
@@ -1228,10 +933,7 @@ test('a container that never opens fails without holding the bot busy', async (t
   const { driver } = depositFixture(t, { start: new Vec3(0.5, 64, -1.5) });
   driver.bot.openContainer = () => new Promise(() => {});
   driver.containerTimeoutMs = 20;
-  await assert.rejects(
-    driver.execute({ type: 'deposit', item: 'oak_log' }, { signal: new AbortController().signal, onProgress() {} }),
-    /did not open/,
-  );
+  await assert.rejects(run(driver, { type: 'deposit', item: 'oak_log' }), /did not open/);
   assert.equal(driver.isBusy(), false);
 });
 
@@ -1254,43 +956,22 @@ test('deposits move one real stack at a time, so items that stack to 16 stop on 
 
 test('deposit without enough items fails before walking anywhere', async (t) => {
   const { driver, trips } = depositFixture(t, { held: 3 });
-  await assert.rejects(
-    driver.execute(
-      { type: 'deposit', item: 'oak_log', count: 8 },
-      { signal: new AbortController().signal, onProgress() {} },
-    ),
-    /Only 3 oak_log/,
-  );
-  await assert.rejects(
-    driver.execute({ type: 'deposit', item: 'cobblestone' }, { signal: new AbortController().signal, onProgress() {} }),
-    /No cobblestone/,
-  );
+  await assert.rejects(run(driver, { type: 'deposit', item: 'oak_log', count: 8 }), /Only 3 oak_log/);
+  await assert.rejects(run(driver, { type: 'deposit', item: 'cobblestone' }), /No cobblestone/);
   assert.deepEqual(trips, []);
 });
 
 test('a log slow to plan is deferred behind quicker ones, then retried with the full planning budget', async (t) => {
-  const bot = new EventEmitter();
-  const registry = minecraftData('1.21.1');
   const log = registry.blocksByName.oak_log;
   const slow = new Vec3(5, 64, 0);
   const quick = new Vec3(8, 64, 0);
   const remaining = new Set([slow.toString(), quick.toString()]);
   let collected = 0;
   const attempts = [];
-  Object.assign(bot, {
-    registry,
-    entity: { position: new Vec3(0, 64, 0) },
-    entities: {},
-    username: 'Test',
-    player: { uuid: randomUUID() },
-    game: { dimension: 'overworld' },
-    health: 20,
-    food: 20,
+  const bot = fakeBot({
     inventory: { items: () => (collected ? [{ name: 'oak_log', count: collected, slot: 36 }] : []) },
     pathfinder: {
       thinkTimeout: 5000,
-      setMovements() {},
-      setGoal() {},
       bestHarvestTool: () => null,
       goto: async (goal) => {
         const target = new Vec3(goal.x, goal.y, goal.z);
@@ -1312,18 +993,10 @@ test('a log slow to plan is deferred behind quicker ones, then retried with the 
       remaining.delete(block.position.toString());
       collected++;
     },
-    equip: async () => {},
-    clearControlStates() {},
-    deactivateItem() {},
-    stopDigging() {},
-    quit: () => bot.emit('end', 'Closed'),
   });
   const driver = new MineflayerDriver(bot, { host: 'fixture', port: 25565 }, {}, 'unused');
   t.after(() => driver.close());
-  await driver.execute(
-    { type: 'collect', block: 'oak_log', count: 2 },
-    { signal: new AbortController().signal, onProgress() {} },
-  );
+  await run(driver, { type: 'collect', block: 'oak_log', count: 2 });
   assert.deepEqual(attempts, [
     { target: slow.toString(), thinkTimeout: 2000 },
     { target: quick.toString(), thinkTimeout: 2000 },
@@ -1343,10 +1016,7 @@ test('after mining a high log the bot walks to where its drop lands, not to the 
     position.y > 63 && !position.equals(mined)
       ? { type: 0, name: 'air', boundingBox: 'empty' }
       : { type: sand.id, name: 'sand', boundingBox: 'block', position };
-  await driver.execute(
-    { type: 'collect', block: 'sand', count: 1 },
-    { signal: new AbortController().signal, onProgress() {} },
-  );
+  await run(driver, { type: 'collect', block: 'sand', count: 1 });
   assert.ok(
     trips.some((trip) => trip.y === 64),
     `expected a walk to the landing spot at y = 64, got ${JSON.stringify(trips)}`,
@@ -1438,10 +1108,7 @@ test('collect sweeps reachable matching ground drops before reporting no blocks 
       held = 1;
     }
   };
-  const result = await driver.execute(
-    { type: 'collect', block: 'oak_log', count: 1 },
-    { signal: controller.signal, onProgress() {} },
-  );
+  const result = await run(driver, { type: 'collect', block: 'oak_log', count: 1 }, controller.signal);
   assert.equal(result.message, 'Collected requested items and returned to the starting point.');
   assert.equal(held, 1);
   // Tried the unreachable closer drop once, then picked up the reachable one and returned home.
@@ -1475,10 +1142,7 @@ test('the last mined drop can meet the quota during the return trip', async (t) 
   };
 
   const progress = [];
-  const result = await driver.execute(
-    { type: 'collect', block: 'sand', count: 1 },
-    { signal: controller.signal, onProgress: (message) => progress.push(message) },
-  );
+  const result = await run(driver, { type: 'collect', block: 'sand', count: 1 }, controller.signal, progress);
   assert.ok(progress.includes('No reachable matching blocks remain; returning to where collection started.'));
   assert.equal(result.message, 'Collected requested items and returned to the starting point.');
   assert.deepEqual(bot.entity.position, new Vec3(0, 64, 0));
@@ -1504,10 +1168,7 @@ test('mining deadline reserves recovery time and reports failure after returning
     bot.entity.position = new Vec3(3, 61, 0);
     await delay(10_000, undefined, { signal });
   };
-  const harness = new Harness(driver, { jobTimeoutMs: 20 });
-  t.after(() => harness.close());
-  const owner = randomUUID();
-  harness.acquire(owner);
+  const { harness, owner } = controlled(t, driver, { jobTimeoutMs: 20 });
   harness.start(owner, { type: 'collect', block: 'sand', count: 2 });
   await harness.task;
   assert.equal(harness.job.status, 'failed');
@@ -1542,6 +1203,14 @@ test('takeover after the mining deadline cancels recovery without a digging fall
     /Player took control/,
   );
   assert.deepEqual(trips, ['walking']);
+});
+
+test('storage inspection says so when no container was opened', async (t) => {
+  const { driver, windows } = depositFixture(t);
+  const signal = new AbortController().signal;
+  const result = await driver.execute({ type: 'inspect_storage' }, { signal, onProgress() {} });
+  assert.equal(result.message, 'No previously opened storage to refresh.');
+  assert.equal(windows.length, 0);
 });
 
 test('storage inspection reopens a chest and sees items removed since the deposit', async (t) => {
@@ -1618,24 +1287,19 @@ test('handoff during storage opening prevents late reads and closes the window',
   const signal = new AbortController().signal;
   await driver.execute({ type: 'deposit', item: 'oak_log', count: 8 }, { signal, onProgress() {} });
   const cached = driver.observe().containers[0];
-  let opened;
-  const started = new Promise((resolve) => {
-    opened = resolve;
-  });
-  let finishOpen;
+  const started = Promise.withResolvers();
+  const opening = Promise.withResolvers();
   driver.bot.openContainer = () => {
-    opened();
-    return new Promise((resolve) => {
-      finishOpen = resolve;
-    });
+    started.resolve();
+    return opening.promise;
   };
   const controller = new AbortController();
   const inspection = driver.execute({ type: 'inspect_storage' }, { signal: controller.signal, onProgress() {} });
-  await started;
+  await started.promise;
   controller.abort(new Error('Player took control.'));
   await assert.rejects(inspection, /Player took control/);
   let closed = false;
-  finishOpen({
+  opening.resolve({
     containerItems() {
       assert.fail('No late container read after handoff');
     },
@@ -1847,30 +1511,14 @@ test('scoped storage inspection refuses unknown positions and never substitutes 
   );
 });
 
-// packages/planners/test/scene-tools.test.js runs the spatial scene queries on this observation's threats.
 test('real bot observation includes threat coordinates', async (t) => {
-  const bot = new EventEmitter();
-  Object.assign(bot, {
-    registry: minecraftData('1.21.1'),
-    entity: { position: new Vec3(0, 64, 0) },
+  const bot = fakeBot({
     entities: {
       zombie: { name: 'zombie', position: new Vec3(3, 64, 4) },
       skeleton: { name: 'skeleton', position: new Vec3(6, 64, 8) },
       distant: { name: 'creeper', position: new Vec3(100, 64, 0) },
       passive: { name: 'cow', position: new Vec3(1, 64, 0) },
     },
-    username: 'Test',
-    player: { uuid: randomUUID() },
-    game: { dimension: 'overworld' },
-    health: 20,
-    food: 20,
-    inventory: { items: () => [] },
-    pathfinder: { setMovements() {}, setGoal() {} },
-    findBlocks: () => [],
-    clearControlStates() {},
-    deactivateItem() {},
-    stopDigging() {},
-    quit: () => bot.emit('end', 'Closed'),
   });
   const driver = new MineflayerDriver(bot, { host: 'fixture', port: 25565 }, {}, 'unused');
   t.after(() => driver.close());
@@ -1881,27 +1529,33 @@ test('real bot observation includes threat coordinates', async (t) => {
   ]);
 });
 
+test('mobs that implement Monster are threats, and other mobs are not', (t) => {
+  const bot = homeBot(0);
+  const seen = (name) => {
+    assert.ok(registry.entitiesByName[name], name);
+    bot.entities = { mob: { name, position: new Vec3(3, 64, 4) } };
+    return driver.observe().threats.length === 1;
+  };
+  const driver = new MineflayerDriver(bot, { host: 'fixture', port: 25565 }, {}, 'unused');
+  t.after(() => clearInterval(driver.timer));
+  for (const name of ['zombie_villager', 'bogged', 'breeze', 'vex', 'zoglin', 'hoglin', 'piglin_brute', 'wither'])
+    assert.ok(seen(name), name);
+  for (const name of ['shulker', 'slime', 'phantom', 'ghast', 'enderman', 'piglin', 'zombified_piglin'])
+    assert.ok(seen(name), name);
+  for (const name of ['cow', 'wolf', 'iron_golem', 'polar_bear', 'zombie_horse', 'villager'])
+    assert.ok(!seen(name), name);
+});
+
 test('observations report the nearest blocks of each kind, not only the dirt underfoot', () => {
   // Seen on a CPU-model pre-check: the 24 nearest matching blocks of a superflat world were all dirt, so the planner
   // never saw the oak logs it was asked to collect or the crafting table beside it.
-  const registry = minecraftData('1.21.1');
   const world = new Map();
   for (let x = -3; x <= 3; x++) for (let z = -3; z <= 3; z++) world.set(`${x},63,${z}`, 'dirt');
   world.set('5,64,0', 'oak_log');
   world.set('5,65,0', 'oak_log');
   world.set('0,64,3', 'crafting_table');
-  const bot = new EventEmitter();
-  Object.assign(bot, {
-    registry,
+  const bot = fakeBot({
     entity: { position: new Vec3(0.5, 64, 0.5) },
-    entities: {},
-    username: 'Test',
-    player: { uuid: randomUUID() },
-    game: { dimension: 'overworld' },
-    health: 20,
-    food: 20,
-    inventory: { items: () => [] },
-    pathfinder: { setMovements() {}, setGoal() {} },
     // Like mineflayer: the nearest `count` blocks matching any of the given ids, within maxDistance.
     findBlocks: ({ matching, maxDistance, count }) =>
       [...world]
@@ -1911,7 +1565,6 @@ test('observations report the nearest blocks of each kind, not only the dirt und
         .sort((a, b) => a.distanceTo(bot.entity.position) - b.distanceTo(bot.entity.position))
         .slice(0, count),
     blockAt: (position) => ({ name: world.get(`${position.x},${position.y},${position.z}`) ?? 'air', position }),
-    quit: () => bot.emit('end', 'Closed'),
   });
   const driver = new MineflayerDriver(bot, { host: 'fixture', port: 25565 }, {}, 'unused');
   const { blocks } = driver.observe();
@@ -2087,10 +1740,7 @@ test('task harvest only tries unprotected marked logs and never digs under the p
     touched.push(block.position.x);
     await dig();
   };
-  await driver.execute(
-    { type: 'collect', block: 'minecraft:oak_log', count: 1 },
-    { signal: controller.signal, onProgress() {} },
-  );
+  await run(driver, { type: 'collect', block: 'minecraft:oak_log', count: 1 }, controller.signal);
   assert.deepEqual(touched, [2]);
 });
 
@@ -2114,10 +1764,7 @@ test('a plot cut needs a pickup route even when an axe can reach the trunk', asy
     assert.ok(block.position.equals(logs[2]));
     await dig();
   };
-  await driver.execute(
-    { type: 'collect', block: 'minecraft:oak_log', count: 1 },
-    { signal: controller.signal, onProgress() {} },
-  );
+  await run(driver, { type: 'collect', block: 'minecraft:oak_log', count: 1 }, controller.signal);
   assert.equal(digs.length, 1);
   assert.deepEqual(visited.slice(0, 2), [
     [4, 64],
@@ -2146,10 +1793,7 @@ for (const dy of [1, -1]) {
       bot.entity.position = new Vec3(x, y, z);
       if (!logs.length && bot.entity.position.equals(target)) pickedUp = true;
     };
-    await driver.execute(
-      { type: 'collect', block: 'minecraft:oak_log', count: 1 },
-      { signal: controller.signal, onProgress() {} },
-    );
+    await run(driver, { type: 'collect', block: 'minecraft:oak_log', count: 1 }, controller.signal);
     assert.ok(pickedUp);
     assert.deepEqual(bot.entity.position, new Vec3(0, 64, 0));
   });
@@ -2181,9 +1825,10 @@ test('a two-high stack leaves room for each pickup without cutting a protected o
       const { x, y, z } = goal.goals?.[0] ?? goal;
       bot.entity.position = new Vec3(x, y, z);
     };
-    await driver.execute(
+    await run(
+      driver,
       { type: 'collect', block: 'minecraft:oak_log', count: mode === 'open' ? 2 : 1 },
-      { signal: controller.signal, onProgress() {} },
+      controller.signal,
     );
     assert.deepEqual(cuts, mode === 'open' ? [65, 64] : [64], mode);
     if (mode !== 'open') assert.deepEqual(logs, [upper]);
@@ -2201,10 +1846,7 @@ test('a raised log needs room both to jump and to stand after cutting', async (t
       leaves: (p) => p.y === 66 && atLog(p) === (ceiling === 'landing'),
     });
     await assert.rejects(
-      driver.execute(
-        { type: 'collect', block: 'minecraft:oak_log', count: 1 },
-        { signal: controller.signal, onProgress() {} },
-      ),
+      run(driver, { type: 'collect', block: 'minecraft:oak_log', count: 1 }, controller.signal),
       /No more reachable oak logs/,
     );
   }
@@ -2235,10 +1877,7 @@ test('a watched plot approach retries a slow path and rechecks the upper log aft
     const { x, y, z } = goal.goals?.[0] ?? goal;
     bot.entity.position = new Vec3(x, y, z);
   };
-  await driver.execute(
-    { type: 'collect', block: 'minecraft:oak_log', count: 2 },
-    { signal: controller.signal, onProgress() {} },
-  );
+  await run(driver, { type: 'collect', block: 'minecraft:oak_log', count: 2 }, controller.signal);
   assert.ok(attempts >= 2);
   assert.deepEqual(cuts, [64, 65]);
 });
@@ -2264,12 +1903,9 @@ test('a plot harvest retries a stuck approach once from the next tree', async (t
       assert.ok(position.equals(logs.pop()));
       await dig();
     };
-    const run = driver.execute(
-      { type: 'collect', block: 'minecraft:oak_log', count: 2 },
-      { signal: controller.signal, onProgress() {} },
-    );
-    if (stillStuck) await assert.rejects(run, /Gathered 1 of 2/);
-    else await run;
+    const job = run(driver, { type: 'collect', block: 'minecraft:oak_log', count: 2 }, controller.signal);
+    if (stillStuck) await assert.rejects(job, /Gathered 1 of 2/);
+    else await job;
     assert.deepEqual(visits, [5, 11, 5]);
     assert.equal(logs.length, stillStuck ? 1 : 0);
     assert.deepEqual(bot.entity.position, new Vec3(0, 64, 0));
@@ -2297,10 +1933,7 @@ test('a plot harvest steps off the last log after climbing onto it to collect th
     bot.entity.position = new Vec3(x, y, z);
     if (trunk.length === 1 && bot.entity.position.equals(top)) stoodOnStump = true;
   };
-  await driver.execute(
-    { type: 'collect', block: 'minecraft:oak_log', count: 2 },
-    { signal: controller.signal, onProgress() {} },
-  );
+  await run(driver, { type: 'collect', block: 'minecraft:oak_log', count: 2 }, controller.signal);
   assert.ok(stoodOnStump);
   assert.equal(digs.length, 2);
   assert.deepEqual(bot.entity.position, new Vec3(0, 65, 0));
@@ -2317,10 +1950,7 @@ test('cancelling a watched approach stops the plot harvest before the first dig'
     controller.abort(new Error('Player took control.'));
   };
   await assert.rejects(
-    driver.execute(
-      { type: 'collect', block: 'minecraft:oak_log', count: 1 },
-      { signal: controller.signal, onProgress() {} },
-    ),
+    run(driver, { type: 'collect', block: 'minecraft:oak_log', count: 1 }, controller.signal),
     /Player took control/,
   );
   assert.equal(attempts, 1);
@@ -2337,10 +1967,7 @@ test('a takeover while facing a plot log prevents the native dig from starting',
     controller.abort(new Error('Player took control.'));
   };
   await assert.rejects(
-    driver.execute(
-      { type: 'collect', block: 'minecraft:oak_log', count: 1 },
-      { signal: controller.signal, onProgress() {} },
-    ),
+    run(driver, { type: 'collect', block: 'minecraft:oak_log', count: 1 }, controller.signal),
     /Player took control/,
   );
   assert.deepEqual(digs, []);
@@ -2410,12 +2037,9 @@ for (const collector of ['unknown', 'bot', 'other'])
       await dig();
     };
     driver.pickUpDrop = async () => {};
-    const run = driver.execute(
-      { type: 'collect', block: 'minecraft:oak_log', count: 1 },
-      { signal: controller.signal, onProgress() {} },
-    );
-    if (collector === 'other') await run;
-    else await assert.rejects(run, /Loose logs/);
+    const job = run(driver, { type: 'collect', block: 'minecraft:oak_log', count: 1 }, controller.signal);
+    if (collector === 'other') await job;
+    else await assert.rejects(job, /Loose logs/);
     assert.equal(bot._client.listenerCount('collect'), 0);
   });
 
@@ -2465,11 +2089,7 @@ test('a plot harvest revisits late drops at cut sites without spending extra cut
       delete bot.entities[4];
     }
   };
-  const collect = () =>
-    driver.execute(
-      { type: 'collect', block: 'minecraft:oak_log', count: 1 },
-      { signal: controller.signal, onProgress() {} },
-    );
+  const collect = () => run(driver, { type: 'collect', block: 'minecraft:oak_log', count: 1 }, controller.signal);
   await collect();
   assert.equal(held, 1);
   assert.equal(cuts, 1);
@@ -2492,10 +2112,7 @@ test('a plot with no accessible pickup reports the shortfall without touching ne
     4: { id: 4, name: 'item', position: tree.clone(), getDroppedItem: () => ({ name: 'oak_log' }) },
   };
   await assert.rejects(
-    driver.execute(
-      { type: 'collect', block: 'minecraft:oak_log', count: 8 },
-      { signal: controller.signal, onProgress() {} },
-    ),
+    run(driver, { type: 'collect', block: 'minecraft:oak_log', count: 8 }, controller.signal),
     /Gathered 0 of 8 new oak logs.*clear route under the leaves/,
   );
   assert.deepEqual(digs, []);

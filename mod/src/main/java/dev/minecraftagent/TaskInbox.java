@@ -6,6 +6,7 @@ import com.google.gson.JsonObject;
 import java.util.List;
 import java.util.UUID;
 import java.util.function.LongSupplier;
+import java.util.function.Supplier;
 
 /** Owned by the client thread. Only local UI events can create or start a task. The helper can supply a preview
  * but cannot turn it into a start request. Tickets never survive a change of world, player or control. */
@@ -20,6 +21,7 @@ final class TaskInbox {
     }
 
     private final LongSupplier time;
+    private final Supplier<String> takeBackKey;
     private String ticket;
     private Phase phase = Phase.EDIT;
     private JsonObject draft = new JsonObject();
@@ -32,8 +34,9 @@ final class TaskInbox {
     private int sequence;
     private String progress = "";
 
-    TaskInbox(LongSupplier time) {
+    TaskInbox(LongSupplier time, Supplier<String> takeBackKey) {
         this.time = time;
+        this.takeBackKey = takeBackKey;
     }
 
     boolean connected() {
@@ -118,7 +121,7 @@ final class TaskInbox {
         tick();
         if (phase != Phase.READY) return false;
         deadline = time.getAsLong() + 8_000_000_000L;
-        change(Phase.QUEUED, "Starting task. Press F8 to cancel.");
+        change(Phase.QUEUED, "Starting task. Press " + takeBackKey.get() + " to cancel.");
         return true;
     }
 
@@ -158,8 +161,7 @@ final class TaskInbox {
         change(Phase.REPORT, message);
     }
 
-    private static String text(JsonObject body, String key, int limit) {
-        JsonElement field = body.get(key);
+    private static String text(JsonElement field, String key, int limit) {
         if (field == null
                 || !field.isJsonPrimitive()
                 || !field.getAsJsonPrimitive().isString())
@@ -173,17 +175,13 @@ final class TaskInbox {
         JsonArray rows = body.getAsJsonArray("lines");
         if (rows == null || rows.size() > 32) throw new IllegalArgumentException("Invalid task details.");
         var result = new java.util.ArrayList<String>();
-        for (JsonElement row : rows) {
-            JsonObject field = new JsonObject();
-            field.add("line", row);
-            result.add(text(field, "line", 200));
-        }
+        for (JsonElement row : rows) result.add(text(row, "line", 200));
         return List.copyOf(result);
     }
 
     JsonObject handle(JsonObject body) {
         tick();
-        String action = text(body, "action", 24);
+        String action = text(body.get("action"), "action", 24);
         JsonObject reply = new JsonObject();
         reply.addProperty("ok", true);
         if (action.equals("poll")) {
@@ -195,7 +193,7 @@ final class TaskInbox {
             }
             return reply;
         }
-        if (ticket == null || !ticket.equals(text(body, "ticket", 40)))
+        if (ticket == null || !ticket.equals(text(body.get("ticket"), "ticket", 40)))
             throw new IllegalStateException("Expired task ticket.");
         switch (action) {
             case "preview" -> {
@@ -211,12 +209,12 @@ final class TaskInbox {
             }
             case "progress" -> {
                 if (phase != Phase.RUNNING) throw new IllegalStateException("Task no longer running.");
-                progress = text(body, "status", 180);
+                progress = text(body.get("status"), "status", 180);
             }
             case "report" -> {
                 if (phase != Phase.REPORT && phase != Phase.PREVIEW && phase != Phase.QUEUED)
                     throw new IllegalStateException("No task report expected.");
-                String message = text(body, "status", 180);
+                String message = text(body.get("status"), "status", 180);
                 lines = readLines(body);
                 ticket = null;
                 approved = null;

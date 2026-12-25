@@ -5,6 +5,7 @@ import { mkdir, rename, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { Command } from 'commander';
 import { parseOptions } from '../scripts/live-bot-acceptance.js';
+import { scenarios as allScenarios } from '../scripts/live-acceptance/scenarios.js';
 import { registerAcceptanceTools } from '../src/acceptance-tools.js';
 import { testDirectory } from './helpers.js';
 
@@ -96,70 +97,22 @@ test('review-bot groups coverage and prefers the latest attempt over older attem
     assert.equal(gate(id).offline.find(({ id }) => id === 'recovery-timeout').status, 'pass');
   // The bot runs of the Fabric eating, full-inventory and tool-loss checks, and the richer-criteria scenarios, belong
   // to no bot gate; they are listed separately.
+  const supplemental = report.supplemental.map(({ id }) => id);
+  for (const id of ['low-health-retreat', 'collect-full-inventory', 'criteria-waypoint', 'smelt-exact', 'build-floor'])
+    assert.ok(supplemental.includes(id), id);
+  // A scenario that loses its release tag shrinks its gate; one that gains a tag by mistake grows it.
   assert.deepEqual(
-    report.supplemental.map(({ id }) => id),
+    report.gates.map(({ gate, offline, realModel }) => [gate, offline.length, realModel.length]),
     [
-      'restore-delivery-model',
-      'limited-craft-model',
-      'eat-timeout',
-      'low-health-retreat',
-      'eat-retreat-timeout',
-      'collect-full-inventory',
-      'collect-tool-loss',
-      'collect-overflow',
-      'collect-overflow-no-storage',
-      'collect-overflow-storage-full',
-      'tool-loss-withdraw',
-      'tool-loss-craft',
-      'tool-loss-no-replacement',
-      'tool-loss-return-blocked',
-      'ensure-pickaxe-withdraw',
-      'ensure-pickaxe-craft',
-      'stuck-water',
-      'stuck-enclosure',
-      'stuck-pit',
-      'criteria-total',
-      'criteria-total-stale',
-      'criteria-waypoint',
-      'criteria-total-at-waypoint',
-      'criteria-time-budget',
-      'task-logs',
-      'task-blocked',
-      'task-tools',
-      'task-charcoal',
-      'task-shed',
-      'task-guard',
-      'task-stack',
-      'task-guard-30m',
-      'task-full',
-      'task-hungry',
-      'task-warm',
-      'task-trees',
-      'task-rise',
-      'task-crown',
-      'task-stumps',
-      'task-guard-meals',
-      'delivery-trees-model',
-      'delivery-rise-model',
-      'delivery-stumps-model',
-      'smelt-exact',
-      'smelt-charcoal-logs',
-      'smelt-place-furnace',
-      'smelt-missing-fuel',
-      'smelt-no-furnace',
-      'smelt-furnace-in-use',
-      'smelt-cancel',
-      'smelt-stop',
-      'build-floor',
-      'build-wall',
-      'build-bridge',
-      'build-occupied',
-      'build-missing-blocks',
-      'build-unsupported',
-      'build-cancel',
-      'build-stop',
+      ['collection-pit-recovery', 1, 0],
+      ['bot-mining-timeout', 3, 0],
+      ['collect-and-store-verification', 9, 1],
+      ['bot-withdraw-craft', 15, 1],
+      ['cobblestone-hostiles-dimension', 1, 0],
     ],
   );
+  const gated = report.gates.flatMap(({ offline, realModel }) => [...offline, ...realModel].map(({ id }) => id));
+  assert.deepEqual([...new Set(gated), ...supplemental].sort(), allScenarios.map(({ id }) => id).sort());
   assert.ok(report.gates.every(({ offline }) => offline.every(({ id }) => !id.startsWith('eat-'))));
 });
 
@@ -321,18 +274,7 @@ test('review-bot rejects dirty, different-commit and malformed files without cou
   assert.equal(gate.realModel[0].file, files[6]);
 });
 
-test('review-bot never counts Fabric development-client pre-check results as bot evidence', async (t) => {
-  const passing = [{ id: 'withdraw', status: 'pass' }];
-  const { reports, parse } = await review(t, [
-    { ...run(1, passing), schema: 'minecraft-agent/live-fabric-acceptance/1', backend: 'fabric' },
-  ]);
-  await assert.rejects(parse, /1 bot result file\(s\) rejected/);
-  const [report] = reports;
-  assert.equal(report.runs.length, 0);
-  assert.equal(report.rejected.length, 1);
-});
-
-test('review-bot rejects packaged-jar Fabric pre-checks, and any Fabric result relabelled with the bot schema', async (t) => {
+test('review-bot rejects development-client and packaged-jar Fabric pre-checks, and any Fabric result relabelled with the bot schema', async (t) => {
   const passing = [{ id: 'withdraw', status: 'pass' }];
   const packaged = { archive: '/dist/minecraft-agent-0.1.0.zip', archiveSha256: 'c'.repeat(64), jars: [] };
   const { reports, parse } = await review(t, [
@@ -340,8 +282,9 @@ test('review-bot rejects packaged-jar Fabric pre-checks, and any Fabric result r
     { ...run(2, passing), backend: 'fabric', packaged },
     { ...run(3, passing), packaged },
     { ...run(4, passing), backend: 'fabric' },
+    { ...run(5, passing), schema: 'minecraft-agent/live-fabric-acceptance/1', backend: 'fabric' },
   ]);
-  await assert.rejects(parse, /4 bot result file\(s\) rejected/);
+  await assert.rejects(parse, /5 bot result file\(s\) rejected/);
   const [report] = reports;
   assert.equal(report.runs.length, 0);
   for (const { reason } of report.rejected)

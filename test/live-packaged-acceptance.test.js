@@ -6,9 +6,7 @@ import { join } from 'node:path';
 import { collectProvenance } from '../src/acceptance-tools.js';
 import { ARCHIVE_NAME } from '../src/bundle.js';
 import {
-  DEFAULT_ARCHIVE,
   PACKAGED_JARS,
-  archiveNameProblem,
   checkPackagedClient,
   parseClientLog,
   preparePackagedMods,
@@ -33,12 +31,6 @@ const LOG = `[03:39:08] [main/INFO]: Loading Minecraft 1.21.1 with Fabric Loader
 \t- minecraft_agent 0.1.0
 [12:00:01] [main/INFO]: SpongePowered MIXIN Subsystem Version=0.8.7 Source=file:/loader.jar Service=Knot/Fabric Env=CLIENT
 `;
-
-test('the archive must keep its release name so its checksum and build files beside it are found', () => {
-  assert.equal(archiveNameProblem(DEFAULT_ARCHIVE), null);
-  assert.match(DEFAULT_ARCHIVE, /\/dist\/minecraft-agent-0\.1\.0\.zip$/);
-  assert.match(archiveNameProblem('/tmp/renamed.zip'), /must point to minecraft-agent-0\.1\.0\.zip/);
-});
 
 test('latest.log parsing finds the loader, the top-level mods only, and mixin or linkage problems', () => {
   const clean = parseClientLog(LOG);

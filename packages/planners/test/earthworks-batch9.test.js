@@ -1,10 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { spawnSync } from 'node:child_process';
-import { Command } from 'commander';
-import { earthworksCalculation, registerEarthworksTools, EARTHWORKS_COMMANDS } from '../src/earthworks-tools.js';
-import { close } from './assert-close.js';
-import { CLI_PATH } from './cli-path.js';
+import { earthworksCalculation, registerEarthworksTools } from '../src/earthworks-tools.js';
+import { testGeometryCalculator } from './calculator-suite.js';
 const cases = [
   ['bench-cut', ['4', '6', '2'], 24],
   ['trapezoid-cut', ['2', '4', '3', '5'], 45],
@@ -60,44 +57,7 @@ const cases = [
   ['drain-fall', ['100', '2'], 2],
   ['dewatering-time', ['100', '2', '7'], 20],
 ];
-test('earthworks: 25 documented and distinct commands', () => {
-  assert.equal(EARTHWORKS_COMMANDS.length, 25);
-  assert.equal(new Set(EARTHWORKS_COMMANDS.map(([s]) => s.split(' ')[0])).size, 25);
-});
-for (const [command, args, expected] of cases) {
-  test(`earthworks ${command}: direct expected result and Commander behavior`, async () => {
-    const result = earthworksCalculation(command, args);
-    close(result.result, expected, 1e-8);
-    assert.match(result.note, /Offline|Continuous|Abstract/);
-    const program = new Command().exitOverride();
-    let printed;
-    registerEarthworksTools(program, {
-      print: (value) => {
-        printed = value;
-      },
-    });
-    await program.parseAsync(['earthworks', command, ...args], { from: 'user' });
-    close(printed.result, expected, 1e-8);
-  });
-  test(`earthworks ${command}: real CLI`, () => {
-    const run = spawnSync(process.execPath, [CLI_PATH, 'earthworks', command, ...args], {
-      encoding: 'utf8',
-      timeout: 15000,
-    });
-    assert.equal(run.status, 0, run.stderr);
-    close(JSON.parse(run.stdout).result, expected, 1e-8);
-  });
-  test(`earthworks ${command}: malformed input rejected`, () => {
-    assert.throws(() => earthworksCalculation(command, []));
-    assert.throws(() =>
-      earthworksCalculation(
-        command,
-        args.map((v, i) => (i === 0 ? 'NaN' : v)),
-      ),
-    );
-  });
-}
-test('earthworks: unknown command rejected', () => assert.throws(() => earthworksCalculation('unknown', [])));
+testGeometryCalculator('earthworks', earthworksCalculation, registerEarthworksTools, cases);
 test('earthworks bounds rates and allocations', () => {
   assert.throws(() => earthworksCalculation('dewatering-time', ['10', '2', '2']));
   assert.throws(() => earthworksCalculation('lift-schedule', ['1001', '1', '1']));

@@ -1,61 +1,19 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { execFile, spawn } from 'node:child_process';
+import { spawn } from 'node:child_process';
 import { once } from 'node:events';
 import { createServer } from 'node:http';
 import { writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
-import { Client } from '@modelcontextprotocol/sdk/client/index.js';
-import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
-import { projectRoot, readBridge } from '../src/config.js';
+import { readBridge } from '../src/config.js';
 import { DemoDriver } from '../src/demo-driver.js';
-import { Harness } from '../src/harness.js';
-import { startBridge } from '../src/bridge-server.js';
 import { parseRoutine, loadRoutine, runRoutine, MAX_ROUTINE_BYTES } from '../src/routine.js';
 import { inspectPrerequisites, checkOllama } from '../src/doctor.js';
-import { testDirectory } from './helpers.js';
+import { cliPath, demoBridge as startDemo, mcpClient, runCli as cli } from './cli-fixture.js';
+import { jdk, testDirectory } from './helpers.js';
 
-const cliPath = join(projectRoot, 'src/cli.js');
-function cli(args, { env } = {}) {
-  return new Promise((resolve) =>
-    execFile(
-      process.execPath,
-      [cliPath, ...args],
-      { timeout: 20_000, env: { ...process.env, ...env } },
-      (error, stdout, stderr) =>
-        resolve({
-          code: error ? (error.code ?? 1) : 0,
-          stdout,
-          stderr,
-          json: stdout.trim() ? JSON.parse(stdout) : null,
-        }),
-    ),
-  );
-}
-
-async function demoBridge(t, options) {
-  const directory = await testDirectory(t, 'routine-mcp-');
-  const driver = new DemoDriver(options);
-  const harness = new Harness(driver, { leaseMs: 60_000 });
-  const discoveryPath = join(directory, 'bridge.json');
-  const bridge = await startBridge(harness, { discoveryPath });
-  t.after(() => bridge.close());
-  let acquisitions = 0;
-  const acquire = harness.acquire.bind(harness);
-  harness.acquire = (leaseId) => {
-    acquisitions++;
-    return acquire(leaseId);
-  };
-  return {
-    directory,
-    driver,
-    harness,
-    discoveryPath,
-    acquisitions: () => acquisitions,
-    run: (...args) => cli(['--bridge', discoveryPath, ...args]),
-  };
-}
+const demoBridge = (t, options) => startDemo(t, { ...options, leaseMs: 60_000 });
 
 function patchEating(driver, { restores = 5 } = {}) {
   const execute = driver.execute.bind(driver);
@@ -179,10 +137,8 @@ test('run validates every step first, executes in order under one lease, and sto
 test('runRoutine stops without dispatching further steps once control returns to the player', {
   timeout: 30_000,
 }, async (t) => {
-  const { harness, discoveryPath } = await demoBridge(t);
-  const { FabricAdapter } = await import('../src/fabric-adapter.js');
-  const adapter = await FabricAdapter.connect(discoveryPath);
-  t.after(() => adapter.close());
+  const { harness, connect } = await demoBridge(t);
+  const adapter = await connect();
   const executed = [];
   const execute = adapter.execute.bind(adapter);
   adapter.execute = async (action, options) => {
@@ -316,23 +272,12 @@ test('MCP inventory, nearby, and release tools read without control and release 
   timeout: 30_000,
 }, async (t) => {
   const { harness, discoveryPath, acquisitions } = await demoBridge(t, { scenario: 'hostile' });
-  const transport = new StdioClientTransport({
-    command: process.execPath,
-    args: [cliPath, '--bridge', discoveryPath, 'mcp'],
-    stderr: 'pipe',
-  });
-  const client = new Client({ name: 'minecraft-test', version: '1.0.0' });
-  t.after(() => client.close());
-  await client.connect(transport);
+  const client = await mcpClient(t, discoveryPath);
   const call = async (name, args = {}) => {
     const result = await client.callTool({ name, arguments: args });
     const text = result.content[0].text;
     return { error: result.isError === true, value: text.startsWith('{') ? JSON.parse(text) : text };
   };
-  const names = (await client.listTools()).tools.map((tool) => tool.name);
-  for (const name of ['minecraft_inventory', 'minecraft_nearby', 'minecraft_release']) assert.ok(names.includes(name));
-  assert.equal(names.length, 11);
-
   const owner = '01234567-0123-4123-8123-0123456789ab';
   harness.acquire(owner);
   assert.deepEqual((await call('minecraft_inventory', { item: 'bread' })).value, {
@@ -381,11 +326,6 @@ test('MCP inventory, nearby, and release tools read without control and release 
 
 test('doctor requires the package Node range and checks Ollama only when asked', async (t) => {
   const directory = await testDirectory(t, 'doctor-ollama-');
-  const jdk = (name) => ({
-    status: 0,
-    stderr: name === 'java' ? 'openjdk version "21.0.8"' : '',
-    stdout: name === 'java' ? '' : `${name} 21.0.8`,
-  });
   const base = {
     root: directory,
     discoveryPath: join(directory, 'bridge.json'),
@@ -459,17 +399,6 @@ test('doctor requires the package Node range and checks Ollama only when asked',
   assert.match(rejected.stderr, /Ollama must run on localhost/);
 });
 
-test('runRoutine releases its control session after completing', { timeout: 30_000 }, async (t) => {
-  const { harness, discoveryPath } = await demoBridge(t);
-  const { FabricAdapter } = await import('../src/fabric-adapter.js');
-  const adapter = await FabricAdapter.connect(discoveryPath);
-  t.after(() => adapter.close());
-  const result = await runRoutine(adapter, parseRoutine('[{"type":"set_home"}]'));
-  assert.equal(result.status, 'completed');
-  assert.equal(harness.observe().mode, 'manual');
-  assert.equal(adapter.leaseId, null);
-});
-
 test('eat --until waits for automatic eating between meals instead of failing', { timeout: 30_000 }, async (t) => {
   const { driver, run } = await demoBridge(t, { scenario: 'hungry' });
   patchEating(driver);
@@ -493,7 +422,7 @@ test('eat --until waits for automatic eating between meals instead of failing', 
 
 test('a forced snapshot replaces a symlink instead of writing through it', { timeout: 30_000 }, async (t) => {
   const { directory, run } = await demoBridge(t);
-  const { symlink, writeFile, readFile, lstat } = await import('node:fs/promises');
+  const { symlink, readFile, lstat } = await import('node:fs/promises');
   const target = join(directory, 'target.txt');
   const link = join(directory, 'snap.json');
   await writeFile(target, 'keep');

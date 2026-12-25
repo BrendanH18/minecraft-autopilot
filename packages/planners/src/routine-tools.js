@@ -1,4 +1,4 @@
-import { COLLECTIBLE_BLOCKS } from '../../../src/objective.js';
+import { COLLECTIBLE_BLOCKS } from '../../../src/recipes.js';
 import { loadRoutine, parseRoutine, MAX_ROUTINE_STEPS } from '../../../src/routine.js';
 import { itemName, parseRoutePoints } from '../../../src/cli-views.js';
 
@@ -72,6 +72,7 @@ export function routineReport(actions, kind) {
         warnings: actions.flatMap((a, i) => {
           const messages = [];
           if (a.type === 'collect') messages.push('Collection can modify terrain.');
+          if (a.type === 'build') messages.push('Building can modify terrain.');
           if (a.type === 'deposit' && a.count === undefined) messages.push('Deposits every available matching item.');
           if (a.type === 'home') messages.push('Requires a saved home in the current dimension.');
           if (a.type === 'set_home') messages.push('Replaces the saved home.');

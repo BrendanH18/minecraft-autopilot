@@ -6,8 +6,6 @@ Changes being prepared for the initial experimental release. Acceptance is track
 
 ### Changed
 
-- Pull requests now exercise the five pit and eating-timeout scenarios on both backends and all scripted Fabric takeover cases. [CI](docs/DEVELOPMENT.md#continuous-integration) runs test groups in parallel and checks that online and clean offline builds produce identical mod jars.
-
 - Fabric's `mc-agent job` now reports how many items moved or were crafted before an interruption. It keeps the reason, distinguishes confirmed transfers from crafting estimates, and flags any pending batch. Three [takeover scenarios](docs/LIVE-ACCEPTANCE.md#takeover-scenarios) check lease expiry during deposits, withdrawals and crafting.
 
 - A failed trip back from mining now ends collection recovery immediately, even if the last drop meets the quota. The error preserves the reason and observed progress. Collection also fails if inventory falls short on return. The server bot no longer spends dirt or cobblestone to build steps or bridges while navigating.
@@ -20,17 +18,13 @@ Changes being prepared for the initial experimental release. Acceptance is track
 
 - When the last pickaxe breaks during a cobblestone collection, the server bot now fails with Fabric's message, "Collection stopped because no pickaxe remains.", after the same bounded return. It no longer breaks another block by hand when the inventory still lists the pickaxe its last dig broke. A new `tool-loss-collect` lifecycle scenario checks this on the bot and adds it to the Fabric checklist.
 
-- The release-candidate workflow now verifies the full offline Bot run and three packaged Fabric suites against one ZIP and uploads a combined review report with the commit and archive SHA-256.
-
-- Fabric takeover checks share the development client's display in CI and stop with a setup error if the runner cannot focus the window or the client stays paused. Release-candidate prechecks now verify five pit and eating recovery scenarios against the packaged ZIP alongside the fast and takeover suites.
-
-- The offline planners, planning studies and the 44 report and tool groups moved into the `@minecraft-autopilot/planners` npm workspace package in `packages/planners/`, with their tests and reference docs. `npm install` in the repository root still installs them, and the commands are unchanged. The core CLI runs without the package: core commands never load it, and other commands then report that the package isn't installed.
+- The offline planners, planning studies and the report and tool groups moved into the `@minecraft-autopilot/planners` npm workspace package in `packages/planners/`, with their tests and reference docs. `npm install` in the repository root still installs them, and the commands are unchanged. The core CLI runs without the package: core commands never load it, and other commands then report that the package isn't installed.
 
 - The server bot now reports up to three nearby blocks of each kind in its observations, nearest first, as Fabric does. It used to report the 24 nearest of all kinds, which near the ground were usually all dirt, so the planner couldn't see logs or crafting tables.
 
 - The planner's output schema caps `done`'s reason at 1,000 characters, the limit the validator already enforced, so a model can't write its plan there until the decision times out. An invalid model action now says what was wrong with it.
 
-- Core commands such as `stop`, `observe` and `mcp` no longer load the 44 offline tool groups (supplies, survey, ledger and the rest). Those load only for their own commands, root help and unknown-command suggestions. Help output is unchanged.
+- Core commands such as `stop`, `observe` and `mcp` no longer load the offline tool groups (supplies, survey, ledger and the rest). Those load only for their own commands, root help and unknown-command suggestions. Help output is unchanged.
 
 ### Added
 
@@ -54,47 +48,13 @@ Changes being prepared for the initial experimental release. Acceptance is track
 
 - Both recovery flags are opt-in and combine. They also work as `mc-agent agent --store-when-full --replace-tool` for planner collects and as the MCP `recovery` argument. They chain the existing collect, deposit, withdraw and craft actions on the client, so the bridge protocol is unchanged. Failures end with the progress so far, and cancel, stop, F8, lease expiry and death end the whole sequence.
 
-- New runner scenario `stuck-pit`, in `--fast` on both backends: a `goto` from the floor of a stone pit three blocks deep makes the one escape, then fails with "Stuck at X Y Z." without breaking a block. It's the pit fixture for the month 4 terrain recovery item.
-
-- New runner scenarios, in `--fast` on both backends: `collect-overflow`, `collect-overflow-no-storage`, `collect-overflow-storage-full`, `tool-loss-withdraw`, `tool-loss-craft`, `tool-loss-no-replacement`, `stuck-water` and `stuck-enclosure`, plus the scripted Fabric checklist item `f8-goto-stuck`, which presses F8 during an escape.
-
-- `mc-agent material-plan capacity RECIPE --inventory <file>` shows the maximum production from starting stock for all 1,000 catalog recipe IDs, including leftover inputs and which ingredients limit further production. [Capacity command](packages/planners/docs/MATERIAL-PLAN.md#find-your-production-capacity)
-
-- All 1,000 `mc-agent material-plan plan` recipes accept `--inventory <file>` to report the whole batches your stock covers, their output, and the remaining ingredient shortages. [Material recipe reference](packages/planners/docs/MATERIAL-PLAN.md#check-your-inventory)
-
-- `mc-agent material-plan` lists and runs 1,000 offline material plans for vanilla Java 1.21.1. Each plan budgets whole batches, direct ingredients, and surplus. [Material recipe reference](packages/planners/docs/MATERIAL-PLAN.md)
-
 - `mc-agent craft ITEM COUNT --dry-run` previews whole batches, output, ingredient shortages, and the crafting-table requirement from the player's inventory while they keep control.
 
 - Three more `mc-agent agent` criteria, brought forward from the roadmap's month 4: `--verify-total item:count` (held plus stored, with storage counted only after every opened container is reopened), `--verify-waypoint name[,radius]` (the final position near a saved waypoint) and `--verify-within seconds` (a time budget; once it is spent the task stops between actions with status `time_budget` and exit code 2). Four new runner scenarios check them against independent server reads on both backends.
 
 - An opt-in JVM argument, `-Dminecraftagent.storageStepDelayTicks=<0-40>` (default 0), holds the agent's chest or barrel screen open for that many ticks before each deposit or withdrawal stack moves, so a person can close it. Unpaced, the screen closes within a frame. The `menu-storage-close` and `menu-storage-close-withdraw` takeover scenarios set it to 20 and must now pass; the runner's expected-failure status is gone.
 
-- Agents can pre-check the real-model bot scenarios in Boat: `scripts/boat-check.sh` installs a pinned Ollama in the sandbox and serves a small model on the CPU for `npm run acceptance:bot -- --model NAME`. Those results are marked `modelPrecheck`, and `acceptance review-bot` rejects them. The runner also takes `--model-timeout`.
-
-- `npm run acceptance:fabric -- --packaged` runs the Fabric scenarios on the three jars from the release archive, with Fabric Loader in production mode, after checking the jars against the archive. It also checks the client log for the loaded mods and for mixin or refmap errors. The new `Fabric acceptance` workflow runs `--fast` on mod pull requests, plus `--takeover` and `--packaged` weekly. `disconnect-collect` now rejoins after the kick through the disconnect screen. All of these are pre-checks, not release evidence.
-
-- `npm run acceptance:fabric -- --takeover` scripts the Fabric checklist items that need no person: F8, the pause menu and inventory screen, closing the agent's storage or crafting screen, emergency stop, cancel, lease expiry, death, disconnect, dimension change and a full inventory. It presses real keys with xdotool on the headless client and checks each outcome with independent server reads. These are pre-checks for the keyboard session, not release evidence.
-
-- `npm run acceptance:fabric` runs the live acceptance scenarios against the Fabric development client, with a fresh client per scenario. It runs headless in a Boat sandbox under Xvfb with software OpenGL. Its results are pre-checks for the packaged keyboard sessions and never count as release evidence.
-
-- `study examples` and `study example GROUP COMMAND` list and run worked
-  planner examples. Reports show the inputs, computed result, and
-  independently calculated expected output. See [worked examples](packages/planners/docs/PLANNING-STUDIES.md#worked-examples).
-
-- Packaged Fabric acceptance fixtures for keyboard and lease takeover, plus cobblestone collection, hostile observations, and dimension-change release.
-
-- The opt-in `withdraw-craft-model` bot scenario uses a local Ollama model to withdraw cobblestone and craft a stone pickaxe, with independent server checks of the chest and player inventory.
-
-- Run the offline storage and crafting scenarios with `acceptance:bot --fast`. The weekly and on-demand GitHub Actions workflow retains the results and vanilla server log.
-
-- A local fixture helper prepares repeatable pit, storage and crafting setups for packaged Fabric acceptance and prints independent server reads for before and after each action.
-
 - Release acceptance status detects evidence from mixed candidate commits or archives. Packaged Fabric and authenticated handoff sessions verify the installed jar hashes against the candidate archive with `acceptance start --mods-dir`.
-
-- Live bot acceptance scenarios cover omitted withdrawal counts, missing or short storage, and full inventory for withdrawals and crafts. The crafting scenarios also check insufficient ingredients for a requested quota.
-
-- [Batch 16](docs/IMPROVEMENTS.md#batch-16-100-creative-project-planners) adds 100 offline planners for textile floors, note-block scores, library collections, and pixel murals.
 
 - Experimental `withdraw` and `craft` actions. `withdraw ITEM [COUNT]` takes an
   item from a chest or barrel within 16 blocks and reports the container like a
@@ -106,13 +66,6 @@ Changes being prepared for the initial experimental release. Acceptance is track
   increase. The planner refuses actions that would satisfy one gain criterion
   through another, such as withdrawing a collection quota. Fabric and bot
   behaviour still need live acceptance.
-
-- [200 settlement planners](docs/IMPROVEMENTS.md#batch-15-200-settlement-planners) cover gardens, map rooms, books, banners, and crossings. All support the nine planning study workflows.
-
-- 200 offline build planners for scaffolds, beacon bases, tunnel ventilation
-  layouts, canal locks, underwater draining, ice roads, furnace banks, and
-  brewing benches. Each command calculates from supplied assumptions and can
-  run without a bridge. All 200 also support the nine [study workflows](packages/planners/docs/PLANNING-STUDIES.md). See [the command inventory](docs/IMPROVEMENTS.md#batch-14-200-offline-build-planners).
 
 - Fabric parity for task-scoped storage verification and the full-inventory
   collection stop. Fabric deposit jobs now report `container` (canonical
@@ -160,58 +113,17 @@ Changes being prepared for the initial experimental release. Acceptance is track
   [live bot acceptance](docs/LIVE-ACCEPTANCE.md), and
   [lifecycle scenarios](docs/LIFECYCLE-SCENARIOS.md).
 
-- 200 offline planners in eight new groups (`stairplan`, `roundplan`,
-  `rampart`, `warehouse`, `stripmine`, `herd`, `signalplan`, `linkplan`) and
-  three study workflows for every typed planner (`factorial`, `summarize`,
-  `pareto`): 5,000 new callable entries, made of the 200 commands plus 4,800
-  planner/workflow combinations, with the study catalog growing from 6,000 to
-  10,800; see [batch 13](docs/IMPROVEMENTS.md#batch-13-200-planners-and-three-study-workflows).
-  These are supplied-data calculations and three reusable workflows, not 5,000
-  algorithms, and they do not extend gameplay claims.
+- Offline planners in the [planner package](packages/planners/README.md): read-only
+  reports on inventory, storage and surroundings, transcript, routine and
+  checkpoint tools, and calculators for routes, builds, farms and resources.
+  `study` compares planner results and runs worked examples. `material-plan`
+  budgets 1,000 vanilla Java 1.21.1 recipes, with inventory and capacity checks.
+  None of these extends the gameplay claims. See the
+  [command index](docs/IMPROVEMENTS.md).
 
-- Constraint screening for all 1,000 typed planners: 1,000 new planner/workflow
-  combinations, bringing the study catalog to 6,000. Check up to 20 explicit
-  criteria per candidate with per-check outcomes and pass/fail totals; see
-  [constraint screening](packages/planners/docs/PLANNING-STUDIES.md#constraint-screening).
-  This is one reusable offline workflow and does not extend gameplay claims.
-
-- Five offline study workflows for each of the 1,000 typed planners: 5,000
-  planner/workflow combinations for batch evaluation, baseline comparison,
-  parameter sweeps, sensitivity, and ranking. Includes a machine-readable
-  catalog, bounded JSON/file/stdin requests, and atomic failure reporting;
-  see [planning studies](packages/planners/docs/PLANNING-STUDIES.md). These are reusable workflows,
-  not 5,000 new algorithms, and leave live gameplay acceptance gates open.
-
-- 1,000 offline planning and analysis commands in 40 groups of 25, covering
-  spatial layouts, resource budgets, measurement statistics, dependency
-  graphs, routes, schedules, and patrol estimates; see
-  [batch 10](docs/IMPROVEMENTS.md#batch-10-1000-offline-planning-and-analysis-improvements).
-  These supplied-data calculations do not extend gameplay acceptance claims.
-
-- 500 offline planning and evidence commands across 20 groups: spatial
-  calculations, caller-supplied resource budgets, snapshot trends, routine
-  metrics, and transcript queries; see [batch 9](docs/IMPROVEMENTS.md#batch-9-500-offline-planning-and-evidence-improvements).
-  Live gameplay acceptance gates remain open.
-
-- 200 offline CLI additions for route schedules, discrete work areas, inventory
-  and storage comparisons, transcript inspection and diagnostics, and routine
-  comparison and selection; see [batch 8](docs/IMPROVEMENTS.md#batch-8-200-offline-planning-and-evidence-analysis-additions).
-  Eight groups of 25 have behavioral and real CLI process coverage, without
-  extending the live gameplay acceptance claims.
-
-- 100 CLI additions for read-only expedition budgets, offline construction
-  material estimates, saved-snapshot predicates, and validated routine
-  composition; see [batch 7](docs/IMPROVEMENTS.md#batch-7-100-expedition-blueprint-checkpoint-and-composition-additions).
-  Each addition has behavioral and real CLI process coverage. Existing live
-  Fabric and authenticated-handoff acceptance gates remain open.
-
-- 100 more CLI tools for multi-item stock planning, spatial observation queries, route geometry, and validated routine editing; see [batch 5](docs/IMPROVEMENTS.md#batch-5-100-stock-spatial-geometry-and-workbench-additions).
-
-- 100 CLI additions across inventory/storage reports, world surveys, offline navigation, and routine tooling; see [batch 4](docs/IMPROVEMENTS.md#batch-4-100-planning-and-reporting-additions).
-
-- Ten focused CLI commands, six final-state verification criteria/options, and planner/storage reliability improvements; see [the 30-change inventory](docs/IMPROVEMENTS.md#batch-1-cli-verification-and-planner-improvements).
-- Ten read-only overview/search/snapshot commands, planner dry runs, transcripts, fences, action allow-lists and tuning options, two more criteria, JSON routines, three MCP tools, demo scenarios, and an Ollama doctor check; see [batch 2](docs/IMPROVEMENTS.md#batch-2-overview-commands-planner-controls-routines-and-mcp-tools).
-- Watch/wait-idle/risk/census/slots/route commands, named waypoints, offline snapshot diffs, planner health stops, invalid-output retries, sampling controls, model usage stats, prompt previews, transcript summaries, two more criteria, routine step/repeat/error/health controls, three MCP tools, a full-inventory demo scenario, `doctor --strict`, and `paths`; see [batch 3](docs/IMPROVEMENTS.md#batch-3-watching-waypoints-planner-safety-and-routine-controls).
+- Ten focused CLI commands, six final-state verification criteria/options, and planner/storage reliability improvements.
+- Ten read-only overview/search/snapshot commands, planner dry runs, transcripts, fences, action allow-lists and tuning options, two more criteria, JSON routines, three MCP tools, demo scenarios, and an Ollama doctor check.
+- Watch/wait-idle/risk/census/slots/route commands, named waypoints, offline snapshot diffs, planner health stops, invalid-output retries, sampling controls, model usage stats, prompt previews, transcript summaries, two more criteria, routine step/repeat/error/health controls, three MCP tools, a full-inventory demo scenario, `doctor --strict`, and `paths`.
 
 - Fabric 1.21.1 control of the logged-in character through Baritone.
 - Mineflayer server bot with Microsoft device authentication and explicit offline development mode.
@@ -226,6 +138,28 @@ Changes being prepared for the initial experimental release. Acceptance is track
 - Usage, contributor, roadmap, protocol, troubleshooting, and release documentation.
 
 ### Fixed
+
+- An action refused during an automatic retreat or meal no longer cancels it. The CLI and MCP used to send a cancel after any refusal, which left a badly hurt player standing still, with no new retreat for 10 s on Fabric. `guard` now waits for the retreat or meal to end.
+
+- A model request cut off by `--verify-within` always ends the task with status `time_budget`. It sometimes failed with a timeout error instead, when the timer fired just before the clock reached the deadline.
+
+- Both backends now count every mob that implements Minecraft's `Monster` interface as a threat. The bot missed zombie villagers, bogged, breezes, vexes, shulkers and others, and Fabric missed slimes, magma cubes, phantoms, ghasts, hoglins, shulkers and the ender dragon. On the bot, neutral members such as endermen and zombified piglins now count too, as they already did on Fabric, so one in sight within 5 blocks blocks a task start or ends a shelter watch.
+
+- Fabric now reports the three nearest blocks of each kind, nearest first. It used to report the first three it scanned, which could skip an adjacent log for one 10 blocks away.
+
+- Fabric shows a job's own message again after a meal, and its survival status no longer stays on "Eating" or text from an earlier session. Takeover prompts name the key you bound instead of always saying F8. A plot harvest gives each sweep for loose logs its full time.
+
+- Inspecting storage when none was opened before now says so, on Fabric and the server bot, instead of claiming a refresh.
+
+- The server bot no longer tries to place a crafting table or furnace against blocks that open or act when clicked, keeps the server's kick reason after the connection closes, and reports a damaged saved-homes file instead of acting as if no home was saved.
+
+- Clearer errors: starting a second bridge says one is already running, an out-of-range `--verify-*` count names the allowed range, `waypoint add NAME X Y Z` outside a world asks for `--dimension`, and cancelling during an automatic meal or retreat gives the real reason.
+
+- Offline planners no longer add or drop a unit, refuse an exact fit or miss a tie when decimal amounts divide evenly. This affected spacing, stock, ration, allocation, herd, distribution and other commands.
+
+- Inventory reports accept items from mods, assuming a stack of 64. `routine warnings` flags build steps, `journal settings` shows every recorded limit, `survey block-directions` measures from the player's block, `itinerary hub` reports `totalDistance` instead of a time without a speed, `snapshot-query key-frequency` counts only field names, `compare-routines changed-fields` no longer lists identical cells or containers, and constant readings give an unknown skewness and fit.
+
+- `npm run build:mod` works after a mod or Baritone version change without clearing `dist/mods` by hand. Live acceptance `--help` lists every scenario, its dry run shows the `criteria-total-at-waypoint` teleport, and a packaged smoke check with many log problems still reports the versions it found.
 
 - Server-bot collection now steps into the mined block's landing spot when headroom is clear, follows a scattered drop entity if it bounced out of pickup range, and sweeps nearby matching ground drops before reporting that no blocks remain. Drop pickup used to stop adjacent to the mined block (distance 1), leaving drops behind whenever they popped away from the bot, which caused `collect-overflow` to run out of blocks short of its quota. Recovery scenarios also now sum `Item.count` across ground item entities instead of counting entities, so merged stacks are not misreported as vanished items.
 
@@ -275,14 +209,3 @@ Changes being prepared for the initial experimental release. Acceptance is track
 - Constrain model output with a flat schema that Ollama's llama.cpp runner enforces, and refuse repeated actions that changed nothing.
 - Fail bot navigation that stops short of its goal, and hop free when the pathfinder is stuck on a block edge instead of waiting for the job timeout.
 - Collect logs about 40% faster with the bot by failing fast on logs it cannot reach and walking to where drops land.
-
-### Validation limits
-
-Recorded live tests used development single-player/offline multiplayer. Real Ollama planning and a real MCP agent (Claude Code) were validated with the bot. Authenticated handoff, normal launcher installation, and Fabric recovery/tool changes remain on the acceptance checklist. Combat, crafting, building, seamless transfer, and guaranteed survival were not implemented at the time; allowlisted crafting was added later (see Unreleased).
-
-## Batch 6 — logistics, terrain, routine audit, and timelines
-
-- Add 100 CLI planning/reporting commands in four groups of 25, with numbered
-  inventories in `docs/IMPROVEMENTS.md` and focused command documentation.
-- Keep observation reports read-only and offline tools disconnected from gameplay;
-  no bridge protocol changes or new Fabric acceptance claims.

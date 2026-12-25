@@ -32,214 +32,150 @@ export const afterRoutine = parseRoutine(
     { type: 'eat' },
   ]),
 );
+// The commands that take more than the two routine files.
+export const compareArgs = { budget: ['1', '2', '0'] };
 export const compareFixtures = {
-  aligned: [
-    [],
-    (r) =>
-      assert.deepEqual(
-        r.changes.map((p) => p.step),
-        [2, 3, 4, 5, 7, 8, 12],
-      ),
-  ],
-  prefix: [[], (r) => assert.deepEqual([r.steps, r.actions], [1, [beforeRoutine[0]]])],
-  suffix: [[], (r) => assert.deepEqual([r.steps, r.beforeStart, r.afterStart, r.actions], [0, null, null, []])],
-  lcs: [
-    [],
-    (r) => {
-      assert.equal(r.length, 5);
-      assert.deepEqual(
-        r.matches.map((p) => [p.beforeStep, p.afterStep]),
-        [
-          [1, 1],
-          [6, 6],
-          [9, 9],
-          [10, 10],
-          [11, 11],
-        ],
-      );
-    },
-  ],
-  'edit-script': [
-    [],
-    (r) => {
-      assert.deepEqual(
-        r.removed.map((p) => p.step),
-        [2, 3, 4, 5, 7, 8],
-      );
-      assert.deepEqual(
-        r.inserted.map((p) => p.step),
-        [2, 3, 4, 5, 7, 8, 12],
-      );
-      assert.equal(r.retained.length, 5);
-    },
-  ],
-  'type-counts': [
-    [],
-    (r) => {
-      assert.deepEqual(
-        r.types.find((p) => p.name === 'eat'),
-        { name: 'eat', before: 0, after: 1, delta: 1 },
-      );
-      assert.equal(r.types.find((p) => p.name === 'collect').delta, 0);
-    },
-  ],
-  'collection-delta': [
-    [],
-    (r) =>
-      assert.deepEqual(r.items, [
-        { name: 'minecraft:dirt', before: 6, after: 0, delta: -6 },
-        { name: 'minecraft:oak_log', before: 8, after: 12, delta: 4 },
-        { name: 'minecraft:sand', before: 0, after: 2, delta: 2 },
-      ]),
-  ],
-  'deposit-delta': [
-    [],
-    (r) => {
-      assert.deepEqual(r.items, [{ name: 'minecraft:oak_log', before: 4, after: 8, delta: 4 }]);
-      assert.deepEqual(r.depositAll, [{ name: 'minecraft:oak_log', before: 1, after: 1, delta: 0 }]);
-    },
-  ],
-  'wait-delta': [
-    [],
-    (r) => {
-      assert.deepEqual(r.seconds, { before: 5, after: 7, delta: 2 });
-      assert.deepEqual(r.longest, { before: 3, after: 4, delta: 1 });
-    },
-  ],
-  'destination-pairs': [
-    [],
-    (r) => {
-      assert.deepEqual(
-        r.pairs.map((p) => p.distance),
-        [5, 2],
-      );
-      assert.deepEqual(r.pairs[0].displacement, { x: 3, y: 0, z: 4 });
-      assert.equal(r.pairs[1].before.step, 7);
-    },
-  ],
-  'type-sequence': [
-    [],
-    (r) => {
-      assert.equal(r.same, false);
-      assert.equal(r.after.at(-1), 'eat');
-      assert.equal(r.before.at(-1), 'home');
-    },
-  ],
-  'added-actions': [
-    [],
-    (r) => {
-      assert.equal(
-        r.actions.reduce((n, a) => n + a.count, 0),
-        7,
-      );
-      assert.ok(r.actions.some((a) => a.action.type === 'eat'));
-      assert.equal(r.orderConsidered, false);
-    },
-  ],
-  'removed-actions': [
-    [],
-    (r) => {
-      assert.equal(
-        r.actions.reduce((n, a) => n + a.count, 0),
-        6,
-      );
-      assert.ok(r.actions.some((a) => a.action.block === 'minecraft:dirt'));
-    },
-  ],
-  'shared-actions': [
-    [],
-    (r) => {
-      assert.equal(
-        r.actions.reduce((n, a) => n + a.count, 0),
-        5,
-      );
-      assert.ok(r.actions.some((a) => a.action.type === 'home'));
-    },
-  ],
-  'changed-fields': [
-    [],
-    (r) => {
-      assert.deepEqual(
-        r.changes.map((p) => p.step),
-        [2, 3, 4, 5, 7, 8],
-      );
-      assert.deepEqual(r.changes[0].fields, [
-        { field: 'x', before: 0, after: 3 },
-        { field: 'z', before: 0, after: 4 },
-      ]);
-    },
-  ],
-  'first-divergence': [[], (r) => assert.equal(r.change.step, 2)],
-  'last-divergence': [
-    [],
-    (r) => {
-      assert.equal(r.change.step, 12);
-      assert.equal(r.change.before, null);
-      assert.deepEqual(r.change.after, { type: 'eat' });
-    },
-  ],
-  'step-ratio': [
-    [],
-    (r) => {
-      assert.equal(r.before, 11);
-      assert.equal(r.after, 12);
-      assert.equal(r.delta, 1);
-      assert.equal(r.ratio, 12 / 11);
-    },
-  ],
-  'item-set': [
-    [],
-    (r) => {
-      assert.deepEqual(r.added, ['minecraft:sand']);
-      assert.deepEqual(r.removed, ['minecraft:dirt']);
-      assert.deepEqual(r.shared, ['minecraft:oak_log']);
-    },
-  ],
-  'transition-delta': [
-    [],
-    (r) => {
-      assert.deepEqual(
-        r.transitions.filter((p) => p.delta),
-        [{ name: 'home->eat', before: 0, after: 1, delta: 1 }],
-      );
-    },
-  ],
-  'chunk-set': [
-    [],
-    (r) => {
-      assert.deepEqual(r.added, []);
-      assert.deepEqual(r.removed, []);
-      assert.deepEqual(r.shared, ['0,0', '1,0']);
-    },
-  ],
-  'altitude-envelope': [
-    [],
-    (r) => {
-      assert.deepEqual(r.before, { minimum: 64, maximum: 70 });
-      assert.deepEqual(r.after, { minimum: 64, maximum: 72 });
-    },
-  ],
-  'home-policy': [
-    [],
-    (r) => {
-      assert.deepEqual(r.before, { definitions: 1, returnsBeforeFirstDefinition: 0 });
-      assert.deepEqual(r.after, r.before);
-    },
-  ],
-  'inspection-policy': [
-    [],
-    (r) => {
-      assert.deepEqual(r.before, { inspections: 1, depositsBeforeFirstInspection: 1 });
-      assert.deepEqual(r.after, r.before);
-    },
-  ],
-  budget: [
-    ['1', '2', '0'],
-    (r) => {
-      assert.equal(r.passes, true);
-      assert.deepEqual([r.extraSteps, r.extraWaitSeconds, r.extraCollection], [1, 2, 0]);
-    },
-  ],
+  aligned: (r) =>
+    assert.deepEqual(
+      r.changes.map((p) => p.step),
+      [2, 3, 4, 5, 7, 8, 12],
+    ),
+  prefix: (r) => assert.deepEqual([r.steps, r.actions], [1, [beforeRoutine[0]]]),
+  suffix: (r) => assert.deepEqual([r.steps, r.beforeStart, r.afterStart, r.actions], [0, null, null, []]),
+  lcs: (r) => {
+    assert.equal(r.length, 5);
+    assert.deepEqual(
+      r.matches.map((p) => [p.beforeStep, p.afterStep]),
+      [
+        [1, 1],
+        [6, 6],
+        [9, 9],
+        [10, 10],
+        [11, 11],
+      ],
+    );
+  },
+  'edit-script': (r) => {
+    assert.deepEqual(
+      r.removed.map((p) => p.step),
+      [2, 3, 4, 5, 7, 8],
+    );
+    assert.deepEqual(
+      r.inserted.map((p) => p.step),
+      [2, 3, 4, 5, 7, 8, 12],
+    );
+    assert.equal(r.retained.length, 5);
+  },
+  'type-counts': (r) => {
+    assert.deepEqual(
+      r.types.find((p) => p.name === 'eat'),
+      { name: 'eat', before: 0, after: 1, delta: 1 },
+    );
+    assert.equal(r.types.find((p) => p.name === 'collect').delta, 0);
+  },
+  'collection-delta': (r) =>
+    assert.deepEqual(r.items, [
+      { name: 'minecraft:dirt', before: 6, after: 0, delta: -6 },
+      { name: 'minecraft:oak_log', before: 8, after: 12, delta: 4 },
+      { name: 'minecraft:sand', before: 0, after: 2, delta: 2 },
+    ]),
+  'deposit-delta': (r) => {
+    assert.deepEqual(r.items, [{ name: 'minecraft:oak_log', before: 4, after: 8, delta: 4 }]);
+    assert.deepEqual(r.depositAll, [{ name: 'minecraft:oak_log', before: 1, after: 1, delta: 0 }]);
+  },
+  'wait-delta': (r) => {
+    assert.deepEqual(r.seconds, { before: 5, after: 7, delta: 2 });
+    assert.deepEqual(r.longest, { before: 3, after: 4, delta: 1 });
+  },
+  'destination-pairs': (r) => {
+    assert.deepEqual(
+      r.pairs.map((p) => p.distance),
+      [5, 2],
+    );
+    assert.deepEqual(r.pairs[0].displacement, { x: 3, y: 0, z: 4 });
+    assert.equal(r.pairs[1].before.step, 7);
+  },
+  'type-sequence': (r) => {
+    assert.equal(r.same, false);
+    assert.equal(r.after.at(-1), 'eat');
+    assert.equal(r.before.at(-1), 'home');
+  },
+  'added-actions': (r) => {
+    assert.equal(
+      r.actions.reduce((n, a) => n + a.count, 0),
+      7,
+    );
+    assert.ok(r.actions.some((a) => a.action.type === 'eat'));
+    assert.equal(r.orderConsidered, false);
+  },
+  'removed-actions': (r) => {
+    assert.equal(
+      r.actions.reduce((n, a) => n + a.count, 0),
+      6,
+    );
+    assert.ok(r.actions.some((a) => a.action.block === 'minecraft:dirt'));
+  },
+  'shared-actions': (r) => {
+    assert.equal(
+      r.actions.reduce((n, a) => n + a.count, 0),
+      5,
+    );
+    assert.ok(r.actions.some((a) => a.action.type === 'home'));
+  },
+  'changed-fields': (r) => {
+    assert.deepEqual(
+      r.changes.map((p) => p.step),
+      [2, 3, 4, 5, 7, 8],
+    );
+    assert.deepEqual(r.changes[0].fields, [
+      { field: 'x', before: 0, after: 3 },
+      { field: 'z', before: 0, after: 4 },
+    ]);
+  },
+  'first-divergence': (r) => assert.equal(r.change.step, 2),
+  'last-divergence': (r) => {
+    assert.equal(r.change.step, 12);
+    assert.equal(r.change.before, null);
+    assert.deepEqual(r.change.after, { type: 'eat' });
+  },
+  'step-ratio': (r) => {
+    assert.equal(r.before, 11);
+    assert.equal(r.after, 12);
+    assert.equal(r.delta, 1);
+    assert.equal(r.ratio, 12 / 11);
+  },
+  'item-set': (r) => {
+    assert.deepEqual(r.added, ['minecraft:sand']);
+    assert.deepEqual(r.removed, ['minecraft:dirt']);
+    assert.deepEqual(r.shared, ['minecraft:oak_log']);
+  },
+  'transition-delta': (r) => {
+    assert.deepEqual(
+      r.transitions.filter((p) => p.delta),
+      [{ name: 'home->eat', before: 0, after: 1, delta: 1 }],
+    );
+  },
+  'chunk-set': (r) => {
+    assert.deepEqual(r.added, []);
+    assert.deepEqual(r.removed, []);
+    assert.deepEqual(r.shared, ['0,0', '1,0']);
+  },
+  'altitude-envelope': (r) => {
+    assert.deepEqual(r.before, { minimum: 64, maximum: 70 });
+    assert.deepEqual(r.after, { minimum: 64, maximum: 72 });
+  },
+  'home-policy': (r) => {
+    assert.deepEqual(r.before, { definitions: 1, returnsBeforeFirstDefinition: 0 });
+    assert.deepEqual(r.after, r.before);
+  },
+  'inspection-policy': (r) => {
+    assert.deepEqual(r.before, { inspections: 1, depositsBeforeFirstInspection: 1 });
+    assert.deepEqual(r.after, r.before);
+  },
+  budget: (r) => {
+    assert.equal(r.passes, true);
+    assert.deepEqual([r.extraSteps, r.extraWaitSeconds, r.extraCollection], [1, 2, 0]);
+  },
 };
 
 export const selectFixtures = {

@@ -1,9 +1,8 @@
-import { demand, sum, same, sequence } from './offline-kit.js';
-import { wholeCeil, wholeFloor, budgetFits } from './resource-rounding.js';
+import { command, demand, gcd, sum, same, sequence } from './offline-kit.js';
+import { wholeCeil, wholeFloor, budgetFits, differenceFits, fitFloor } from './resource-rounding.js';
 
 // Batch 13 operations planners. Every rate, density, delay, and scale is caller
 // supplied; nothing here reads a world, encodes a game rule, or executes an action.
-const command = (signature, types, description, run) => ({ signature, types, description, run });
 
 // stripmine helpers. A comb is a corridor with perpendicular branches at a pitch
 // (branch width plus gap). Branches start outside the corridor, so no cell is shared.
@@ -21,8 +20,6 @@ const stripMouths = (corridorLength, branches, branchWidth, separation) => {
       : 'Branch mouths do not fit: half the branches, rounded up, times branch width exceeds the corridor length.',
   );
 };
-// Roundoff-tolerant "cost fits budget", written with the shared whole-unit policy.
-const stripFits = (cost, budget) => cost <= budget || wholeFloor(budget / cost) >= 1;
 function stripStackedCoverage(width, gap, height, verticalGap, sideReveal, verticalReveal, stagger) {
   const pitch = width + gap,
     period = 2 * (height + verticalGap);
@@ -67,7 +64,7 @@ function stripBranchesInTime(budget, dig, firstTrip, step) {
   const cost = (n) => n * each + (step * n * (n - 1)) / 2;
   while (low < high) {
     const middle = low + Math.ceil((high - low) / 2);
-    if (stripFits(cost(middle), budget)) low = middle;
+    if (budgetFits(cost(middle), budget)) low = middle;
     else high = middle - 1;
   }
   return low;
@@ -77,8 +74,6 @@ function stripBranchesInTime(budget, dig, firstTrip, step) {
 // from the adults counted at the previous cycle end breed, and offspring born in cycle
 // k count as adults from the end of cycle k + delay on. Nothing dies unless culled.
 const herdSize = (state) => state.adults + state.juveniles;
-const herdBounded = (state) =>
-  demand(herdSize(state) <= 1e12, 'Herd projections are limited to 1,000,000,000,000 animals.');
 function herdProjection(adults, offspring, delay) {
   const births = [],
     state = { adults, juveniles: 0, pairings: 0, cycles: 0 };
@@ -91,6 +86,7 @@ function herdProjection(adults, offspring, delay) {
     state.adults += matured;
     state.juveniles += born - matured;
     state.pairings += pairs;
+    demand(herdSize(state) <= 1e12, 'Herd projections are limited to 1,000,000,000,000 animals.');
   };
   return state;
 }
@@ -110,7 +106,6 @@ function herdHarvest(adults, offspring, delay, keep, harvest) {
   while (culled < harvest) {
     demand(state.cycles < 1e6, 'Harvests are limited to 1,000,000 cycles.');
     state.step();
-    herdBounded(state);
     const cull = Math.max(0, state.adults - keep);
     state.adults -= cull;
     culled += cull;
@@ -128,7 +123,6 @@ function herdFeedBudget(adults, offspring, delay, budget, feedPerPair) {
       'Feed budgets are limited to 1,000,000 cycles; raise feed-per-pair or lower the budget.',
     );
     state.step();
-    herdBounded(state);
   }
   return {
     cycles: state.cycles,
@@ -209,10 +203,6 @@ const signalBits = (bits, label) =>
     bits.every((bit) => bit <= 1),
     `${label} must contain only 0 and 1.`,
   );
-const signalGcd = (a, b) => {
-  while (b) [a, b] = [b, a % b];
-  return a;
-};
 const signalBoosters = (wire, range) => Math.max(0, Math.ceil(wire / range) - 1);
 const signalLineDelay = (wire, range, boosterDelay, cellDelay) =>
   signalBoosters(wire, range) * boosterDelay + wire * cellDelay;
@@ -238,15 +228,8 @@ function signalLongestLine(budget, range, boosterDelay, cellDelay) {
   return lo;
 }
 // Most cells n with minimum + n * loss <= strength under the roundoff-tolerant fit test.
-// The subtraction strength - minimum carries roundoff that scales with the inputs, so the
-// floored quotient can be one cell off; the fit test settles that one cell either way.
-function signalReach(strength, loss, minimum) {
-  const quotient = (strength - minimum) / loss,
-    n = wholeFloor(quotient);
-  const fits = (cells) => budgetFits(minimum + cells * loss, strength);
-  if (n > 0 && !fits(n)) return n - 1;
-  return quotient > n + 0.5 && fits(n + 1) ? n + 1 : n;
-}
+const signalReach = (strength, loss, minimum) =>
+  fitFloor((strength - minimum) / loss, (cells) => budgetFits(minimum + cells * loss, strength));
 function signalHighTicks(period, high, phase, start, end) {
   demand(high <= period, 'High ticks cannot exceed the period.');
   demand(start <= end, 'The window start cannot be after its end.');
@@ -258,14 +241,14 @@ function signalHighTicks(period, high, phase, start, end) {
 function signalCommonPeriod(periods) {
   let lcm = 1;
   for (const period of periods) {
-    const step = lcm / signalGcd(lcm, period);
+    const step = lcm / gcd(lcm, period);
     demand(step <= SIGNAL_SAFE / period, 'The common period exceeds 9,007,199,254,740,991.');
     lcm = step * period;
   }
   return lcm;
 }
 function signalFirstCoincidence(firstPeriod, firstPhase, secondPeriod, secondPhase) {
-  const g = signalGcd(firstPeriod, secondPeriod);
+  const g = gcd(firstPeriod, secondPeriod);
   if (Math.abs(firstPhase - secondPhase) % g !== 0) return null;
   const from = Math.max(firstPhase, secondPhase);
   let tick = firstPhase + Math.ceil((from - firstPhase) / firstPeriod) * firstPeriod;
@@ -304,18 +287,6 @@ function signalStep(durations, tick) {
 }
 
 // linkplan: wide and compact frames with compact = wide / scale.
-const linkTidy = (value) =>
-  typeof value === 'number'
-    ? value === 0
-      ? 0
-      : value
-    : Array.isArray(value)
-      ? value.map(linkTidy)
-      : value && typeof value === 'object'
-        ? Object.fromEntries(Object.entries(value).map(([k, v]) => [k, linkTidy(v)]))
-        : value;
-const linkCommand = (signature, types, description, run) =>
-  command(signature, types, description, (...args) => linkTidy(run(...args)));
 const linkRows = (rows, count, label) =>
   demand(rows.length === count, `${label} must have exactly ${count} ${count === 1 ? 'row' : 'rows'}.`);
 // A scale too small for the coordinates overflows to Infinity, which would drop
@@ -599,7 +570,15 @@ export const OPERATION_GROUPS = [
           stripSides(sides);
           demand(target > 0, 'Target fraction must be positive; the corridor always takes some share.');
           const corridor = corridorWidth * (width + gap);
-          return Math.max(1, wholeCeil((corridor / target - corridor) / (sides * width)));
+          const length = (corridor / target - corridor) / (sides * width),
+            cells = Math.max(1, wholeCeil(length));
+          // The subtraction roundoff scales with the corridor, so check whether one cell less already meets the target.
+          const shorter = cells - 1;
+          return shorter >= 1 &&
+            length < cells - 0.5 &&
+            budgetFits(corridor, target * (corridor + shorter * sides * width))
+            ? shorter
+            : cells;
         },
       ),
     ],
@@ -634,7 +613,6 @@ export const OPERATION_GROUPS = [
           const state = herdProjection(adults, offspring, delay);
           return sequence(cycles, () => {
             state.step();
-            herdBounded(state);
             return herdSize(state);
           });
         },
@@ -647,7 +625,6 @@ export const OPERATION_GROUPS = [
           const state = herdProjection(adults, offspring, delay);
           while (state.cycles < cycles) {
             state.step();
-            herdBounded(state);
           }
           return { adults: state.adults, juveniles: state.juveniles, herd: herdSize(state) };
         },
@@ -712,7 +689,6 @@ export const OPERATION_GROUPS = [
           const state = herdProjection(adults, offspring, delay);
           return sequence(cycles, () => {
             state.step();
-            herdBounded(state);
             const culled = Math.max(0, state.adults - keep);
             state.adults -= culled;
             return culled;
@@ -819,7 +795,12 @@ export const OPERATION_GROUPS = [
         'pen-capacity <pen-width> <pen-length> <reserve-fraction> <area-per-animal>',
         ['p', 'p', 'r', 'p'],
         'Count the animals that fit a rectangular pen, which is pen-width times pen-length times one minus reserve-fraction (the share of the area kept free), divided by area-per-animal, rounded down.',
-        (width, length, reserve, areaPerAnimal) => wholeFloor((width * length * (1 - reserve)) / areaPerAnimal),
+        (width, length, reserve, areaPerAnimal) => {
+          const area = width * length;
+          return fitFloor((area * (1 - reserve)) / areaPerAnimal, (n) =>
+            budgetFits(n * areaPerAnimal + area * reserve, area),
+          );
+        },
       ),
       command(
         'pen-split <animals> <pen-capacity>',
@@ -1080,19 +1061,19 @@ export const OPERATION_GROUPS = [
     name: 'linkplan',
     note: 'Offline planning for two coordinate frames related by a supplied positive scale. Points use [x,z] rows; no link, portal, or travel behavior is predicted.',
     commands: [
-      linkCommand(
+      command(
         'to-compact <wide-points> <scale>',
         ['points2', 'p'],
         'List the compact image [x divided by scale, z divided by scale] of each wide point in input order.',
         (points, scale) => points.map((p) => linkImage(p, scale)),
       ),
-      linkCommand(
+      command(
         'compact-cells <wide-points> <scale>',
         ['points2', 'p'],
         'List the compact cell [floor(x divided by scale), floor(z divided by scale)] of each wide point in input order.',
         (points, scale) => points.map((p) => linkCell(p, scale)),
       ),
-      linkCommand(
+      command(
         'cell-offsets <wide-points> <scale>',
         ['points2', 'p'],
         'List, for each wide point in input order, its offset [x minus floor(cellX times scale), z minus floor(cellZ times scale)] from the wide column where the minimum corner of its compact cell [cellX, cellZ] maps back, each offset raised to zero if roundoff makes it negative.',
@@ -1102,7 +1083,7 @@ export const OPERATION_GROUPS = [
             return p.map((v, axis) => Math.max(0, v - wholeFloor(cell[axis] * scale)));
           }),
       ),
-      linkCommand(
+      command(
         'cell-margins <wide-points> <scale>',
         ['points2', 'p'],
         'List, for each wide point in input order, the wide distance to the nearest edge of its compact cell [cellX, cellZ], the smallest of x minus cellX times scale, (cellX plus one) times scale minus x, and the same two for z, raised to zero if roundoff makes it negative.',
@@ -1115,7 +1096,7 @@ export const OPERATION_GROUPS = [
             );
           }),
       ),
-      linkCommand(
+      command(
         'landing-columns <compact-points> <scale>',
         ['points2', 'p'],
         "List, for each compact point in input order, an object with landing, the wide column [floor(x times scale), floor(z times scale)], and stable, true when the compact cell of that landing column equals the compact point's own cell [floor(x), floor(z)] on both axes.",
@@ -1127,7 +1108,7 @@ export const OPERATION_GROUPS = [
             return { landing, stable: back[0] === own[0] && back[1] === own[1] };
           }),
       ),
-      linkCommand(
+      command(
         'cell-footprint <wide-point> <scale> <search-radius>',
         ['points2', 'p', 'c'],
         'For one wide point, report cell (its compact cell [cellX, cellZ]), the inclusive wide column ranges minX, maxX, minZ, and maxZ whose compact cells lie within search-radius cells of it on both axes, where minX is ceil((cellX minus search-radius) times scale) and maxX is ceil((cellX plus search-radius plus one) times scale) minus one and likewise for z, and columns, the count of whole columns in that rectangle (zero when a range is empty).',
@@ -1139,7 +1120,7 @@ export const OPERATION_GROUPS = [
           return { cell, minX, maxX, minZ, maxZ, columns: Math.max(0, maxX - minX + 1) * Math.max(0, maxZ - minZ + 1) };
         },
       ),
-      linkCommand(
+      command(
         'cell-span <wide-points> <scale>',
         ['points2', 'p'],
         'Report the smallest rectangle of compact cells containing the compact cell of every wide point as minCell [smallest cellX, smallest cellZ], maxCell [largest cellX, largest cellZ], and cells, its whole cell count with both ends inclusive.',
@@ -1150,7 +1131,7 @@ export const OPERATION_GROUPS = [
           return { minCell, maxCell, cells: (maxCell[0] - minCell[0] + 1) * (maxCell[1] - minCell[1] + 1) };
         },
       ),
-      linkCommand(
+      command(
         'shared-cells <wide-points> <scale>',
         ['points2', 'p'],
         'List, for each compact cell that is the compact cell of two or more wide points, the increasing one-based indexes of those points, with groups ordered by their first index.',
@@ -1164,7 +1145,7 @@ export const OPERATION_GROUPS = [
           return [...groups.values()].filter((group) => group.length > 1);
         },
       ),
-      linkCommand(
+      command(
         'pair-alignment <wide-links> <compact-links> <scale>',
         ['points2', 'points2', 'p'],
         "Pair wide links with compact links by position in equal-length lists and report offsets, for each pair in input order the compact link cell [floor(x), floor(z)] minus the wide link's compact cell, and aligned, the number of pairs whose offset is [0, 0].",
@@ -1178,7 +1159,7 @@ export const OPERATION_GROUPS = [
           return { offsets, aligned: offsets.filter(([dx, dz]) => dx === 0 && dz === 0).length };
         },
       ),
-      linkCommand(
+      command(
         'tunnel-cells <endpoints> <scale>',
         ['points2', 'p'],
         'For exactly two wide points, report cellsX and cellsZ, the absolute differences between their compact cells on each axis, and tunnelCells, cellsX plus cellsZ plus one, the cells of an L-shaped tunnel one cell wide joining the two cells with both end cells included.',
@@ -1190,7 +1171,7 @@ export const OPERATION_GROUPS = [
           return { cellsX, cellsZ, tunnelCells: cellsX + cellsZ + 1 };
         },
       ),
-      linkCommand(
+      command(
         'linked-trip <stops> <scale> <wide-speed> <compact-speed> <transfer-time>',
         ['points2', 'p', 'p', 'p', 'q'],
         'For exactly four wide points start, entrance, exit, and destination, report walkInTime (start to entrance distance over wide-speed), compactTime (compact distance from entrance to exit over compact-speed), walkOutTime (exit to destination distance over wide-speed), linkedTime (those three plus transfer-time, added in that order), directTime (start to destination distance over wide-speed), and savedTime (directTime minus linkedTime, negative when linking is slower).',
@@ -1205,7 +1186,7 @@ export const OPERATION_GROUPS = [
           return { walkInTime, compactTime, walkOutTime, linkedTime, directTime, savedTime: directTime - linkedTime };
         },
       ),
-      linkCommand(
+      command(
         'best-link-pair <endpoints> <link-sites> <scale> <overhead>',
         ['points2', 'points2', 'p', 'q'],
         'For exactly two wide endpoints (start, destination) and at least two wide link sites, choose the ordered pair of different sites minimizing linked distance, the start to entrance distance plus the compact distance from entrance to exit plus the exit to destination distance plus overhead (added in that order), with ties to the lowest entrance and then the lowest exit, and report entrance and exit (one-based site indexes), linkedDistance, directDistance (start to destination), and linkPays (linkedDistance strictly less than directDistance).',
@@ -1239,7 +1220,7 @@ export const OPERATION_GROUPS = [
           };
         },
       ),
-      linkCommand(
+      command(
         'break-even <scale> <overhead>',
         ['p', 'q'],
         'Find the direct wide distance at which travelling that distance divided by scale plus overhead equals travelling it directly, overhead times scale divided by (scale minus one), rejecting a scale of one or less.',
@@ -1248,7 +1229,7 @@ export const OPERATION_GROUPS = [
           return (overhead * scale) / (scale - 1);
         },
       ),
-      linkCommand(
+      command(
         'mixed-route <wide-points> <scale> <overhead>',
         ['points2', 'p', 'q'],
         "For two or more ordered wide stops, link the leg from stop k to stop k plus one when its compact distance plus overhead is strictly less than its wide distance and walk it otherwise, and report linkedLegs (the increasing one-based leg indexes k that link) and total (the sum in leg order of each leg's chosen cost, its compact distance plus overhead when linked and its wide distance when walked).",
@@ -1265,7 +1246,7 @@ export const OPERATION_GROUPS = [
           return { linkedLegs, total };
         },
       ),
-      linkCommand(
+      command(
         'relay-legs <endpoints> <scale> <max-leg>',
         ['points2', 'p', 'p'],
         'For exactly two wide points, report compactDistance (their compact distance), legs (compactDistance divided by max-leg, rounded up, zero for coincident points), relays (legs minus one, never below zero), and legLength (compactDistance divided by legs, zero when legs is zero).',
@@ -1276,13 +1257,13 @@ export const OPERATION_GROUPS = [
           return { compactDistance, legs, relays: Math.max(0, legs - 1), legLength: legs ? compactDistance / legs : 0 };
         },
       ),
-      linkCommand(
+      command(
         'safe-separation <scale> <search-radius>',
         ['p', 'c'],
         'Find the smallest whole wide separation along one axis that keeps two compact cells more than search-radius cells apart on that axis wherever the first point sits, which is (search-radius plus one) times scale, rounded up.',
         (scale, radius) => wholeCeil((radius + 1) * scale),
       ),
-      linkCommand(
+      command(
         'collisions <wide-points> <scale> <search-radius>',
         ['points2', 'p', 'c'],
         'List one-based index pairs [i, j] with i less than j, ordered by i then j, of wide points whose compact cells are at most search-radius cells apart on both axes, rejecting more than 1000 pairs.',
@@ -1299,7 +1280,7 @@ export const OPERATION_GROUPS = [
           return pairs;
         },
       ),
-      linkCommand(
+      command(
         'link-matching <wide-links> <compact-links> <scale> <compact-radius> <wide-radius>',
         ['points2', 'points2', 'p', 'c', 'c'],
         'Report forward, for each wide link in input order the one-based compact link nearest its compact image among compact links whose cell [floor(x), floor(z)] is within compact-radius cells of its compact cell on both axes, backward, for each compact link in input order the one-based wide link nearest its wide image [x times scale, z times scale] among wide links whose wide column is within wide-radius columns of its landing column [floor(x times scale), floor(z times scale)] on both axes (each entry null when no candidate qualifies, ties to the lowest index), and mutualPairs, the count of wide links whose forward match has that wide link as its backward match.',
@@ -1333,7 +1314,7 @@ export const OPERATION_GROUPS = [
           };
         },
       ),
-      linkCommand(
+      command(
         'spokes <wide-points> <compact-hub> <scale>',
         ['points2', 'points2', 'p'],
         "For one compact hub point, report lengths (the distance from the hub to each wide point's compact image in input order), total (their sum in input order), longest (the largest length), and farthest (the lowest one-based index attaining it).",
@@ -1341,10 +1322,15 @@ export const OPERATION_GROUPS = [
           linkRows(hubRows, 1, 'The compact hub');
           const lengths = points.map((p) => linkHypot(linkImage(p, scale), hubRows[0])),
             longest = Math.max(...lengths);
-          return { lengths, total: sum(lengths), longest, farthest: lengths.indexOf(longest) + 1 };
+          return {
+            lengths,
+            total: sum(lengths),
+            longest,
+            farthest: lengths.indexOf(longest) + 1,
+          };
         },
       ),
-      linkCommand(
+      command(
         'hub-assign <wide-points> <compact-hubs> <scale>',
         ['points2', 'points2', 'p'],
         'Assign each wide point to the compact hub nearest its compact image, ties to the lowest hub index, and report hubs (the one-based hub index of each point in input order) and loads (the number of points assigned to each hub in hub order, zeros included).',
@@ -1362,7 +1348,7 @@ export const OPERATION_GROUPS = [
           return { hubs: assigned, loads: hubs.map((_, k) => assigned.filter((a) => a === k + 1).length) };
         },
       ),
-      linkCommand(
+      command(
         'trunk-network <wide-points> <compact-hub> <scale>',
         ['points2', 'points2', 'p'],
         "For one compact hub point, report trunk (the length of a straight trunk along x at the hub z from the smallest to the largest x among the hub and every wide point's compact image), branches (the sum of the absolute z differences between each compact image and the hub, in input order), and total (trunk plus branches).",
@@ -1376,13 +1362,13 @@ export const OPERATION_GROUPS = [
           return { trunk, branches, total: trunk + branches };
         },
       ),
-      linkCommand(
+      command(
         'spanning-network <wide-points> <scale>',
         ['points2', 'p'],
         "Build a minimum spanning network on the compact images by Prim's method from point one, each step adding the unconnected point with the smallest compact distance to any connected point (ties to the lowest index) joined to the lowest-indexed connected point at that distance, and report edges ([connected, added] one-based pairs in the order added) and total (the sum of their compact lengths in that order).",
         (points, scale) => linkSpanningNetwork(points, scale),
       ),
-      linkCommand(
+      command(
         'errand-plan <wide-points> <compact-hub> <scale> <overhead> <budget>',
         ['points2', 'points2', 'p', 'q', 'q'],
         'From one compact hub point, cost each wide point as twice the distance from the hub to its compact image plus overhead, visit points in increasing cost order (ties to the lower index) while the running cost stays within budget, stopping at the first that does not fit, and report visits (one-based indexes in visit order) and used (the running cost of those visits).',
@@ -1403,7 +1389,7 @@ export const OPERATION_GROUPS = [
           return { visits, used };
         },
       ),
-      linkCommand(
+      command(
         'coverage-sites <wide-width> <wide-depth> <scale> <compact-spacing>',
         ['p', 'p', 'p', 'p'],
         'Count the link sites on a square compact grid of compact-spacing, each serving a wide square of side compact-spacing times scale, that cover a wide rectangle, reporting alongX (wide-width divided by that side, rounded up), alongZ (wide-depth divided by that side, rounded up), and sites (their product).',
@@ -1414,7 +1400,7 @@ export const OPERATION_GROUPS = [
           return { alongX, alongZ, sites: alongX * alongZ };
         },
       ),
-      linkCommand(
+      command(
         'coverage-check <wide-points> <compact-sites> <scale> <compact-radius>',
         ['points2', 'points2', 'p', 'q'],
         'Split wide points by whether their compact image lies within compact-radius, inclusive, of at least one compact site, reporting covered and uncovered as increasing one-based index lists.',
@@ -1423,7 +1409,10 @@ export const OPERATION_GROUPS = [
             uncovered = [];
           points.forEach((p, i) => {
             const image = linkImage(p, scale);
-            (sites.some((site) => budgetFits(linkHypot(image, site), radius)) ? covered : uncovered).push(i + 1);
+            (sites.some((site) => differenceFits(linkHypot(image, site), radius, ...image, ...site))
+              ? covered
+              : uncovered
+            ).push(i + 1);
           });
           return { covered, uncovered };
         },

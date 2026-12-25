@@ -6,7 +6,7 @@ import { createObjective } from './objective.js';
 import { deliveryFormat, planDelivery } from './agent-delivery.js';
 import { selectedStorage } from './task-area.js';
 import { MAX_INSPECT_CONTAINERS, normalizeAction } from './protocol.js';
-import { CRAFTABLE_ITEMS, MAX_CRAFT_COUNT, previewCraft } from './recipes.js';
+import { COLLECTIBLE_BLOCKS, CRAFTABLE_ITEMS, MAX_CRAFT_COUNT, previewCraft } from './recipes.js';
 import { MAX_SMELT_COUNT, SMELTABLE_ITEMS } from './smelting.js';
 import { BUILD_RANGE, BUILD_SHAPES, BUILDABLE_BLOCKS, MAX_BUILD_CELLS } from './building.js';
 import { collectWithRecovery, MAX_STORE_TRIPS, recoveryOptions, recoverySummary } from './collect-recovery.js';
@@ -126,7 +126,7 @@ function parseDecision(content) {
 
 const systemPrompt = `You control a Minecraft Java player through a local harness. Choose one action per turn and output ONLY the required JSON.
 Available actions: goto(x,y,z), home, set_home, collect(block,count), eat, inspect_storage, deposit(item,count), withdraw(item,count), craft(item,count), smelt(item,count), build(block,shape,x,y,z,width,depth,height,axis), wait(seconds), done(reason).
-collect adds count items to the existing inventory. Supported blocks: oak_log, birch_log, spruce_log, jungle_log, acacia_log, dark_oak_log, cherry_log, mangrove_log, dirt, cobblestone, sand.
+collect adds count items to the existing inventory. Supported blocks: ${COLLECTIBLE_BLOCKS.join(', ')}.
 deposit walks to the nearest chest or barrel within 16 blocks and stores the item there; omit count to store all of it. inspect_storage refreshes previously known storage contents without depositing; use it only when state.containers is an array. containers lists nearby storage and the contents last seen inside (items is null until opened).
 withdraw takes the item from the nearest chest or barrel within 16 blocks last seen holding it, else an unopened one; omit count to take all of it there.
 craft makes at least count of: ${CRAFTABLE_ITEMS.join(', ')}. chest, furnace, and tools need a crafting table within 16 blocks; a held one is placed automatically. Later crafts consume crafted planks and sticks.
@@ -197,8 +197,6 @@ export async function listModels({
   fetchImpl = fetch,
 } = {}) {
   const endpoint = ollamaEndpoint(ollamaUrl, '/api/tags');
-  if (!Number.isFinite(timeout) || timeout <= 0 || timeout > 60)
-    throw new Error('The model list timeout must be positive and at most 60 seconds.');
   const requestTimeout = AbortSignal.timeout(Math.ceil(timeout * 1000));
   let output;
   try {
@@ -478,8 +476,6 @@ export async function runAgent(
       'Use 1 to 1000 integer steps, a positive runtime <= 1440 minutes, and a positive model timeout <= 3600 seconds.',
     );
   }
-  if (think !== undefined && typeof think !== 'boolean') throw new Error('think must be a boolean when supplied.');
-  if (typeof dryRun !== 'boolean') throw new Error('dryRun must be a boolean when supplied.');
   if (
     !Number.isInteger(maxFailures) ||
     maxFailures < 1 ||
@@ -497,10 +493,6 @@ export async function runAgent(
   }
   if (fence !== undefined && !(Number.isFinite(fence) && fence >= 1 && fence <= 10_000))
     throw new Error('The fence must be 1 to 10000 blocks.');
-  if (!Number.isFinite(temperature) || temperature < 0 || temperature > 2)
-    throw new Error('The temperature must be a number from 0 to 2.');
-  if (seed !== undefined && !(Number.isInteger(seed) && seed >= 0 && seed <= 2_147_483_647))
-    throw new Error('The seed must be an integer from 0 to 2147483647.');
   if (!Number.isInteger(retryInvalid) || retryInvalid < 0 || retryInvalid > 5)
     throw new Error('Use 0 to 5 integer invalid-output retries.');
   if (
@@ -508,8 +500,6 @@ export async function runAgent(
     !(Number.isFinite(stopBelowHealth) && stopBelowHealth >= 1 && stopBelowHealth <= 19)
   )
     throw new Error('The stop-below health must be 1 to 19.');
-  if (typeof showPrompt !== 'boolean') throw new Error('showPrompt must be a boolean when supplied.');
-  if (showPrompt && !dryRun) throw new Error('showPrompt (--show-prompt) requires a dry run.');
   const recovery = recoveryOptions({ storeWhenFull, replaceTool, ensurePickaxe });
   if (transcript !== undefined && (typeof transcript !== 'string' || !transcript.trim() || transcript.length > 4096))
     throw new Error('The transcript path must contain 1 to 4096 characters.');
@@ -698,8 +688,8 @@ export async function runAgent(
       };
     };
     // A spent time budget ends the task between actions; like health, it never interrupts a running action.
-    const budgetStop = (state, steps) => {
-      if (!objective?.budgetExpired()) return null;
+    const budgetStop = (state, steps, spent = objective?.budgetExpired()) => {
+      if (!spent) return null;
       const { seconds } = objective.description.timeBudget;
       log(`The ${seconds}-second time budget ran out; stopping.`);
       return {
@@ -844,10 +834,8 @@ export async function runAgent(
           usage.durationNs += counted(output?.total_duration);
         } catch (error) {
           bounded.throwIfAborted();
-          if (objective?.budgetExpired()) {
-            const spent = budgetStop(await observe(), step);
-            if (spent) return spent;
-          }
+          // The budget's timer can fire just before the wall clock reaches the deadline.
+          if (budgetTimeout?.aborted || objective?.budgetExpired()) return budgetStop(await observe(), step, true);
           if (requestTimeout.aborted)
             throw new Error(
               `Ollama did not answer within ${modelTimeout} seconds, so this decision was not executed; earlier actions in this task still took effect. Try --no-thinking, a smaller model, or a longer --model-timeout.`,

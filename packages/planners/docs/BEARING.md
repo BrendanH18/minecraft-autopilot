@@ -39,5 +39,3 @@ mc-agent bearing yaw-vector 0
 mc-agent bearing pitch-vector 0 0
 mc-agent bearing vector-yaw 0 1
 ```
-
-Fractional volumes and lengths are continuous estimates; round and choose actual game materials separately. No command executes an action.

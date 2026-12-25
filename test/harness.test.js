@@ -6,13 +6,19 @@ import { Harness } from '../src/harness.js';
 import { DemoDriver } from '../src/demo-driver.js';
 import { SMELT_BUDGET_MS } from '../src/smelting.js';
 
-test('lease cannot be stolen, expires, and never accepts a delayed heartbeat', async (t) => {
-  let now = 0;
+/** A demo driver under a harness whose lease `owner` holds. */
+function controlled(t, options) {
   const driver = new DemoDriver();
-  const harness = new Harness(driver, { now: () => now });
+  const harness = new Harness(driver, options);
   t.after(() => harness.close());
   const owner = randomUUID();
   harness.acquire(owner);
+  return { driver, harness, owner };
+}
+
+test('lease cannot be stolen, expires, and never accepts a delayed heartbeat', async (t) => {
+  let now = 0;
+  const { driver, harness, owner } = controlled(t, { now: () => now });
   assert.throws(() => harness.acquire(randomUUID()), /Another agent/);
   now = 7000;
   harness.heartbeat(owner);
@@ -26,11 +32,7 @@ test('lease cannot be stolen, expires, and never accepts a delayed heartbeat', a
 });
 
 test('emergency stop interrupts movement without later changing position', async (t) => {
-  const driver = new DemoDriver();
-  const harness = new Harness(driver);
-  t.after(() => harness.close());
-  const owner = randomUUID();
-  harness.acquire(owner);
+  const { driver, harness, owner } = controlled(t);
   harness.start(owner, { type: 'goto', x: 50, y: 64, z: 0 });
   await delay(130);
   harness.release('Player took control.');
@@ -43,11 +45,7 @@ test('emergency stop interrupts movement without later changing position', async
 });
 
 test('invalid actions do not start jobs or mutate the player', async (t) => {
-  const driver = new DemoDriver();
-  const harness = new Harness(driver);
-  t.after(() => harness.close());
-  const owner = randomUUID();
-  harness.acquire(owner);
+  const { driver, harness, owner } = controlled(t);
   assert.throws(() => harness.start(owner, { type: 'goto', x: NaN, y: 64, z: 0 }));
   assert.throws(() => harness.start(owner, { type: 'collect', block: 'oak_log', count: 1000 }));
   assert.throws(() => harness.start(owner, { type: 'shell', command: 'anything' }));
@@ -55,22 +53,8 @@ test('invalid actions do not start jobs or mutate the player', async (t) => {
   assert.deepEqual(driver.player.position, { x: 0, y: 64, z: 0 });
 });
 
-test('deadline stops an action that does not finish', async (t) => {
-  const harness = new Harness(new DemoDriver(), { jobTimeoutMs: 30 });
-  t.after(() => harness.close());
-  const owner = randomUUID();
-  harness.acquire(owner);
-  harness.start(owner, { type: 'goto', x: 50, y: 64, z: 0 });
-  await harness.task;
-  assert.equal(harness.observe().job.status, 'failed');
-  assert.match(harness.observe().job.message, /timed out/);
-});
-
 test('a second action cannot replace a running action', async (t) => {
-  const harness = new Harness(new DemoDriver());
-  t.after(() => harness.close());
-  const owner = randomUUID();
-  harness.acquire(owner);
+  const { harness, owner } = controlled(t);
   harness.start(owner, { type: 'wait', seconds: 10 });
   assert.throws(() => harness.start(owner, { type: 'eat' }), /already running/);
   harness.cancel();
@@ -78,15 +62,11 @@ test('a second action cannot replace a running action', async (t) => {
 });
 
 test('immediate handoff prevents a queued action from dispatching', async (t) => {
-  const driver = new DemoDriver();
+  const { driver, harness, owner } = controlled(t);
   let dispatched = false;
   driver.execute = async () => {
     dispatched = true;
   };
-  const harness = new Harness(driver);
-  t.after(() => harness.close());
-  const owner = randomUUID();
-  harness.acquire(owner);
   harness.start(owner, { type: 'eat' });
   harness.release();
   assert.throws(() => harness.acquire(randomUUID()), /still stopping/);
@@ -114,11 +94,7 @@ test('dimension changes release an idle session and pending native work prevents
 });
 
 test('deposit jobs report their container, including a failed deposit that may have moved items', async (t) => {
-  const driver = new DemoDriver();
-  const harness = new Harness(driver);
-  t.after(() => harness.close());
-  const owner = randomUUID();
-  harness.acquire(owner);
+  const { driver, harness, owner } = controlled(t);
   driver.inventory.push({ slot: 1, name: 'minecraft:oak_log', count: 4 });
   harness.start(owner, { type: 'deposit', item: 'oak_log', count: 3 });
   await harness.task;
@@ -142,23 +118,13 @@ test('deposit jobs report their container, including a failed deposit that may h
 });
 
 test('a withdrawal cancelled by the agent still reports the container it opened', async (t) => {
-  const driver = new DemoDriver();
-  const harness = new Harness(driver);
-  t.after(() => harness.close());
-  const owner = randomUUID();
-  harness.acquire(owner);
+  const { driver, harness, owner } = controlled(t);
   const chest = { name: 'minecraft:chest', x: 3, y: 64, z: 3 };
-  let running;
-  const started = new Promise((resolve) => {
-    running = resolve;
-  });
-  driver.execute = async (_action, { signal }) => {
-    running();
-    await new Promise((resolve) => signal.addEventListener('abort', resolve, { once: true }));
-    throw Object.assign(new Error('aborted'), {
+  const started = untilAborted(driver, () =>
+    Object.assign(new Error('aborted'), {
       container: { ...chest, before: [{ name: 'minecraft:oak_log', count: 20 }] },
-    });
-  };
+    }),
+  );
   harness.start(owner, { type: 'withdraw', item: 'oak_log', count: 8 });
   await started;
   harness.cancel();
@@ -189,12 +155,8 @@ function untilAborted(driver, rejection) {
 }
 
 test('a smelt gets 15 s more for each requested item before its deadline', async (t) => {
-  const driver = new DemoDriver();
+  const { driver, harness, owner } = controlled(t, { jobTimeoutMs: 1000 });
   untilAborted(driver, () => new Error('aborted'));
-  const harness = new Harness(driver, { jobTimeoutMs: 1000 });
-  t.after(() => harness.close());
-  const owner = randomUUID();
-  harness.acquire(owner);
   const delays = [];
   const schedule = globalThis.setTimeout;
   t.mock.method(globalThis, 'setTimeout', (callback, ms, ...rest) => {
@@ -225,12 +187,8 @@ test('the progress of an interrupted action follows the reason the job ended, on
   ];
   for (const [status, reason, end] of endings) {
     const clock = { now: 0 };
-    const driver = new DemoDriver();
+    const { driver, harness, owner } = controlled(t, { now: () => clock.now });
     const started = untilAborted(driver, interrupted);
-    const harness = new Harness(driver, { now: () => clock.now });
-    t.after(() => harness.close());
-    const owner = randomUUID();
-    harness.acquire(owner);
     harness.start(owner, { type: 'smelt', item: 'stone', count: 3 });
     await started;
     end(harness, clock);
@@ -246,12 +204,8 @@ test('the progress of an interrupted action follows the reason the job ended, on
     harness.release();
     assert.equal(harness.observe().job.message, `${reason} ${SMELTED}`);
   }
-  const driver = new DemoDriver();
+  const { driver, harness: timed, owner } = controlled(t, { jobTimeoutMs: 30 });
   untilAborted(driver, interrupted);
-  const timed = new Harness(driver, { jobTimeoutMs: 30 });
-  t.after(() => timed.close());
-  const owner = randomUUID();
-  timed.acquire(owner);
   timed.start(owner, { type: 'goto', x: 50, y: 64, z: 0 });
   await timed.task;
   assert.deepEqual(
@@ -262,12 +216,8 @@ test('the progress of an interrupted action follows the reason the job ended, on
 
 test('an empty or missing progress leaves the job message alone', async (t) => {
   for (const progress of ['', undefined, 3]) {
-    const driver = new DemoDriver();
+    const { driver, harness, owner } = controlled(t);
     const started = untilAborted(driver, () => Object.assign(new Error('aborted'), { progress }));
-    const harness = new Harness(driver);
-    t.after(() => harness.close());
-    const owner = randomUUID();
-    harness.acquire(owner);
     harness.start(owner, { type: 'smelt', item: 'stone', count: 3 });
     await started;
     harness.cancel();

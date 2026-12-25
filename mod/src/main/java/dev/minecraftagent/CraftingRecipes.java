@@ -137,9 +137,8 @@ final class CraftingRecipes {
     static String describeMissing(List<Ingredient> missing) {
         List<String> parts = new ArrayList<>();
         for (Ingredient ingredient : missing) {
-            List<String> names = ingredient.items().stream()
-                    .map(name -> name.replaceFirst("^minecraft:", ""))
-                    .toList();
+            List<String> names =
+                    ingredient.items().stream().map(JobMessages::shortId).toList();
             parts.add(
                     names.size() == 1
                             ? ingredient.count() + " more " + names.getFirst()

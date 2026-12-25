@@ -1,20 +1,13 @@
 import { spawnSync } from 'node:child_process';
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, writeFile, readFile, rm } from 'node:fs/promises';
+import { mkdtemp, writeFile, rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import { Command } from 'commander';
-import {
-  INVENTORY_SERIES_COMMANDS,
-  inventorySeriesReport,
-  registerInventorySeriesTools,
-} from '../src/inventory-series-tools.js';
-import {
-  STORAGE_SERIES_COMMANDS,
-  storageSeriesReport,
-  registerStorageSeriesTools,
-} from '../src/storage-series-tools.js';
-import { VITALS_SERIES_COMMANDS, vitalsSeriesReport, registerVitalsSeriesTools } from '../src/vitals-series-tools.js';
+import { seriesReport } from '../src/evidence-series-common.js';
+import { INVENTORY_SERIES_COMMANDS, registerInventorySeriesTools } from '../src/inventory-series-tools.js';
+import { STORAGE_SERIES_COMMANDS, registerStorageSeriesTools } from '../src/storage-series-tools.js';
+import { VITALS_SERIES_COMMANDS, registerVitalsSeriesTools } from '../src/vitals-series-tools.js';
 import { CLI_PATH } from './cli-path.js';
 export const seriesFixtures = [1, 3, 5].map((v, i) => ({
   savedAt: `2026-01-01T00:00:0${i}Z`,
@@ -63,12 +56,13 @@ const params = (name) =>
       : ['fraction-above', 'fraction-below', 'threshold-crossings'].includes(name)
         ? ['3']
         : [];
-for (const [domain, commands, report, register, selector] of [
-  ['inventory-series', INVENTORY_SERIES_COMMANDS, inventorySeriesReport, registerInventorySeriesTools, 'dirt'],
-  ['storage-series', STORAGE_SERIES_COMMANDS, storageSeriesReport, registerStorageSeriesTools, 'dirt'],
-  ['vitals-series', VITALS_SERIES_COMMANDS, vitalsSeriesReport, registerVitalsSeriesTools, 'health'],
+for (const [domain, commands, register, selector] of [
+  ['inventory-series', INVENTORY_SERIES_COMMANDS, registerInventorySeriesTools, 'dirt'],
+  ['storage-series', STORAGE_SERIES_COMMANDS, registerStorageSeriesTools, 'dirt'],
+  ['vitals-series', VITALS_SERIES_COMMANDS, registerVitalsSeriesTools, 'health'],
 ]) {
-  test(`${domain}: every statistic and real file CLI`, async () => {
+  const report = (...args) => seriesReport(domain.replace('-series', ''), ...args);
+  test(`${domain}: every statistic from real files`, async () => {
     const dir = await mkdtemp(join(process.cwd(), '.series-test-'));
     try {
       const files = await Promise.all(
@@ -82,7 +76,6 @@ for (const [domain, commands, report, register, selector] of [
       for (const [signature] of commands) {
         const name = signature.split(' ')[0],
           args = params(name);
-        assert.deepEqual(report(seriesFixtures, selector, name, args).result, expected[name], name);
         let output;
         const program = new Command();
         register(program, {
@@ -91,16 +84,14 @@ for (const [domain, commands, report, register, selector] of [
           },
         });
         await program.parseAsync(['node', 'test', domain, name, selector, ...args, ...files]);
-        assert.deepEqual(output.result, expected[name], `${name} CLI`);
-        const processResult = spawnSync(process.execPath, [CLI_PATH, domain, name, selector, ...args, ...files], {
-          encoding: 'utf8',
-          timeout: 15000,
-        });
-        assert.equal(processResult.status, 0, processResult.stderr);
-        assert.deepEqual(JSON.parse(processResult.stdout).result, expected[name], `${name} shipped CLI`);
-        for (let i = 0; i < files.length; i++)
-          assert.equal(await readFile(files[i], 'utf8'), JSON.stringify(seriesFixtures[i]), 'input unchanged');
+        assert.deepEqual(output.result, expected[name], name);
       }
+      const run = spawnSync(process.execPath, [CLI_PATH, domain, 'mean', selector, ...files], {
+        encoding: 'utf8',
+        timeout: 15000,
+      });
+      assert.equal(run.status, 0, run.stderr);
+      assert.equal(JSON.parse(run.stdout).result, expected.mean);
     } finally {
       await rm(dir, { recursive: true, force: true });
     }
@@ -123,10 +114,10 @@ test('series constant data and dimension changes', () => {
   values.forEach((s) => {
     s.player.health = 3;
   });
-  assert.equal(vitalsSeriesReport(values, 'health', 'r-squared').result, null);
-  assert.equal(vitalsSeriesReport(values, 'health', 'skewness').result, null);
-  assert.equal(vitalsSeriesReport(values, 'health', 'maximum-drawdown').result, 0);
+  assert.equal(seriesReport('vitals', values, 'health', 'r-squared').result, null);
+  assert.equal(seriesReport('vitals', values, 'health', 'skewness').result, null);
+  assert.equal(seriesReport('vitals', values, 'health', 'maximum-drawdown').result, 0);
   values[1].player.dimension = 'minecraft:the_nether';
-  assert.equal(vitalsSeriesReport(values, 'x', 'mean').result, null);
-  assert.equal(storageSeriesReport(values, 'dirt', 'mean').result, null);
+  assert.equal(seriesReport('vitals', values, 'x', 'mean').result, null);
+  assert.equal(seriesReport('storage', values, 'dirt', 'mean').result, null);
 });

@@ -3,25 +3,12 @@ import { access, readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { bridgeFile, projectRoot, readBridge, resolveBridgePath } from './config.js';
 import { AGENT_JAR_NAME, verifyModBundle } from './bundle.js';
-
-/** Accepts only credential-free HTTP(S) URLs on this machine, matching the planner's Ollama rule. */
-function localOllamaUrl(value) {
-  let url;
-  try {
-    url = new URL(value);
-  } catch {
-    throw new Error('Use a local Ollama URL, for example http://127.0.0.1:11434.');
-  }
-  if (url.username || url.password) throw new Error('Ollama URLs must not contain credentials.');
-  if (!['127.0.0.1', 'localhost', '[::1]'].includes(url.hostname) || !['http:', 'https:'].includes(url.protocol))
-    throw new Error('Ollama must run on localhost.');
-  return url;
-}
+import { ollamaEndpoint } from './agent.js';
 
 export async function checkOllama(value, { fetchImpl = fetch, timeoutMs = 3000 } = {}) {
-  const url = localOllamaUrl(value);
+  const url = ollamaEndpoint(value, '/api/version');
   try {
-    const response = await fetchImpl(new URL('/api/version', url), {
+    const response = await fetchImpl(url, {
       redirect: 'error',
       signal: AbortSignal.timeout(timeoutMs),
     });
@@ -53,7 +40,7 @@ export async function inspectPrerequisites({
   ollamaUrl,
   fetchImpl,
 } = {}) {
-  if (ollamaUrl !== undefined) localOllamaUrl(ollamaUrl);
+  if (ollamaUrl !== undefined) ollamaEndpoint(ollamaUrl, '/');
   const tool = (name) => {
     const result = run(name, [name === 'java' || name === 'javac' ? '-version' : '--version'], { encoding: 'utf8' });
     const versionPattern = /(?:version\s+"|javac\s+|jar\s+)(\d+)/;

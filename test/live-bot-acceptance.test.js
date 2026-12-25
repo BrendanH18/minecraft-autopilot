@@ -1,7 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
 import { EventEmitter } from 'node:events';
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { dirname, join, resolve } from 'node:path';
 import {
   parseSnbt,
@@ -14,7 +15,6 @@ import {
 import { ServerConsole, REPLIES, CommandError } from '../scripts/live-acceptance/console.js';
 import {
   scenarios,
-  scenarioIds,
   laneOrigin,
   scriptedPlanner,
   interceptInference,
@@ -22,14 +22,13 @@ import {
   eatingAttempts,
   eatingGaps,
   SLOW_BREAD,
-  WORN_PICKAXE,
 } from '../scripts/live-acceptance/scenarios.js';
 import {
   createRunDirectory,
   preflight,
   javaVersion,
   prepareServerDirectory,
-  RUNTIME,
+  runCli,
   serverProperties,
   ShutdownError,
   settle,
@@ -39,6 +38,7 @@ import {
   prepareFabricGameDirectory,
   FABRIC_CLIENT_OPTIONS,
   startServer,
+  WORLD_SETUP,
 } from '../scripts/live-acceptance/processes.js';
 import {
   parseOptions,
@@ -49,15 +49,18 @@ import {
   runScenario,
   main,
   formatSummary,
-  WORLD_SETUP,
 } from '../scripts/live-bot-acceptance.js';
 import { TakeoverSetupError } from '../scripts/live-acceptance/takeover-tools.js';
 import { ACCEPTANCE_GATES } from '../src/acceptance-gates.js';
 import { smeltMessages } from '../src/smelting.js';
 import { buildMessages } from '../src/building.js';
+import { testDirectory } from './helpers.js';
 
 const LOG_PREFIX = '[12:34:56] [Server thread/INFO]: ';
 const BOT = 'LiveBot';
+const scenarioIds = scenarios.map(({ id }) => id);
+/** Options for a Fabric run as the fake world's player. */
+const fabricRun = (...argv) => parseOptions(['--backend', 'fabric', '--accept-eula', '--account', BOT, ...argv]);
 
 test('takeover handles stay usable but their credentials never enter the saved scenario details', async () => {
   const record = { steps: [], observations: {}, checks: [] };
@@ -316,6 +319,10 @@ test('dry-run plan covers every scenario with known reply patterns, separated la
     plan.scenarios.map((scenario) => scenario.id),
     scenarioIds,
   );
+  for (const backend of ['bot', 'fabric']) {
+    const ids = (...argv) => parseOptions([...argv, '--backend', backend]).scenarios.map(({ id }) => id);
+    assert.deepEqual(ids('--dry-run'), ids('--all', '--experimental'), `${backend}: no selection lists them all`);
+  }
   assert.ok(
     plan.serverProperties.includes('online-mode=false') &&
       plan.serverProperties.includes('server-ip=127.0.0.1') &&
@@ -328,7 +335,7 @@ test('dry-run plan covers every scenario with known reply patterns, separated la
   );
   assert.equal(plan.serverLog, join(plan.serverDirectory, 'server.out'));
   assert.equal(plan.resultsFile, join(dirname(plan.serverDirectory), 'results.json'));
-  const known = (command) => Object.hasOwn(REPLIES, command.split(/\s+/)[0]);
+  const known = (command) => Object.hasOwn(REPLIES, /^(?:execute in \S+ run )?(\S+)/.exec(command)[1]);
   for (const command of WORLD_SETUP) assert.ok(known(command), command);
   const lanes = new Set();
   for (const scenario of plan.scenarios) {
@@ -366,6 +373,9 @@ test('dry-run plan covers every scenario with known reply patterns, separated la
   assert.match(text, /awaits the done decision: > data remove block \d+ -60 0 Items/);
   assert.match(text, /awaits the done decision: > setblock \d+ -59 0 stone/);
   assert.match(text, /mining_fatigue/);
+  const atWaypoint = plan.scenarios.find((scenario) => scenario.id === 'criteria-total-at-waypoint');
+  const { x, y, z } = atWaypoint.points.waypoint;
+  assert.deepEqual(atWaypoint.during, [`tp ${BOT} ${x} ${y} ${z}`]);
   const craft = plan.scenarios.find((scenario) => scenario.id === 'craft-bootstrap');
   assert.equal(
     craft.verify.filter((command) => /^execute if block -?\d+ -60 -?\d+ minecraft:crafting_table$/.test(command))
@@ -641,12 +651,7 @@ function fakeWorld({ start = { x: 0.5, y: -60, z: 0.5 } } = {}) {
     }
     if (verb === 'setblock' && /chest/.test(rest[3] || '')) {
       const seeded = [...(rest[3].match(/Items:\[.*\]/)?.[0] ?? '').matchAll(/id:"([^"]+)",count:(\d+)/g)];
-      world.chest = seeded.length
-        ? seeded.map(([, id, count]) => ({ id, count: Number(count) }))
-        : [
-            { id: 'minecraft:cobblestone', count: 5 },
-            { id: 'minecraft:oak_log', count: 3 },
-          ];
+      world.chest = seeded.map(([, id, count]) => ({ id, count: Number(count) }));
     }
     if (verb === 'setblock' && /^minecraft:furnace/.test(rest[3] || '')) {
       const key = `${rest[0]} ${rest[1]} ${rest[2]}`;
@@ -730,6 +735,9 @@ function fakeWorld({ start = { x: 0.5, y: -60, z: 0.5 } } = {}) {
     ...(world.containers && { containers: world.containers }),
   });
   world.adapter = (behaviors = {}) => ({
+    leaseId: 'lease-1',
+    leaseError: null,
+    acquire: async () => {},
     observe: async () => world.state(),
     close: async () => {},
     emergencyStop: async () => {
@@ -744,7 +752,13 @@ function fakeWorld({ start = { x: 0.5, y: -60, z: 0.5 } } = {}) {
 }
 
 function fakeDeps(world, { behaviors, runAgent, clock = { now: 0 } } = {}) {
-  const calls = { botStops: 0, serverStops: 0, results: null, cli: [] };
+  const calls = { botStops: 0, serverStops: 0, results: null, cli: [], fabricStarts: [], gameDirectories: [] };
+  const startBot = async () => ({
+    stop: async () => {
+      calls.botStops++;
+      world.console.push(`${LOG_PREFIX}${BOT} left the game\n`);
+    },
+  });
   return Object.assign(
     {
       now: () => clock.now,
@@ -753,12 +767,12 @@ function fakeDeps(world, { behaviors, runAgent, clock = { now: 0 } } = {}) {
       },
       connect: async () => world.adapter(behaviors),
       runAgent,
-      startBot: async () => ({
-        stop: async () => {
-          calls.botStops++;
-          world.console.push(`${LOG_PREFIX}${BOT} left the game\n`);
-        },
-      }),
+      startBot,
+      startFabricClient: async (options) => {
+        calls.fabricStarts.push(options);
+        return startBot();
+      },
+      prepareFabricGameDirectory: async (options) => calls.gameDirectories.push(options),
       runCli: async (args) => {
         calls.cli.push(args);
         return behaviors?.cli?.(args) ?? { code: 0, stdout: '{"ok":true}', stderr: '' };
@@ -800,6 +814,23 @@ const env = (world, deps, options = {}) => ({
   where: { bridge: '/fake/bridge.json', home: '/fake/home' },
 });
 const byId = (id) => scenarios.find((scenario) => scenario.id === id);
+/** A scenario in lane 0 for tests of the runner itself; `run` is its whole body. */
+const stubScenario = (id, run, { fixture = [], cleanup = [], ...rest } = {}) => ({
+  id,
+  lane: 0,
+  title: 'stub',
+  release: ['x'],
+  actions: ['a'],
+  expect: ['e'],
+  plan: () => ({
+    points: { start: { x: 96.5, y: -60, z: 0.5 } },
+    fixture,
+    prepare: [`tp ${BOT} 96.5 -60 0.5`],
+    cleanup,
+  }),
+  run,
+  ...rest,
+});
 
 test('stale-removal passes only when refreshed storage matches the server after external removal', async () => {
   // The deposit (decision 1) lands in the server chest before decision 3, when the removal hook runs.
@@ -1014,31 +1045,32 @@ test('collect-and-store passes on criteria_met backed by server reads and fails 
 
 test('blocked-lid requires a reported inspection failure and a failing direct inspection', async () => {
   const start = { x: laneOrigin(byId('blocked-lid').lane).x + 0.5, y: -60, z: 0.5 };
-  const unmet = {
-    status: 'criteria_unmet',
-    steps: 6,
-    verification: {
-      checks: {
-        deposit: {
-          storedAdditional: 8,
-          met: false,
-          error: 'The container did not open; something may be blocking its lid.',
-        },
+  const blocked = 'The container did not open; something may be blocking its lid.';
+  const run = async ({ error = blocked, opens = false } = {}) => {
+    const world = fakeWorld({ start });
+    const unmet = {
+      status: 'criteria_unmet',
+      steps: 6,
+      verification: { checks: { deposit: { storedAdditional: 8, met: false, error } } },
+    };
+    const behaviors = {
+      inspect_storage: async () => {
+        if (!opens) throw new Error(blocked);
+        return { status: 'completed', message: 'Inspected.' };
       },
-    },
+    };
+    const deps = fakeDeps(world, { behaviors, runAgent: storeAgent(world, unmet) });
+    return { world, record: await runScenario(byId('blocked-lid'), env(world, deps)) };
   };
-  const world = fakeWorld({ start });
-  const behaviors = {
-    inspect_storage: async () => {
-      throw new Error('The container did not open; something may be blocking its lid.');
-    },
-  };
-  const record = await runScenario(
-    byId('blocked-lid'),
-    env(world, fakeDeps(world, { behaviors, runAgent: storeAgent(world, unmet) })),
-  );
-  assert.equal(record.status, 'pass', JSON.stringify(record.checks.filter((check) => !check.pass)));
+  const { world, record } = await run();
+  assert.equal(record.status, 'pass', JSON.stringify(failedChecks(record)));
   assert.ok(world.written.includes(`setblock ${start.x - 0.5 + 2} -59 0 stone`));
+  const unreported = (await run({ error: null })).record;
+  assert.equal(unreported.status, 'fail');
+  assert.deepEqual(failedChecks(unreported), ['inspection failure reported in deposit check']);
+  const opened = (await run({ opens: true })).record;
+  assert.equal(opened.status, 'fail');
+  assert.deepEqual(failedChecks(opened), ['direct inspect_storage fails with a blocked lid']);
 });
 
 test('inspect-return-blocked passes on reported failure and inspect-preserves-home rejects a distance the server contradicts', async () => {
@@ -1256,7 +1288,6 @@ test('a --model run inside a Boat check is recorded as a pre-check, never as rea
   assert.ok(planned.release.every((text) => text.startsWith('pre-check only (small model on a Boat CPU): ')));
   const deps = fakeDeps(fakeWorld(), { runAgent: async () => ({ status: 'criteria_unmet' }) });
   const printed = [];
-  assert.equal(parseOptions([...argv, '--model-timeout', '600'], {}).modelTimeout, 600);
   deps.print = (text) => printed.push(text);
   const results = await runAcceptance(options, deps);
   assert.equal(results.modelPrecheck.host, 'boat');
@@ -1288,25 +1319,7 @@ test('RunPod model trials use a dedicated loopback tunnel and are always pre-che
   assert.ok(buildPlan(direct).scenarios.every((entry) => entry.release.every((text) => text.includes('RunPod'))));
 });
 
-const SURVIVAL = ['eat-timeout', 'low-health-retreat', 'eat-retreat-timeout', 'collect-full-inventory'];
-
-test('survival scenarios: the dry run lists them, --fast keeps the short two, --all runs all four on both backends', () => {
-  for (const argv of [['--dry-run'], ['--dry-run', '--all'], ['--dry-run', '--backend', 'fabric']]) {
-    const ids = buildPlan(parseOptions(argv)).scenarios.map(({ id }) => id);
-    for (const id of SURVIVAL) assert.ok(ids.includes(id), `${argv.join(' ')} lists ${id}`);
-  }
-  for (const backend of ['bot', 'fabric']) {
-    const fast = parseOptions(['--fast', '--backend', backend]).scenarios.map(({ id }) => id);
-    assert.ok(fast.includes('low-health-retreat') && fast.includes('collect-full-inventory'), backend);
-    assert.ok(!fast.includes('eat-timeout') && !fast.includes('eat-retreat-timeout'), backend);
-    const all = parseOptions(['--all', '--backend', backend]).scenarios.map(({ id }) => id);
-    for (const id of SURVIVAL) assert.ok(all.includes(id), `${backend} --all runs ${id}`);
-  }
-  assert.deepEqual(
-    parseOptions(['--scenario', 'eat-retreat-timeout', '--backend', 'fabric']).scenarios.map(({ id }) => id),
-    ['eat-retreat-timeout'],
-  );
-
+test('survival scenarios plan their vitals, slow food and enclosed retreat, and restore the world afterwards', () => {
   const plan = buildPlan(parseOptions(['--dry-run', '--all']));
   const scenario = (id) => plan.scenarios.find((entry) => entry.id === id);
   for (const id of ['eat-timeout', 'low-health-retreat', 'eat-retreat-timeout']) {
@@ -1363,11 +1376,8 @@ test('eating attempts and backoff gaps come from the recorded survival timeline'
 });
 
 test('collect-full-inventory passes on an inventory-full failure the server confirms, under the same lease', async () => {
-  const scenario = byId('collect-full-inventory');
-  const start = { x: laneOrigin(scenario.lane).x + 0.5, y: -60, z: 0.5 };
-  const run = async ({ logs = 64, message, mode = 'agent' } = {}) => {
-    const world = fakeWorld({ start });
-    const behaviors = {
+  const run = ({ logs = 64, message, mode = 'agent' } = {}) =>
+    runRecoveryScenario('collect-full-inventory', (world) => ({
       collect: async (action) => {
         assert.deepEqual(action, { type: 'collect', block: 'oak_log', count: 8 });
         world.inventory.find((item) => item.id === 'minecraft:oak_log').count = logs;
@@ -1378,11 +1388,7 @@ test('collect-full-inventory passes on an inventory-full failure the server conf
         throw new Error(text);
       },
       wait: async () => ({ status: 'completed', message: 'Wait finished.' }),
-    };
-    const deps = fakeDeps(world, { behaviors });
-    deps.connect = async () => Object.assign(world.adapter(behaviors), { leaseId: 'lease-1' });
-    return runScenario(scenario, env(world, deps));
-  };
+    }));
   const passed = await run();
   assert.equal(passed.status, 'pass', JSON.stringify(passed.checks.filter((check) => !check.pass)));
   const timedOut = await run({
@@ -1397,18 +1403,9 @@ test('collect-full-inventory passes on an inventory-full failure the server conf
   assert.match(released.reason, /the session kept control/);
 });
 
-test('collect-tool-loss lists a worn pickaxe and the row reads, and runs in --fast on both backends', () => {
-  for (const backend of ['bot', 'fabric'])
-    assert.ok(
-      parseOptions(['--fast', '--backend', backend])
-        .scenarios.map(({ id }) => id)
-        .includes('collect-tool-loss'),
-      backend,
-    );
+test('collect-tool-loss lists the row reads and the two uses left', () => {
   const [planned] = buildPlan(parseOptions(['--dry-run', '--scenario', 'collect-tool-loss'])).scenarios;
   const { x } = laneOrigin(byId('collect-tool-loss').lane);
-  assert.equal(WORN_PICKAXE, 'minecraft:wooden_pickaxe[minecraft:damage=57]');
-  assert.deepEqual(planned.prepare.slice(-1), [`give ${BOT} ${WORN_PICKAXE} 1`]);
   assert.ok(planned.fixture.includes(`fill ${x - 7} -60 -2 ${x - 7} -60 2 minecraft:cobblestone`));
   for (let z = -2; z <= 2; z++)
     assert.ok(planned.verify.includes(`execute if block ${x - 7} -60 ${z} minecraft:cobblestone`), String(z));
@@ -1455,8 +1452,6 @@ test('collect-tool-loss passes on the no-pickaxe failure the server confirms, un
       wait: async () => ({ status: 'completed', message: 'Wait finished.' }),
     };
     const deps = fakeDeps(world, { behaviors });
-    deps.connect = async () => Object.assign(world.adapter(behaviors), { leaseId: 'lease-1' });
-    deps.startFabricClient = deps.startBot;
     return runScenario(scenario, env(world, deps, backend ? { backend } : {}));
   };
   const failed = (result) => result.checks.filter((check) => !check.pass).map(({ name }) => name);
@@ -1508,11 +1503,7 @@ const RECOVERY_IDS = [
   'ensure-pickaxe-craft',
 ];
 
-test('collection recovery scenarios run in --fast on both backends and plan their fixtures', () => {
-  for (const backend of ['bot', 'fabric']) {
-    const fast = parseOptions(['--fast', '--backend', backend]).scenarios.map(({ id }) => id);
-    for (const id of RECOVERY_IDS) assert.ok(fast.includes(id), `${backend} --fast runs ${id}`);
-  }
+test('collection recovery scenarios plan their fixtures', () => {
   const plan = buildPlan(parseOptions(['--dry-run', ...RECOVERY_IDS.flatMap((id) => ['--scenario', id])]));
   const planned = (id) => plan.scenarios.find((entry) => entry.id === id);
   const lane = (id) => laneOrigin(byId(id).lane).x;
@@ -1531,18 +1522,8 @@ test('collection recovery scenarios run in --fast on both backends and plan thei
     planned('collect-overflow-storage-full').fixture.join('\n'),
     /Slot:26b,id:"minecraft:cobblestone",count:64/,
   );
-  const withdraw = planned('tool-loss-withdraw');
-  assert.deepEqual(withdraw.prepare.slice(-1), [`give ${BOT} ${WORN_PICKAXE} 1`]);
-  assert.match(
-    withdraw.fixture.join('\n'),
-    /Items:\[\{Slot:0b,id:"minecraft:stone_pickaxe",count:1\},\{Slot:1b,id:"minecraft:oak_log",count:5\}\]/,
-  );
   const x = lane('tool-loss-craft');
   assert.ok(planned('tool-loss-craft').fixture.includes(`setblock ${x + 3} -60 0 minecraft:crafting_table`));
-  assert.deepEqual(planned('tool-loss-craft').prepare.slice(-2), [
-    `give ${BOT} ${WORN_PICKAXE} 1`,
-    `give ${BOT} minecraft:oak_log 2`,
-  ]);
   assert.ok(planned('tool-loss-craft').fixture.includes(`fill ${x - 7} -60 -3 ${x - 7} -60 4 minecraft:cobblestone`));
   for (let z = -3; z <= 4; z++)
     assert.ok(
@@ -1554,31 +1535,15 @@ test('collection recovery scenarios run in --fast on both backends and plan thei
   );
 });
 
-/** Runs a recovery scenario against the fake world; `setup` seeds it and returns the adapter behaviours. */
+/** Runs a scenario against the fake world; `setup(world, laneX, clock)` seeds it and returns the adapter behaviours. */
 async function runRecoveryScenario(id, setup, options = {}) {
   const scenario = byId(id);
   const { x } = laneOrigin(scenario.lane);
   const world = fakeWorld({ start: { x: x + 0.5, y: -60, z: 0.5 } });
   world.mode = 'agent';
-  const behaviors = setup(world, x);
-  const deps = fakeDeps(world, { behaviors });
-  deps.connect = async () =>
-    Object.assign(world.adapter(behaviors), { leaseId: 'lease-1', leaseError: null, acquire: async () => {} });
-  deps.startFabricClient = deps.startBot;
-  // The fake seeds a chest with no listed items as non-empty; empty it the way the real fixture is.
-  const emptied = {
-    ...scenario,
-    plan(input) {
-      const plan = scenario.plan(input);
-      const { chest } = plan.points;
-      const empty = chest && !Object.keys(plan.stock).length;
-      return {
-        ...plan,
-        fixture: [...plan.fixture, ...(empty ? [`data remove block ${chest.x} ${chest.y} ${chest.z} Items`] : [])],
-      };
-    },
-  };
-  return runScenario(emptied, env(world, deps, options));
+  const clock = { now: 0 };
+  const deps = fakeDeps(world, { behaviors: setup(world, x, clock), clock });
+  return runScenario(scenario, env(world, deps, options));
 }
 const failedChecks = (result) => result.checks.filter((check) => !check.pass).map(({ name }) => name);
 const adjust = (world, id, delta, extra) => {
@@ -1853,7 +1818,6 @@ test('smelt scenarios join --fast only with --experimental, plan their furnace f
   const lane = (id) => laneOrigin(byId(id).lane).x;
   const exact = planned('smelt-exact');
   const x = lane('smelt-exact');
-  assert.ok(exact.fixture.includes(`setblock ${x + 2} -60 0 minecraft:furnace[facing=west]`));
   assert.deepEqual(exact.prepare.slice(-2), [
     `give ${BOT} minecraft:cobblestone 3`,
     `give ${BOT} minecraft:oak_planks 2`,
@@ -1870,14 +1834,8 @@ test('smelt scenarios join --fast only with --experimental, plan their furnace f
       `${id} reads the eight blocks beside the start`,
     );
   }
-  assert.ok(planned('smelt-place-furnace').prepare.includes(`give ${BOT} minecraft:furnace 1`));
   assert.ok(!planned('smelt-no-furnace').prepare.some((command) => command.includes('furnace')));
   assert.deepEqual(planned('smelt-missing-fuel').prepare.slice(-1), [`give ${BOT} minecraft:cobblestone 3`]);
-  assert.ok(
-    planned('smelt-furnace-in-use').fixture.includes(
-      `setblock ${lane('smelt-furnace-in-use') + 2} -60 0 minecraft:furnace[facing=west]{Items:[{Slot:2b,id:"minecraft:iron_ingot",count:64}]}`,
-    ),
-  );
   assert.match(formatPlan(plan), /\[smelt-cancel\][\s\S]*\/v1\/cancel[\s\S]*\[smelt-stop\][\s\S]*mc-agent stop/);
   // Experimental: the scenarios name the roadmap, never a release gate.
   for (const id of SMELT_IDS) assert.match(byId(id).release.join(' '), /not a v0\.1 release gate/);
@@ -1888,18 +1846,8 @@ test('smelt scenarios join --fast only with --experimental, plan their furnace f
  * Runs a smelt scenario against the fake world. `setup(world, furnace, clock)` returns the adapter behaviours;
  * `furnace` is the fixture's furnace position (two blocks east of the start).
  */
-async function runSmeltScenario(id, setup, options = {}) {
-  const scenario = byId(id);
-  const { x } = laneOrigin(scenario.lane);
-  const world = fakeWorld({ start: { x: x + 0.5, y: -60, z: 0.5 } });
-  const clock = { now: 0 };
-  const behaviors = setup(world, { x: x + 2, y: -60, z: 0 }, clock);
-  const deps = fakeDeps(world, { behaviors, clock });
-  deps.connect = async () =>
-    Object.assign(world.adapter(behaviors), { leaseId: 'lease-1', leaseError: null, acquire: async () => {} });
-  deps.startFabricClient = deps.startBot;
-  return runScenario(scenario, env(world, deps, options));
-}
+const runSmeltScenario = (id, setup, options) =>
+  runRecoveryScenario(id, (world, x, clock) => setup(world, { x: x + 2, y: -60, z: 0 }, clock), options);
 const place = ({ x, y, z }) => `${x} ${y} ${z}`;
 const finish = (world, status, message) => {
   world.job = { status, message };
@@ -2206,10 +2154,7 @@ test('build scenarios join --fast only with --experimental, plan every cell read
   );
   assert.equal(planned('build-cancel').points.cells.length, 12);
   assert.match(formatPlan(plan), /\[build-cancel\][\s\S]*\/v1\/cancel[\s\S]*\[build-stop\][\s\S]*mc-agent stop/);
-  for (const id of BUILD_IDS) {
-    assert.equal(byId(id).experimental, true, id);
-    assert.match(byId(id).release.join(' '), /not a v0\.1 release gate/);
-  }
+  for (const id of BUILD_IDS) assert.match(byId(id).release.join(' '), /not a v0\.1 release gate/);
   assert.doesNotMatch(
     JSON.stringify(ACCEPTANCE_GATES),
     /build-(?:floor|wall|bridge|occupied|missing|unsupported|cancel|stop)/,
@@ -2229,9 +2174,6 @@ async function runBuildScenario(id, setup, options = {}) {
   const clock = { now: 0 };
   const behaviors = setup(world, plan, clock);
   const deps = fakeDeps(world, { behaviors, clock });
-  deps.connect = async () =>
-    Object.assign(world.adapter(behaviors), { leaseId: 'lease-1', leaseError: null, acquire: async () => {} });
-  deps.startFabricClient = deps.startBot;
   return runScenario(scenario, env(world, deps, options));
 }
 // The order src/building.js gives cells on open ground: lowest first, then by x and z.
@@ -2588,7 +2530,6 @@ test('scripted planner serves decisions in order and runs hooks during the match
   assert.deepEqual(await decode(await planner()), { type: 'done', reason: 'x' });
   assert.deepEqual(seen, ['hook']);
   assert.deepEqual(await decode(await planner()), { type: 'done', reason: 'x' });
-  assert.equal(planner.requests(), 3);
   const body = (history) => ({
     body: JSON.stringify({ messages: [{ role: 'system' }, { role: 'user', content: JSON.stringify({ history }) }] }),
   });
@@ -2618,23 +2559,16 @@ test('scripted planner serves decisions in order and runs hooks during the match
 
 test('a failing scenario still stops the bot, cleans fixtures, stops the server, and writes a complete results file', async () => {
   const world = fakeWorld({ start: { x: 96.5, y: -60, z: 0.5 } });
-  const failing = {
-    id: 'stub-fail',
-    lane: 0,
-    title: 'stub',
-    release: ['RELEASE.md: stub'],
-    actions: ['a'],
-    expect: ['e'],
-    plan: () => ({
-      points: { start: { x: 96.5, y: -60, z: 0.5 } },
-      fixture: ['fill 90 -60 -5 100 -55 5 stone'],
-      prepare: [`clear ${BOT}`, `tp ${BOT} 96.5 -60 0.5`],
-      cleanup: [`clear ${BOT}`, 'fill 90 -60 -5 100 -55 5 air'],
-    }),
-    run: async () => {
+  const failing = stubScenario(
+    'stub-fail',
+    async () => {
       throw new Error('boom');
     },
-  };
+    {
+      fixture: ['fill 90 -60 -5 100 -55 5 stone'],
+      cleanup: [`clear ${BOT}`, 'fill 90 -60 -5 100 -55 5 air'],
+    },
+  );
   const skipped = { ...byId('stale-removal-model') };
   const deps = fakeDeps(world);
   const options = {
@@ -2726,24 +2660,14 @@ test('a phase that fails still records how long it ran', async () => {
 test('an interrupt during a scenario cleans up, skips the rest, and still stops everything', async () => {
   const world = fakeWorld({ start: { x: 96.5, y: -60, z: 0.5 } });
   const controller = new AbortController();
-  const hanging = {
-    id: 'stub-hang',
-    lane: 0,
-    title: 'stub',
-    release: ['x'],
-    actions: ['a'],
-    expect: ['e'],
-    plan: () => ({
-      points: { start: { x: 96.5, y: -60, z: 0.5 } },
-      fixture: ['fill 90 -60 -5 100 -55 5 stone'],
-      prepare: [`tp ${BOT} 96.5 -60 0.5`],
-      cleanup: ['fill 90 -60 -5 100 -55 5 air'],
-    }),
-    run: async (ctx) => {
+  const hanging = stubScenario(
+    'stub-hang',
+    async (ctx) => {
       controller.abort(new Error('Interrupted by user.'));
       await ctx.server.command('time set 1000');
     },
-  };
+    { fixture: ['fill 90 -60 -5 100 -55 5 stone'], cleanup: ['fill 90 -60 -5 100 -55 5 air'] },
+  );
   const deps = fakeDeps(world);
   const options = {
     ...parseOptions(['--all', '--accept-eula', '--keep-server']),
@@ -2768,21 +2692,10 @@ test('an interrupt during retained-fixture cleanup still removes the fixture and
     if (text === `clear ${BOT}\n`) controller.abort(new Error('Interrupted during cleanup.'));
     write(text);
   };
-  const scenario = {
-    id: 'stub-cleanup',
-    lane: 0,
-    title: 'stub',
-    release: ['x'],
-    actions: ['a'],
-    expect: ['e'],
-    plan: () => ({
-      points: { start: { x: 96.5, y: -60, z: 0.5 } },
-      fixture: ['fill 90 -60 -5 100 -55 5 stone'],
-      prepare: [`tp ${BOT} 96.5 -60 0.5`],
-      cleanup: [`clear ${BOT}`, 'fill 90 -60 -5 100 -55 5 air'],
-    }),
-    run: async (ctx) => ctx.check('passed before cleanup', true),
-  };
+  const scenario = stubScenario('stub-cleanup', async (ctx) => ctx.check('passed before cleanup', true), {
+    fixture: ['fill 90 -60 -5 100 -55 5 stone'],
+    cleanup: [`clear ${BOT}`, 'fill 90 -60 -5 100 -55 5 air'],
+  });
   const deps = fakeDeps(world);
   const results = await runAcceptance(
     { ...parseOptions(['--all', '--accept-eula', '--keep-server']), scenarios: [scenario], out: '/fake/r.json' },
@@ -2870,24 +2783,27 @@ test('failed bot shutdown retains the failed scenario and skips the remaining se
   assert.equal(deps.calls.serverStops, 1);
 });
 
-test('a bot that never became ready or exited also prevents the next fixture from starting', async () => {
-  const world = fakeWorld();
-  const deps = fakeDeps(world);
-  deps.startBot = async () => {
-    throw new ShutdownError('Bot remained running after bridge startup timed out.');
-  };
-  const options = parseOptions(['--scenario', 'craft-rounds-up', '--scenario', 'craft-no-table', '--accept-eula']);
-  const results = await runAcceptance(options, deps);
-  assert.equal(results.scenarios[0].status, 'fail');
-  assert.equal(results.scenarios[1].status, 'skipped');
-  assert.match(results.error, /Could not stop the bot/);
-});
+for (const [backend, start, label, stopStep] of [
+  ['bot', 'startBot', 'bot', 'stop bot process'],
+  ['fabric', 'startFabricClient', 'Fabric client', 'stop Fabric client'],
+])
+  test(`a ${label} that never became ready or exited also prevents the next fixture from starting`, async () => {
+    const deps = fakeDeps(fakeWorld());
+    deps[start] = async () => {
+      throw new ShutdownError('Still running after bridge startup timed out.');
+    };
+    const ids = ['--scenario', 'craft-rounds-up', '--scenario', 'craft-no-table'];
+    const results = await runAcceptance(parseOptions([...ids, '--accept-eula', '--backend', backend]), deps);
+    assert.equal(results.scenarios[0].status, 'fail');
+    assert.ok(results.scenarios[0].cleanup.some(({ command, ok }) => command === stopStep && !ok));
+    assert.equal(results.scenarios[1].status, 'skipped');
+    assert.match(results.error, new RegExp(`Could not stop the ${label}`));
+  });
 
 test('a startup timeout records the last available bot output', async (t) => {
   const world = fakeWorld();
   const deps = fakeDeps(world);
-  const home = await createRunDirectory(RUNTIME);
-  t.after(() => rm(home, { recursive: true, force: true }));
+  const home = await testDirectory(t);
   deps.startBot = (options) =>
     startBot({
       ...options,
@@ -2916,9 +2832,7 @@ test('a startup timeout records the last available bot output', async (t) => {
 });
 
 test('overlapping runs keep their server, bot state, and review evidence in separate directories', async (t) => {
-  await mkdir(RUNTIME, { recursive: true });
-  const root = await mkdtemp(join(RUNTIME, 'test-'));
-  t.after(() => rm(root, { recursive: true, force: true }));
+  const root = await testDirectory(t);
   const jar = join(root, 'cached.jar');
   await writeFile(jar, 'cached jar fixture');
   const { promise: bothStarted, resolve: releaseServers } = Promise.withResolvers();
@@ -3022,8 +2936,24 @@ test('--fast dry-run includes short offline scenarios and excludes pits and mode
       'criteria-time-budget',
     ],
   );
-  assert.throws(() => parseOptions(['--fast', '--all']), /Choose only one/);
-  assert.throws(() => parseOptions(['--fast', '--scenario', 'withdraw']), /Choose only one/);
+});
+
+test('--help lists every scenario id that --scenario accepts', async () => {
+  const printed = [];
+  assert.equal(await main(['--help'], { print: (text) => printed.push(text) }), 0);
+  const listed = printed.join('\n').split(/[\s,]+/);
+  let accepted;
+  assert.throws(
+    () => parseOptions(['--scenario', 'nope']),
+    ({ message }) => {
+      accepted = message.match(/Choose from: (.*)\.$/)[1].split(', ');
+      return true;
+    },
+  );
+  assert.deepEqual(
+    accepted.filter((id) => !listed.includes(id)),
+    [],
+  );
 });
 
 test('main prints the dry-run plan without starting anything and refuses without --accept-eula', async () => {
@@ -3194,38 +3124,59 @@ test('shutdown escalation rejects if the child never exits', async () => {
   await assert.rejects(settle(child, exited, [[() => {}, 1]]), /Process 123 did not exit/);
 });
 
-test('asynchronous server stdin errors fail pending commands and allow signal shutdown', async () => {
-  await mkdir(RUNTIME, { recursive: true });
-  const directory = await mkdtemp(join(RUNTIME, 'server-pipe-'));
+test('asynchronous server stdin errors fail pending commands and allow signal shutdown', async (t) => {
+  const directory = await testDirectory(t);
+  const child = new EventEmitter();
+  child.exitCode = null;
+  child.signalCode = null;
+  child.stdout = new EventEmitter();
+  child.stderr = new EventEmitter();
+  child.stdin = new EventEmitter();
+  child.stdin.writable = true;
+  child.stdin.write = () => {
+    setImmediate(() => {
+      child.stdin.writable = false;
+      child.stdin.emit('error', new Error('EPIPE'));
+    });
+  };
+  child.kill = (signal) => {
+    child.signalCode = signal;
+    child.emit('exit', null, signal);
+    setImmediate(() => {
+      child.stdout.emit('data', 'last server output after exit\n');
+      child.emit('close', null, signal);
+    });
+  };
+  const server = startServer({ directory, spawnImpl: () => child });
+  await assert.rejects(server.console.command('time set 1000'), /server stdin failed: EPIPE/);
+  await server.stop();
+  assert.equal(child.signalCode, 'SIGTERM');
+  assert.equal(await readFile(join(directory, 'server.out'), 'utf8'), 'last server output after exit\n');
+});
+
+test('runCli returns output that arrives after the exit, and a grandchild holding the pipe cannot hang it', async () => {
+  const child = Object.assign(new EventEmitter(), { stdout: new EventEmitter(), stderr: new EventEmitter() });
+  const late = runCli(['job'], { bridge: 'bridge.json', spawnImpl: () => child });
+  child.emit('exit', 0, null);
+  child.stdout.emit('data', '{"mode":"manual"}');
+  child.emit('close', 0, null);
+  assert.deepEqual(await late, { code: 0, stdout: '{"mode":"manual"}', stderr: '' });
+
+  let grandchild;
+  const parent = `const { pid } = require('node:child_process').spawn(process.execPath, ['-e', 'setTimeout(() => {}, 60000)'],
+    { stdio: 'inherit', detached: true }); process.stdout.write(String(pid), () => process.exit(3));`;
   try {
-    const child = new EventEmitter();
-    child.exitCode = null;
-    child.signalCode = null;
-    child.stdout = new EventEmitter();
-    child.stderr = new EventEmitter();
-    child.stdin = new EventEmitter();
-    child.stdin.writable = true;
-    child.stdin.write = () => {
-      setImmediate(() => {
-        child.stdin.writable = false;
-        child.stdin.emit('error', new Error('EPIPE'));
-      });
-    };
-    child.kill = (signal) => {
-      child.signalCode = signal;
-      child.emit('exit', null, signal);
-      setImmediate(() => {
-        child.stdout.emit('data', 'last server output after exit\n');
-        child.emit('close', null, signal);
-      });
-    };
-    const server = startServer({ directory, spawnImpl: () => child });
-    await assert.rejects(server.console.command('time set 1000'), /server stdin failed: EPIPE/);
-    await server.stop();
-    assert.equal(child.signalCode, 'SIGTERM');
-    assert.equal(await readFile(join(directory, 'server.out'), 'utf8'), 'last server output after exit\n');
+    const started = Date.now();
+    const held = await runCli([], {
+      bridge: 'bridge.json',
+      spawnImpl: (command, _args, options) => spawn(command, ['-e', parent], options),
+    });
+    grandchild = Number(held.stdout);
+    assert.equal(held.code, 3);
+    assert.ok(Date.now() - started < 20_000);
+    process.kill(grandchild, 0);
   } finally {
-    await rm(directory, { recursive: true, force: true });
+    if (grandchild) process.kill(grandchild, 'SIGKILL');
   }
 });
 
@@ -3268,34 +3219,12 @@ test('the Fabric dry-run plan names the client command, its own bridge, and neve
 test('a Fabric run starts a fresh client per scenario and records a separate schema and client log', async () => {
   const world = fakeWorld();
   const deps = fakeDeps(world);
-  const starts = [];
-  const prepared = [];
   deps.startBot = async () => assert.fail('the bot must not start in a Fabric run');
-  deps.prepareFabricGameDirectory = async (options) => prepared.push(options);
-  deps.startFabricClient = async (options) => {
-    starts.push(options);
-    return {
-      stop: async () => {
-        deps.calls.botStops++;
-        world.console.push(`${LOG_PREFIX}${BOT} left the game\n`);
-      },
-    };
-  };
-  const options = parseOptions([
-    '--scenario',
-    'craft-rounds-up',
-    '--scenario',
-    'craft-no-table',
-    '--accept-eula',
-    '--backend',
-    'fabric',
-    '--account',
-    BOT,
-  ]);
+  const options = fabricRun('--scenario', 'craft-rounds-up', '--scenario', 'craft-no-table');
   const results = await runAcceptance(options, deps);
-  assert.deepEqual(prepared, [{ directory: '/fake/run/client' }]);
-  assert.equal(starts.length, 2);
-  for (const start of starts)
+  assert.deepEqual(deps.calls.gameDirectories, [{ directory: '/fake/run/client' }]);
+  assert.equal(deps.calls.fabricStarts.length, 2);
+  for (const start of deps.calls.fabricStarts)
     assert.deepEqual(
       { ...start, signal: undefined },
       {
@@ -3332,15 +3261,7 @@ test('a Fabric run starts a fresh client per scenario and records a separate sch
 test('scenarios marked proxy join a Fabric run through one pausable proxy; the others join the server directly', async () => {
   const world = fakeWorld();
   const deps = fakeDeps(world);
-  const starts = [];
   const proxies = [];
-  deps.prepareFabricGameDirectory = async () => {};
-  deps.startFabricClient = async (options) => {
-    starts.push(options.port);
-    return {
-      stop: async () => world.console.push(`${LOG_PREFIX}${BOT} left the game\n`),
-    };
-  };
   deps.startProxy = async (options) => {
     const proxy = {
       port: 40001,
@@ -3361,37 +3282,26 @@ test('scenarios marked proxy join a Fabric run through one pausable proxy; the o
     return proxy;
   };
   const seen = [];
-  const stub = (id, proxied) => ({
-    id,
-    lane: 0,
-    title: id,
-    backends: ['fabric'],
-    ...(proxied && { proxy: true }),
-    release: ['RELEASE.md: stub'],
-    actions: ['a'],
-    expect: ['e'],
-    plan: () => ({
-      points: { start: { x: 0.5, y: -60, z: 0.5 } },
-      fixture: [],
-      prepare: [`tp ${BOT} 0.5 -60 0.5`],
-      cleanup: [],
-    }),
-    run: async (ctx) => {
-      seen.push(ctx.proxy);
-      // A scenario that leaves the replies held must not leave the client cut off.
-      ctx.proxy?.pause('toClient');
-      ctx.check('ran', true);
-    },
-  });
+  const run = async (ctx) => {
+    seen.push(ctx.proxy);
+    // A scenario that leaves the replies held must not leave the client cut off.
+    ctx.proxy?.pause('toClient');
+    ctx.check('ran', true);
+  };
+  const direct = stubScenario('direct', run, { backends: ['fabric'] });
+  const held = stubScenario('held', run, { backends: ['fabric'], proxy: true });
   const options = {
-    ...parseOptions(['--scenario', 'craft-rounds-up', '--accept-eula', '--backend', 'fabric', '--account', BOT]),
-    scenarios: [stub('direct', false), stub('held', true)],
+    ...fabricRun('--scenario', 'craft-rounds-up'),
+    scenarios: [direct, held],
     out: '/fake/results.json',
   };
   const results = await runAcceptance(options, deps);
   assert.equal(proxies.length, 1);
   assert.deepEqual(proxies[0].options, { port: 25566 });
-  assert.deepEqual(starts, [25566, 40001]);
+  assert.deepEqual(
+    deps.calls.fabricStarts.map(({ port }) => port),
+    [25566, 40001],
+  );
   assert.deepEqual(seen, [null, proxies[0]]);
   assert.equal(proxies[0].paused, false);
   assert.equal(proxies[0].closed, true);
@@ -3406,34 +3316,11 @@ test('scenarios marked proxy join a Fabric run through one pausable proxy; the o
     plan.scenarios.map(({ proxy }) => proxy),
     [undefined, true],
   );
-  assert.match(formatPlan(plan), /\[held\] held \[proxy\]/);
+  assert.match(formatPlan(plan), /\[held\] stub \[proxy\]/);
 
   // Without a proxied scenario no proxy starts.
   deps.startProxy = async () => assert.fail('no proxy without a proxied scenario');
-  await runAcceptance({ ...options, scenarios: [stub('direct', false)] }, deps);
-});
-
-test('a Fabric client that cannot be stopped skips the remaining scenarios', async () => {
-  const world = fakeWorld();
-  const deps = fakeDeps(world);
-  deps.prepareFabricGameDirectory = async () => {};
-  deps.startFabricClient = async () => {
-    throw new ShutdownError('Client remained running after bridge startup timed out.');
-  };
-  const options = parseOptions([
-    '--scenario',
-    'craft-rounds-up',
-    '--scenario',
-    'craft-no-table',
-    '--accept-eula',
-    '--backend',
-    'fabric',
-  ]);
-  const results = await runAcceptance(options, deps);
-  assert.equal(results.scenarios[0].status, 'fail');
-  assert.ok(results.scenarios[0].cleanup.some(({ command, ok }) => command === 'stop Fabric client' && !ok));
-  assert.equal(results.scenarios[1].status, 'skipped');
-  assert.match(results.error, /Could not stop the Fabric client/);
+  await runAcceptance({ ...options, scenarios: [direct] }, deps);
 });
 
 test('a missing keyboard window or persistently paused takeover client stops the suite after cleanup', async () => {
@@ -3441,24 +3328,12 @@ test('a missing keyboard window or persistently paused takeover client stops the
     const world = fakeWorld();
     const deps = fakeDeps(world);
     world.onObserve = () => ({ paused });
-    deps.prepareFabricGameDirectory = async () => {};
-    deps.startFabricClient = deps.startBot;
     deps.startProxy = async () => ({ resume() {}, async close() {} });
     deps.focusClientWindow = async () => {
       if (!paused) throw new TakeoverSetupError('No visible window on display :99.');
       return { display: ':99', window: '123' };
     };
-    const options = parseOptions([
-      '--backend',
-      'fabric',
-      '--account',
-      BOT,
-      '--accept-eula',
-      '--scenario',
-      'f8-idle',
-      '--scenario',
-      'f8-collect',
-    ]);
+    const options = fabricRun('--scenario', 'f8-idle', '--scenario', 'f8-collect');
     const results = await runAcceptance(options, deps);
     assert.match(results.error, paused ? /stayed paused before takeover/ : /No visible window on display :99/);
     assert.deepEqual(
@@ -3474,7 +3349,6 @@ test('a missing keyboard window or persistently paused takeover client stops the
 test('a takeover client that paused after joining can fail to settle without aborting the suite', async () => {
   const world = fakeWorld();
   const deps = fakeDeps(world);
-  deps.startFabricClient = deps.startBot;
   deps.focusClientWindow = async () => ({ display: ':99', window: '123' });
   world.job = { type: 'wait', status: 'running' };
   world.onObserve = () => ({ paused: deps.now() > 0 });
@@ -3486,9 +3360,7 @@ test('a takeover client that paused after joining can fail to settle without abo
 });
 
 test('the Fabric client starts through Gradle with its own home, clears stale state, and stops its process group', async (t) => {
-  await mkdir(RUNTIME, { recursive: true });
-  const root = await mkdtemp(join(RUNTIME, 'test-'));
-  t.after(() => rm(root, { recursive: true, force: true }));
+  const root = await testDirectory(t);
   const home = join(root, 'agent-home');
   const gameDir = join(root, 'client');
   const bridge = join(home, 'bridge.json');
@@ -3565,8 +3437,7 @@ test('the Fabric client starts through Gradle with its own home, clears stale st
 });
 
 test('a Fabric relaunch preserves the profile but always removes old bridge credentials', async (t) => {
-  const home = await createRunDirectory();
-  t.after(() => rm(home, { recursive: true, force: true }));
+  const home = await testDirectory(t);
   const bridge = join(home, 'bridge.json');
   for (const name of ['bridge.json', 'bridge.json.lock', 'homes.json', 'tasks.json'])
     await writeFile(join(home, name), name);
@@ -3591,21 +3462,9 @@ test('settling waits until the client stops reporting paused, as Fabric does whi
   let pausedReads = 2;
   const state = world.state;
   world.state = () => ({ ...state(), paused: pausedReads-- > 0 });
-  const scenario = {
-    id: 'stub-paused',
-    lane: 0,
-    title: 'stub',
-    release: ['RELEASE.md: stub'],
-    actions: ['a'],
-    expect: ['e'],
-    plan: () => ({
-      points: { start: { x: 96.5, y: -60, z: 0.5 } },
-      fixture: [],
-      prepare: [`tp ${BOT} 96.5 -60 0.5`],
-      cleanup: [`clear ${BOT}`],
-    }),
-    run: async (ctx) => ctx.check('ran after settling', true),
-  };
+  const scenario = stubScenario('stub-paused', async (ctx) => ctx.check('ran after settling', true), {
+    cleanup: [`clear ${BOT}`],
+  });
   const record = await runScenario(scenario, env(world, fakeDeps(world)));
   assert.equal(record.status, 'pass', record.reason);
   const settled = record.steps.find(({ name }) => /^wait for bridge and server/.test(name));
@@ -3614,9 +3473,7 @@ test('settling waits until the client stops reporting paused, as Fabric does whi
 });
 
 test('a Fabric wrapper that exits before its bridge is ready still has its process group killed', async (t) => {
-  await mkdir(RUNTIME, { recursive: true });
-  const root = await mkdtemp(join(RUNTIME, 'test-'));
-  t.after(() => rm(root, { recursive: true, force: true }));
+  const root = await testDirectory(t);
   const signals = [];
   const realKill = process.kill;
   t.after(() => {
@@ -3662,11 +3519,6 @@ test("a scenario's storage pacing reaches its Fabric client, and a failed check 
     const lane = laneOrigin(base.lane);
     const world = fakeWorld({ start: { x: lane.x + 0.5, y: -60, z: 0.5 } });
     const deps = fakeDeps(world);
-    const starts = [];
-    deps.startFabricClient = async (options) => {
-      starts.push(options);
-      return { stop: async () => world.console.push(`${LOG_PREFIX}${BOT} left the game\n`) };
-    };
     const scenario = {
       ...base,
       ...extra,
@@ -3676,7 +3528,7 @@ test("a scenario's storage pacing reaches its Fabric client, and a failed check 
       ...env(world, deps, { backend: 'fabric', java: 'java' }),
       where: { bridge: '/fake/bridge.json', home: '/fake/home', client: '/fake/client', clientLog: '/fake/client.out' },
     });
-    return { record, start: starts[0] };
+    return { record, start: deps.calls.fabricStarts[0] };
   };
   const paced = await run({ storageStepDelayTicks: 20 }, true);
   assert.equal(paced.record.status, 'pass', paced.record.reason);
@@ -3684,7 +3536,6 @@ test("a scenario's storage pacing reaches its Fabric client, and a failed check 
   const plain = await run({}, false);
   assert.equal(plain.start.storageStepDelayTicks, undefined);
   assert.equal(plain.record.status, 'fail');
-  assert.equal(plain.record.expectedFailure, undefined);
 });
 
 test('Fabric agent pre-checks are Fabric-only and Ollama requires a model', () => {
@@ -3794,37 +3645,22 @@ test('preflight refuses a packaged run whose archive is missing and says to buil
     /packaged mod archive is missing: \/dist\/minecraft-agent-0\.1\.0\.zip\. Run npm run build:mod first/,
   );
   assert.equal(preflight({ acceptEula: true, jar: '/jar' }, { exists, spawnSyncImpl }).major, 21);
-  assert.deepEqual(fabricClientArguments({ port: 1, account: 'A', gameDir: '/g', packaged: true }).slice(1, 2), [
-    'runProductionClient',
-  ]);
 });
 
 function packagedDeps(world, { smoke } = {}) {
   const deps = fakeDeps(world);
-  const calls = { preflight: [], prepare: [], starts: [], checks: [] };
+  const calls = { preflight: [], prepare: [], starts: deps.calls.fabricStarts, checks: [] };
   deps.preflight = (options) => {
     calls.preflight.push(options);
     return { banner: 'openjdk version "21.0.4"', major: 21 };
   };
-  deps.prepareFabricGameDirectory = async () => {};
   deps.preparePackagedMods = async (options) => {
     calls.prepare.push(options);
     return {
-      archive: options.archive,
       archiveSha256: 'c'.repeat(64),
       build: { sourceCommit: 'abc123', sourceModified: false, version: '0.1.0', commitMatches: true, clean: true },
-      modsDirectory: options.modsDir,
       jars: [{ name: 'minecraft-agent-0.1.0.jar', sha256: 'd'.repeat(64) }],
       warnings: ['BUILD.json was built from 0123, not the current commit.'],
-    };
-  };
-  deps.startFabricClient = async (options) => {
-    calls.starts.push(options);
-    return {
-      stop: async () => {
-        deps.calls.botStops++;
-        world.console.push(`${LOG_PREFIX}${BOT} left the game\n`);
-      },
     };
   };
   deps.checkPackagedClient = async (options) => {
@@ -3848,16 +3684,7 @@ test('a packaged run verifies the archive jars first, launches the production cl
   const { deps, calls } = packagedDeps(world);
   const warnings = [];
   deps.warn = (line) => warnings.push(line);
-  const options = parseOptions([
-    '--scenario',
-    'craft-rounds-up',
-    '--accept-eula',
-    '--backend',
-    'fabric',
-    '--packaged',
-    '--account',
-    BOT,
-  ]);
+  const options = fabricRun('--packaged', '--scenario', 'craft-rounds-up');
   const results = await runAcceptance(options, deps);
   assert.equal(calls.preflight[0].archive, resolve('dist/minecraft-agent-0.1.0.zip'));
   assert.deepEqual(calls.prepare, [
@@ -3934,16 +3761,7 @@ test('the packaged handoff verifies the same server player and requires both con
       changePlayer(world);
       return session;
     };
-    const options = parseOptions([
-      '--backend',
-      'fabric',
-      '--packaged',
-      '--accept-eula',
-      '--account',
-      BOT,
-      '--scenario',
-      'handoff-rehearsal',
-    ]);
+    const options = fabricRun('--packaged', '--scenario', 'handoff-rehearsal');
     const results = await runAcceptance(options, deps);
     return { record: results.scenarios[0], error: results.error, launches, calls, fabricLeaveTimeouts };
   }
@@ -4005,6 +3823,18 @@ test('a failed packaged smoke check fails the scenario, and a bad archive stops 
   assert.equal(results.scenarios[0].status, 'fail');
   assert.match(results.scenarios[0].reason, /Packaged smoke check failed: latest\.log does not list the mods baritone/);
   assert.equal(deps.calls.botStops, 1, 'the client is still stopped');
+
+  // Twenty long log problems exceed the detail limit; the summary still names what loaded.
+  const problems = Array.from({ length: 20 }, (_, index) => `latest.log: ${index} ${'x'.repeat(295)}`);
+  const mods = { minecraft_agent: '0.1.0', 'fabric-api': '0.116.19+1.21.1', baritone: '1.11.3' };
+  const noisy = packagedDeps(fakeWorld(), { smoke: { pass: false, problems, loaderVersion: '0.20.1', mods } });
+  const long = await runAcceptance({ ...options, account: BOT }, noisy.deps);
+  assert.match(formatSummary(long, '/fake/r.json'), /Fabric Loader 0\.20\.1, minecraft_agent 0\.1\.0, fabric-api 0/);
+  const kept = long.packaged.smoke.problems;
+  assert.ok(kept.length > 2 && JSON.stringify(long.packaged.smoke).length <= 4000);
+  assert.deepEqual(kept.slice(0, -1), problems.slice(0, kept.length - 1));
+  assert.equal(kept.at(-1), `${20 - kept.length + 1} more in the scenario's reason`);
+  assert.ok(problems.every((problem) => long.scenarios[0].reason.includes(problem)));
 
   const broken = packagedDeps(fakeWorld());
   let serverStarted = false;

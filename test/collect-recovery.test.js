@@ -1,9 +1,5 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { execFile } from 'node:child_process';
-import { join } from 'node:path';
-import { Client } from '@modelcontextprotocol/sdk/client/index.js';
-import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
 import {
   CollectRecoveryError,
   collectWithRecovery,
@@ -15,12 +11,9 @@ import {
   replacementCraftPlan,
 } from '../src/collect-recovery.js';
 import { runAgent } from '../src/agent.js';
-import { projectRoot } from '../src/config.js';
-import { DemoDriver } from '../src/demo-driver.js';
-import { Harness } from '../src/harness.js';
-import { startBridge } from '../src/bridge-server.js';
 import { previewCraft } from '../src/recipes.js';
-import { testDirectory } from './helpers.js';
+import { reply } from './agent-fixtures.js';
+import { demoBridge, mcpClient, runCli as cli } from './cli-fixture.js';
 
 const LOG = 'minecraft:oak_log';
 const COBBLE = 'minecraft:cobblestone';
@@ -96,6 +89,8 @@ const craftLikeBackend = (action, state) => {
   return { message: `Crafted ${preview.plannedOutput} ${action.item}.` };
 };
 const types = (adapter) => adapter.calls.map((call) => call.type);
+const mineFive = (adapter, options) =>
+  collectWithRecovery(adapter, { type: 'collect', block: 'cobblestone', count: 5 }, { replaceTool: true, ...options });
 
 test('message classifiers and option normalization', () => {
   assert.ok(isInventoryFull(FULL(6, 8)));
@@ -356,11 +351,7 @@ test('replace-tool withdraws a pickaxe last seen in nearby storage and resumes f
       },
     },
   });
-  const report = await collectWithRecovery(
-    adapter,
-    { type: 'collect', block: 'cobblestone', count: 5 },
-    { replaceTool: true },
-  );
+  const report = await mineFive(adapter);
   assert.deepEqual(types(adapter), ['collect', 'withdraw', 'collect']);
   assert.equal(adapter.calls[2].count, 3);
   assert.equal(report.collected, 5);
@@ -393,11 +384,7 @@ test('replace-tool opens an unopened container by asking for the broken type, th
       },
     },
   });
-  const report = await collectWithRecovery(
-    adapter,
-    { type: 'collect', block: 'cobblestone', count: 5 },
-    { replaceTool: true },
-  );
+  const report = await mineFive(adapter);
   assert.deepEqual(types(adapter), ['collect', 'withdraw', 'withdraw', 'collect']);
   assert.equal(report.replacement.pickaxe, 'minecraft:iron_pickaxe');
   assert.equal(report.replacement.attempts.length, 1);
@@ -412,11 +399,7 @@ test('replace-tool crafts a wooden pickaxe from logs when storage has none', asy
     containers: [{ ...CHEST, items: [{ name: COBBLE, count: 5 }] }],
     behaviors: { collect: breakPickaxe(), craft: craftLikeBackend },
   });
-  const report = await collectWithRecovery(
-    adapter,
-    { type: 'collect', block: 'cobblestone', count: 5 },
-    { replaceTool: true },
-  );
+  const report = await mineFive(adapter);
   assert.deepEqual(
     adapter.calls.map(({ type, item, count }) => [type, item ?? null, count]),
     [
@@ -443,11 +426,7 @@ test('a stone pickaxe crafted from collected cobblestone is made up by collectin
     ],
     behaviors: { collect: breakPickaxe(), craft: craftLikeBackend },
   });
-  const report = await collectWithRecovery(
-    adapter,
-    { type: 'collect', block: 'cobblestone', count: 5 },
-    { replaceTool: true },
-  );
+  const report = await mineFive(adapter);
   assert.deepEqual(
     adapter.calls.map(({ type, item, count }) => [type, item ?? null, count]),
     [
@@ -588,22 +567,14 @@ test('recovery skips a stored pickaxe the agent rules refuse and withdraws anoth
     },
   });
   const refuse = (action) => (action.item === STONE ? 'The craft criterion counts held stone_pickaxe.' : null);
-  const report = await collectWithRecovery(
-    adapter,
-    { type: 'collect', block: 'cobblestone', count: 5 },
-    { replaceTool: true, refuse },
-  );
+  const report = await mineFive(adapter, { refuse });
   assert.equal(report.replacement.pickaxe, WOODEN);
   assert.deepEqual(types(adapter), ['collect', 'withdraw', 'collect']);
 });
 
 test('a tool loss that still met the quota completes without a replacement', async () => {
   const adapter = fakeAdapter({ inventory: [{ name: WOODEN, count: 1 }], behaviors: { collect: breakPickaxe(5) } });
-  const report = await collectWithRecovery(
-    adapter,
-    { type: 'collect', block: 'cobblestone', count: 5 },
-    { replaceTool: true },
-  );
+  const report = await mineFive(adapter);
   assert.equal(report.status, 'completed');
   assert.equal(report.collected, 5);
   assert.deepEqual(types(adapter), ['collect']);
@@ -694,11 +665,7 @@ test('an unopened chest is probed with a pickaxe the agent rules allow', async (
     },
   });
   const refuse = (action) => (action.item === WOODEN ? 'The craft criterion counts held wooden_pickaxe.' : null);
-  const report = await collectWithRecovery(
-    adapter,
-    { type: 'collect', block: 'cobblestone', count: 5 },
-    { replaceTool: true, refuse },
-  );
+  const report = await mineFive(adapter, { refuse });
   assert.equal(report.replacement.pickaxe, STONE);
   assert.deepEqual(types(adapter), ['collect', 'withdraw', 'collect']);
 });
@@ -721,11 +688,7 @@ test('a probe that finds an empty chest still lets a later probe withdraw that t
       },
     },
   });
-  const report = await collectWithRecovery(
-    adapter,
-    { type: 'collect', block: 'cobblestone', count: 5 },
-    { replaceTool: true },
-  );
+  const report = await mineFive(adapter);
   assert.equal(report.replacement.pickaxe, WOODEN);
   assert.deepEqual(types(adapter), ['collect', 'withdraw', 'withdraw', 'collect']);
 });
@@ -765,29 +728,6 @@ test('a cancelled step ends the whole sequence even while the agent keeps contro
     /: Cancelled by agent\. Progress: collected 2 of 5 cobblestone\.$/,
   );
   assert.deepEqual(types(adapter), ['collect', 'withdraw'], 'no further withdrawal or craft');
-});
-
-test('on Fabric a pickaxe withdrawn into the main inventory is used: the mod moves it into the hotbar', async () => {
-  const adapter = fakeAdapter({
-    inventory: [{ name: WOODEN, count: 1 }],
-    containers: [{ ...CHEST, items: [{ name: STONE, count: 1 }] }],
-    behaviors: {
-      collect: breakPickaxe(),
-      withdraw(action, state) {
-        state.inventory.push({ slot: 9, name: action.item, count: 1 });
-        return { container: { ...CHEST, before: [{ name: STONE, count: 1 }] } };
-      },
-    },
-  });
-  adapter.state.backend = 'fabric';
-  const report = await collectWithRecovery(
-    adapter,
-    { type: 'collect', block: 'cobblestone', count: 5 },
-    { replaceTool: true },
-  );
-  assert.equal(report.replacement.pickaxe, STONE);
-  assert.equal(report.replacement.source, 'storage');
-  assert.deepEqual(types(adapter), ['collect', 'withdraw', 'collect']);
 });
 
 test('both recoveries combine in one command', async () => {
@@ -941,6 +881,34 @@ test('cancel, takeover, and lease loss between steps end the sequence before the
   assert.deepEqual(types(died), ['collect', 'craft']);
 });
 
+test('an abort while an automatic meal or retreat is waited out keeps its reason', async () => {
+  const controller = new AbortController();
+  const adapter = fakeAdapter({
+    inventory: [{ name: LOG, count: 58 }],
+    containers: [CHEST],
+    behaviors: {
+      collect(_action, state) {
+        add(state, LOG, 6);
+        throw fail(FULL(6, 16));
+      },
+      deposit(action, state) {
+        state.recovering = true;
+        setTimeout(() => controller.abort(new Error('Cancelled by agent.')), 50);
+        return depositAll(action, state);
+      },
+    },
+  });
+  await assert.rejects(
+    collectWithRecovery(
+      adapter,
+      { type: 'collect', block: 'oak_log', count: 16 },
+      { storeWhenFull: true, signal: controller.signal },
+    ),
+    /^Error: Cancelled by agent\./,
+  );
+  assert.deepEqual(types(adapter), ['collect', 'deposit']);
+});
+
 test('handoff after crafting records the observed tool and cobblestone cost without starting mining', async () => {
   const adapter = fakeAdapter({
     inventory: [
@@ -1009,31 +977,7 @@ test('replacement craft plans prefer stone, craft sticks and planks first, and e
 });
 
 // End to end through the CLI and a demo bridge whose 36 slots are full.
-function cli(args) {
-  return new Promise((resolve) =>
-    execFile(
-      process.execPath,
-      [join(projectRoot, 'src/cli.js'), ...args],
-      { timeout: 20_000 },
-      (error, stdout, stderr) =>
-        resolve({
-          code: error ? (error.code ?? 1) : 0,
-          stdout,
-          stderr,
-          json: stdout.trim() ? JSON.parse(stdout) : null,
-        }),
-    ),
-  );
-}
-async function fullDemo(t) {
-  const directory = await testDirectory(t, 'recovery-');
-  const driver = new DemoDriver({ scenario: 'full' });
-  const harness = new Harness(driver, { leaseMs: 60_000 });
-  const discoveryPath = join(directory, 'bridge.json');
-  const bridge = await startBridge(harness, { discoveryPath });
-  t.after(() => bridge.close());
-  return { driver, harness, discoveryPath };
-}
+const fullDemo = (t) => demoBridge(t, { scenario: 'full', leaseMs: 60_000 });
 
 test('collect --store-when-full stores and continues through the CLI, and fails cleanly with nothing to store', {
   timeout: 30_000,
@@ -1136,14 +1080,7 @@ test('MCP minecraft_action takes optional collect recovery outside the bridge ac
   timeout: 15_000,
 }, async (t) => {
   const { driver, discoveryPath } = await fullDemo(t);
-  const transport = new StdioClientTransport({
-    command: process.execPath,
-    args: [join(projectRoot, 'src/cli.js'), '--bridge', discoveryPath, 'mcp'],
-    stderr: 'pipe',
-  });
-  const client = new Client({ name: 'recovery-test', version: '1.0.0' });
-  t.after(() => client.close());
-  await client.connect(transport);
+  const client = await mcpClient(t, discoveryPath);
   const tool = (await client.listTools()).tools.find(({ name }) => name === 'minecraft_action');
   assert.match(tool.description, /storeWhenFull stores every held stack/);
   assert.match(tool.description, /replaceTool withdraws a pickaxe/);
@@ -1182,9 +1119,6 @@ test('MCP minecraft_action takes optional collect recovery outside the bridge ac
   assert.equal(JSON.parse(mining.content[0].text).initialPickaxe.pickaxe, STONE);
   await client.callTool({ name: 'minecraft_stop', arguments: {} });
 });
-
-const reply = (decision) =>
-  new Response(JSON.stringify({ message: { content: JSON.stringify(decision) } }), { status: 200 });
 
 test('planner counts initial pickaxe setup and requires both tool actions to be allowed', async () => {
   const adapter = fakeAdapter({

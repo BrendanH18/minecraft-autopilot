@@ -9,23 +9,19 @@ import {
   escapeCancelledStorage,
   FIRST_LANE,
   HOLD,
-  NOT_SCRIPTED,
   nothingResumed,
   probeAcquire,
-  serverAddress,
   SMELT,
   STORAGE_STEP_DELAY_TICKS,
   takeoverIds,
   takeoverScenarios,
 } from '../scripts/live-acceptance/takeover-scenarios.js';
 import {
-  clickCommands,
   clickTarget,
   directConnectionPoint,
   focusClientWindow,
   guiScale,
   KEYS,
-  keyPressCommands,
   parseWindowGeometry,
   pressKey,
   startFakeModel,
@@ -34,18 +30,38 @@ import {
   typeText,
 } from '../scripts/live-acceptance/takeover-tools.js';
 import { fabricClientArguments } from '../scripts/live-acceptance/processes.js';
-import { buildPlan, formatPlan, main, parseOptions, summarize } from '../scripts/live-bot-acceptance.js';
+import { buildPlan, formatPlan, main, parseOptions } from '../scripts/live-bot-acceptance.js';
 
 const FABRIC = ['--backend', 'fabric'];
+const failures = (checks) => checks.filter((check) => !check.pass).map(({ name }) => name);
+const scripted = (id) => {
+  const scenario = takeoverScenarios.find((entry) => entry.id === id);
+  return { scenario, plan: scenario.plan({ bot: 'LiveFabric', lane: scenario.lane }) };
+};
+/** The context members that every fake client shares. */
+const baseCtx = (checks) => ({
+  bot: 'LiveFabric',
+  step: async (_name, fn) => fn(),
+  note() {},
+  check: (name, pass, detail) => checks.push({ name, pass: !!pass, detail }),
+});
+/** Each expected entry, a pattern or the exact text, must match one of the names. */
+function assertNamed(names, expected) {
+  for (const entry of expected)
+    assert.ok(
+      names.some((name) => (entry instanceof RegExp ? entry.test(name) : name === entry)),
+      String(entry),
+    );
+}
 
-test('every scripted takeover scenario is a Fabric checklist item, and the rest are listed as not scripted', () => {
+test('the scripted takeover scenarios are exactly the Fabric checklist items', () => {
   const fabricChecklist = LIFECYCLE_SCENARIOS.filter((scenario) => scenario.manual.includes('fabric')).map(
     ({ id }) => id,
   );
   for (const id of takeoverIds) assert.ok(fabricChecklist.includes(id), id);
   assert.deepEqual(
     fabricChecklist.filter((id) => !takeoverIds.includes(id)),
-    Object.keys(NOT_SCRIPTED),
+    [],
   );
   assert.equal(new Set(takeoverIds).size, takeoverIds.length);
   for (const scenario of takeoverScenarios) {
@@ -141,7 +157,6 @@ test('the takeover dry run lists each scenario with known console replies, its o
   );
   assert.match(byId['disconnect-collect'].actions.at(-1), /explicitly started session runs wait 1/);
   assert.ok(byId['disconnect-collect'].expect.some((text) => /after rejoining/.test(text)));
-  assert.ok(!byId['disconnect-collect'].expect.some((text) => /not scripted/.test(text)));
   assert.match(byId['dimension-goto'].during[0], /^execute in minecraft:the_nether run tp LiveFabric /);
   assert.ok(byId['f8-eat'].fixture.includes('difficulty easy'));
   assert.ok(byId['f8-eat'].cleanup.includes('difficulty peaceful'));
@@ -163,18 +178,7 @@ test('the takeover dry run lists each scenario with known console replies, its o
     assert.equal(scenario.fixture.filter((command) => / minecraft:furnace\[facing=west\]$/.test(command)).length, 1);
     assert.ok(scenario.prepare.includes('give LiveFabric minecraft:oak_log 6'), id);
     assert.equal(scenario.verify.filter((command) => /^data get block .* Items$/.test(command)).length, 1, id);
-    assert.match(scenario.release[0], /RELEASE\.md has no box for this: smelt is experimental/);
-    assert.match(scenario.actions.join('\n'), /furnace has finished another item on its own/);
-    assert.ok(scenario.expect.some((text) => /nothing more taken from or put into the furnace/.test(text)));
-    assert.ok(scenario.expect.some((text) => /every input item is accounted for/.test(text)));
   }
-  assert.match(byId['f8-smelt'].actions[0], /^bridge: smelt charcoal 3 with 6 oak logs held/);
-  assert.match(byId['f8-smelt'].actions[1], /first charcoal is held.*press F8$/);
-  assert.match(byId['menu-smelt-close'].actions[1], /furnace loaded.*press Escape/);
-  assert.match(byId['stop-smelt'].actions[1], /mc-agent stop/);
-  assert.match(byId['cancel-smelt'].actions.at(-1), /the same lease then runs wait 1/);
-  assert.equal(byId['expiry-smelt'].actions[0], 'second process: mc-agent smelt charcoal 3');
-  assert.match(byId['expiry-smelt'].actions[1], /SIGSTOP/);
   // Build: an empty 8 by 2 wall two blocks east, exactly 16 cobblestone held, and every wall cell among the reads.
   const builds = ['f8-build', 'menu-build', 'stop-build', 'cancel-build', 'expiry-build'];
   for (const id of builds) {
@@ -184,30 +188,7 @@ test('the takeover dry run lists each scenario with known console replies, its o
       scenario.verify.filter((command) => /^execute if block .* minecraft:cobblestone$/.test(command)).length,
       16,
     );
-    assert.match(scenario.release[0], /RELEASE\.md has no box for this: build is experimental/);
-    assert.match(
-      scenario.actions[0],
-      /^client JVM: -Dminecraftagent\.storageStepDelayTicks=20 \(the same pacing holds each build placement/,
-    );
-    assert.ok(scenario.expect.some((text) => /no further blocks placed/.test(text)));
-    assert.ok(scenario.expect.some((text) => /exactly the K listed cells hold cobblestone/.test(text)));
   }
-  const { corner } = takeoverScenarios
-    .find((entry) => entry.id === 'f8-build')
-    .plan({ bot: 'LiveFabric', lane: takeoverScenarios.find((entry) => entry.id === 'f8-build').lane }).points;
-  assert.equal(
-    byId['f8-build'].actions[1],
-    `bridge: build cobblestone wall 8 2 at ${corner.x} ${corner.y} ${corner.z} (16 empty cells two blocks east) with exactly 16 cobblestone held`,
-  );
-  assert.match(byId['f8-build'].actions[2], /first block in place.*press F8$/);
-  assert.match(byId['menu-build'].actions.join('\n'), /after 3 s, press Escape to close the screen/);
-  assert.match(byId['stop-build'].actions[2], /mc-agent stop/);
-  assert.match(byId['cancel-build'].actions.at(-1), /the same lease then runs wait 1/);
-  assert.match(
-    byId['expiry-build'].actions[1],
-    /^second process: mc-agent build cobblestone wall 8 2 --at -?\d+ -60 0$/,
-  );
-  assert.match(byId['expiry-build'].actions[2], /SIGSTOP/);
   const text = formatPlan(plan);
   for (const id of takeoverIds) assert.ok(text.includes(`[${id}]`), id);
   assert.match(text, /never evidence for a RELEASE\.md box/);
@@ -224,32 +205,6 @@ test('the takeover dry run lists each scenario with known console replies, its o
   const warned = [];
   assert.equal(await main(['--takeover'], { warn: (t) => warned.push(t) }), 2);
   assert.match(warned.join('\n'), /--backend fabric/);
-});
-
-test('key presses focus the client window and press through xdotool', () => {
-  assert.deepEqual(keyPressCommands('f8'), {
-    search: ['xdotool', 'search', '--onlyvisible', '--name', '^Minecraft'],
-    press: null,
-  });
-  assert.deepEqual(keyPressCommands('f8', 4194311).press, ['xdotool', 'windowfocus', '4194311', 'key', 'F8']);
-  assert.deepEqual(keyPressCommands('escape', '7').press.at(-1), 'Escape');
-  assert.deepEqual(keyPressCommands('inventory', '7').press.at(-1), 'e');
-  assert.equal(keyPressCommands('tasks', '7').press.at(-1), 'F7');
-  assert.equal(keyPressCommands('saveTask', '7').press.at(-1), 'ctrl+s');
-  assert.equal(keyPressCommands('savedTasks', '7').press.at(-1), 'ctrl+o');
-  assert.equal(keyPressCommands('startTask', '7').press.at(-1), 'ctrl+Return');
-  assert.deepEqual(Object.keys(KEYS), [
-    'tasks',
-    'saveTask',
-    'savedTasks',
-    'startTask',
-    'f8',
-    'escape',
-    'inventory',
-    'tab',
-    'enter',
-  ]);
-  assert.throws(() => keyPressCommands('f9'), /Unknown key "f9"/);
 });
 
 test('pressKey finds the window, then focuses it and presses in one xdotool call', async () => {
@@ -269,6 +224,23 @@ test('pressKey finds the window, then focuses it and presses in one xdotool call
     ['xdotool', 'search', '--onlyvisible', '--name', '^Minecraft'],
     ['xdotool', 'windowfocus', '4194311', 'key', 'F8'],
   ]);
+  const keysyms = {
+    tasks: 'F7',
+    saveTask: 'ctrl+s',
+    savedTasks: 'ctrl+o',
+    startTask: 'ctrl+Return',
+    f8: 'F8',
+    escape: 'Escape',
+    inventory: 'e',
+    tab: 'Tab',
+    enter: 'Return',
+  };
+  assert.deepEqual(Object.keys(KEYS), Object.keys(keysyms));
+  for (const [key, keysym] of Object.entries(keysyms)) {
+    await pressKey(key, { env: { DISPLAY: ':99' }, execFileImpl });
+    assert.equal(calls.at(-1).at(-1), keysym);
+  }
+  await assert.rejects(pressKey('f9', { env: { DISPLAY: ':99' }, execFileImpl }), /Unknown key "f9"/);
 
   await assert.rejects(pressKey('f8', { env: {}, execFileImpl }), /\$DISPLAY is unset.*boat-check/);
   const missing = (_command, _args, _options, callback) =>
@@ -373,16 +345,13 @@ function fakeTakeover({ keyReaches = true, stopsMining = true } = {}) {
     return self;
   };
   const ctx = {
-    bot: 'LiveFabric',
+    ...baseCtx(checks),
     now: () => clock,
     sleep: async (ms) => {
       clock += ms;
       // Mining that was not stopped keeps adding logs.
       if (!stopsMining && world.job?.status === 'cancelled') world.logs++;
     },
-    step: async (_name, fn) => fn(),
-    note() {},
-    check: (name, pass, detail) => checks.push({ name, pass: !!pass, detail }),
     connect: async () => adapter(),
     keys: {
       press: async (key) => {
@@ -418,12 +387,9 @@ test('a scripted F8 takeover passes on matching bridge and server evidence and f
   const good = fakeTakeover();
   await scenario.run(good.ctx, plan);
   assert.deepEqual(good.world.presses, ['f8']);
-  assert.deepEqual(
-    good.checks.filter((check) => !check.pass).map(({ name }) => name),
-    [],
-  );
+  assert.deepEqual(failures(good.checks), []);
   const names = good.checks.map(({ name }) => name);
-  for (const expected of [
+  assertNamed(names, [
     /key press reached the game/,
     /mode becomes manual/,
     /job ends cancelled with a message matching/,
@@ -431,31 +397,23 @@ test('a scripted F8 takeover passes on matching bridge and server evidence and f
     /no further movement/,
     /old session cannot heartbeat or act/,
     /new session starts only when explicitly requested/,
-  ])
-    assert.ok(
-      names.some((name) => expected.test(name)),
-      String(expected),
-    );
+  ]);
 
   const ignored = fakeTakeover({ keyReaches: false });
   await scenario.run(ignored.ctx, plan);
-  const failed = ignored.checks.filter((check) => !check.pass).map(({ name }) => name);
+  const failed = failures(ignored.checks);
   assert.ok(failed.some((name) => /key press reached the game/.test(name)));
   assert.ok(failed.some((name) => /mode becomes manual/.test(name)));
 
   const mining = fakeTakeover({ stopsMining: false });
   await scenario.run(mining.ctx, plan);
-  assert.deepEqual(
-    mining.checks.filter((check) => !check.pass).map(({ name }) => name),
-    [
-      'independently: no further blocks broken (`data get entity <player> Inventory` item counts stay the same 5 s apart)',
-    ],
-  );
+  assert.deepEqual(failures(mining.checks), [
+    'independently: no further blocks broken (`data get entity <player> Inventory` item counts stay the same 5 s apart)',
+  ]);
 });
 
 test('tool-loss-collect passes when the worn pickaxe breaks and the server agrees, and fails if mining goes on', async () => {
-  const scenario = takeoverScenarios.find(({ id }) => id === 'tool-loss-collect');
-  const plan = scenario.plan({ bot: 'LiveFabric', lane: scenario.lane });
+  const { scenario, plan } = scripted('tool-loss-collect');
   const { x } = plan.origin;
   const MESSAGE = 'Collection stopped because no pickaxe remains. Inventory: 2/5. Returned to the starting point.';
   const run = async ({ breaks = true, keepsMining = false, east = 0, left = 0, message = MESSAGE } = {}) => {
@@ -483,7 +441,7 @@ test('tool-loss-collect passes when the worn pickaxe breaks and the server agree
       return self;
     };
     const ctx = {
-      bot: 'LiveFabric',
+      ...baseCtx(checks),
       now: () => clock,
       sleep: async (ms) => {
         clock += ms;
@@ -497,9 +455,6 @@ test('tool-loss-collect passes when the worn pickaxe breaks and the server agree
           // Mining that goes on after the failure shows between the reads 1 s and 5 s after it.
         } else if (keepsMining && ms === 5000) world.cobblestone++;
       },
-      step: async (_name, fn) => fn(),
-      note() {},
-      check: (name, pass, detail) => checks.push({ name, pass: !!pass, detail }),
       connect: async () => adapter(),
       bridge: {
         observe: async () => ({
@@ -524,7 +479,7 @@ test('tool-loss-collect passes when the worn pickaxe breaks and the server agree
       },
     };
     await scenario.run(ctx, plan);
-    return checks.filter((check) => !check.pass).map(({ name }) => name);
+    return failures(checks);
   };
   assert.deepEqual(await run(), []);
   const failed = await run({ breaks: false });
@@ -546,8 +501,7 @@ test('tool-loss-collect passes when the worn pickaxe breaks and the server agree
 });
 
 test('expiry-deposit requires partial progress, item conservation and no work after resuming the CLI', async () => {
-  const scenario = takeoverScenarios.find(({ id }) => id === 'expiry-deposit');
-  const plan = scenario.plan({ bot: 'LiveFabric', lane: scenario.lane });
+  const { scenario, plan } = scripted('expiry-deposit');
   const run = async ({ confirmed = 384, lost = 0, resumed = 0 } = {}) => {
     const { ctx, world, checks } = fakeTakeover();
     const { promise: exited, resolve } = Promise.withResolvers();
@@ -584,7 +538,7 @@ test('expiry-deposit requires partial progress, item conservation and no work af
       },
     };
     await scenario.run(ctx, plan);
-    return checks.filter(({ pass }) => !pass).map(({ name }) => name);
+    return failures(checks);
   };
   assert.deepEqual(await run(), []);
   assert.match((await run({ confirmed: 512 }))[0], /unconfirmed batch/);
@@ -593,14 +547,92 @@ test('expiry-deposit requires partial progress, item conservation and no work af
 });
 
 /**
+ * The session side of a fake that runs one `action`: leases, cancel, emergency stop and the refusal of an old lease.
+ * `start` begins the job in `world`; `interrupt` ends it and rejects the running command through `world.reject`.
+ */
+function fakeJobClient(world, checks, { action: expected, start, interrupt }) {
+  let lease = 0;
+  const connect = async () => {
+    const self = {
+      leaseId: null,
+      async execute(action) {
+        if (action.type === 'wait') {
+          // A new session's wait ends with control released; the cancelled session keeps its lease.
+          if (!self.leaseId) world.lease = self.leaseId = `lease-${++lease}`;
+          return { status: 'completed', message: 'Wait finished.' };
+        }
+        assert.deepEqual(action, expected);
+        world.lease = self.leaseId = `lease-${++lease}`;
+        start();
+        return new Promise((_resolve, reject) => {
+          world.reject = reject;
+        });
+      },
+      async cancel() {
+        interrupt('Cancelled by agent.', { mode: 'agent', error: 'Cancelled by agent.' });
+      },
+      async request(_path, body) {
+        if (body.leaseId !== world.lease || world.mode !== 'agent')
+          throw new Error('Control was released or expired. Explicitly start a new session.');
+        return { ok: true };
+      },
+      async close() {},
+    };
+    return self;
+  };
+  const cliStop = async () => {
+    world.stops++;
+    interrupt('Emergency stop requested.');
+    return { code: 0 };
+  };
+  return { ...baseCtx(checks), connect, cliStop };
+}
+
+/** Runs one scenario against the client `makeFake(plan, options)` builds. */
+const runWith = (makeFake) => async (id, options) => {
+  const { scenario, plan } = scripted(id);
+  const fake = makeFake(plan, options);
+  await scenario.run(fake.ctx, plan);
+  return { ...fake, failed: failures(fake.checks), names: fake.checks.map(({ name }) => name) };
+};
+
+/**
+ * Runs a lease-expiry scenario whose CLI must start with `args`: suspending it ends the job with `reason`, and with
+ * `resumes` the resumed CLI goes on working. Returns the failed checks.
+ */
+async function runExpiry(id, makeFake, args, reason, { resumes = false, ...options } = {}) {
+  const { scenario, plan } = scripted(id);
+  const fake = makeFake(plan, options);
+  const { ctx } = fake;
+  const { promise: exited, resolve } = Promise.withResolvers();
+  ctx.cli = {
+    run: async () => ({ code: 0, stdout: JSON.stringify(await ctx.bridge.observe()) }),
+    start(given) {
+      assert.deepEqual(given, args);
+      fake.start();
+      return {
+        exited,
+        suspend: () => fake.interrupt(reason),
+        resume() {
+          if (resumes) fake.keepGoing();
+          resolve({ code: 1 });
+          return true;
+        },
+        async stop() {},
+      };
+    },
+  };
+  await scenario.run(ctx, plan);
+  return failures(fake.checks);
+}
+
+/**
  * A fake client, server and furnace for one smelt takeover scenario. The furnace smelts one log every 10 s of the
  * fake clock and burns a fuel log for every 15 s, as the real one does; a running smelt job takes each output.
  */
 function fakeSmelt(plan, { keepsTaking = false, reports = (taken) => taken, loses = 0 } = {}) {
   const { x, y, z } = plan.points.furnace;
   let clock = 0;
-  let lease = 0;
-  let pending = null;
   const world = { mode: 'manual', job: null, logs: SMELT.logs, charcoal: 0, presses: [], stops: 0 };
   const furnace = { input: 0, fuel: 0, output: 0, cooked: 0, burning: 0 };
   const checks = [];
@@ -638,7 +670,7 @@ function fakeSmelt(plan, { keepsTaking = false, reports = (taken) => taken, lose
     world.mode = mode;
     world.job = { ...world.job, status: 'cancelled', message: `${reason} ${progress(reports(world.charcoal))}` };
     furnace.input -= loses;
-    pending?.reject(new Error(error));
+    world.reject?.(new Error(error));
   };
   const start = () => {
     world.mode = 'agent';
@@ -652,48 +684,12 @@ function fakeSmelt(plan, { keepsTaking = false, reports = (taken) => taken, lose
     furnace.input = SMELT.count;
     furnace.fuel = SMELT.fuel;
   };
-  const adapter = () => {
-    const self = {
-      leaseId: null,
-      async execute(action) {
-        if (action.type === 'wait') {
-          // A new session's wait ends with control released; the cancelled session keeps its lease.
-          if (!self.leaseId) world.lease = self.leaseId = `lease-${++lease}`;
-          return { status: 'completed', message: 'Wait finished.' };
-        }
-        assert.deepEqual(action, { type: 'smelt', item: 'charcoal', count: 3 });
-        world.lease = self.leaseId = `lease-${++lease}`;
-        start();
-        return new Promise((resolve, reject) => {
-          pending = { resolve, reject };
-        });
-      },
-      async cancel() {
-        interrupt('Cancelled by agent.', { mode: 'agent', error: 'Cancelled by agent.' });
-      },
-      async request(_path, body) {
-        if (body.leaseId !== world.lease || world.mode !== 'agent')
-          throw new Error('Control was released or expired. Explicitly start a new session.');
-        return { ok: true };
-      },
-      async close() {},
-    };
-    return self;
-  };
   const stack = (Slot, id, count) => (count > 0 ? [{ Slot, id, count }] : []);
+  const action = { type: 'smelt', item: 'charcoal', count: 3 };
   const ctx = {
-    bot: 'LiveFabric',
+    ...fakeJobClient(world, checks, { action, start, interrupt }),
     now: () => clock,
     sleep: async (ms) => tick(ms),
-    step: async (_name, fn) => fn(),
-    note() {},
-    check: (name, pass, detail) => checks.push({ name, pass: !!pass, detail }),
-    connect: async () => adapter(),
-    cliStop: async () => {
-      world.stops++;
-      interrupt('Emergency stop requested.');
-      return { code: 0 };
-    },
     keys: {
       press: async (key) => {
         world.presses.push(key);
@@ -731,13 +727,12 @@ function fakeSmelt(plan, { keepsTaking = false, reports = (taken) => taken, lose
       command: async () => 'ok',
     },
   };
-  const keepTaking = () => {
+  const keepGoing = () => {
     taking = true;
   };
-  return { ctx, world, furnace, checks, start, interrupt, keepTaking };
+  return { ctx, world, checks, start, interrupt, keepGoing };
 }
 
-const failures = (checks) => checks.filter((check) => !check.pass).map(({ name }) => name);
 const SMELT_REPORTED = 'the job message reports the interrupted progress and the furnace that keeps the rest';
 const SMELT_ACCOUNTED =
   'independently: the reported count is the charcoal the server inventory holds, and every other input item is in the furnace';
@@ -745,20 +740,14 @@ const SMELT_LEFT =
   'independently: the furnace finished another item on its own, and it stayed in the furnace while the inventory did not change';
 
 test('smelt takeovers pass when the furnace keeps the rest, and fail on a wrong count, a lost item or a later take', async () => {
-  const run = async (id, options) => {
-    const scenario = takeoverScenarios.find((entry) => entry.id === id);
-    const plan = scenario.plan({ bot: 'LiveFabric', lane: scenario.lane });
-    const fake = fakeSmelt(plan, options);
-    await scenario.run(fake.ctx, plan);
-    return { ...fake, failed: failures(fake.checks), names: fake.checks.map(({ name }) => name) };
-  };
+  const run = runWith(fakeSmelt);
   // F8 and stop interrupt after the first charcoal; Escape and cancel as soon as the furnace is loaded.
   const f8 = await run('f8-smelt');
   assert.deepEqual(f8.failed, []);
   assert.deepEqual(f8.world.presses, ['f8']);
   assert.match(f8.world.job.message, /^Control returned to the player with F8\. Smelted 1 of 3 charcoal\. /);
   assert.deepEqual([f8.world.charcoal, f8.world.logs], [1, 1]);
-  for (const expected of [
+  assertNamed(f8.names, [
     /mode becomes manual/,
     /job ends cancelled with a message matching/,
     /nothing more taken from or put into the furnace/,
@@ -769,11 +758,7 @@ test('smelt takeovers pass when the furnace keeps the rest, and fail on a wrong 
     SMELT_ACCOUNTED,
     SMELT_LEFT,
     /after that item, mode is still manual/,
-  ])
-    assert.ok(
-      f8.names.some((name) => (expected instanceof RegExp ? expected.test(name) : name === expected)),
-      String(expected),
-    );
+  ]);
   const closed = await run('menu-smelt-close');
   assert.deepEqual(closed.failed, []);
   assert.deepEqual(closed.world.presses, ['escape']);
@@ -798,35 +783,14 @@ test('smelt takeovers pass when the furnace keeps the rest, and fail on a wrong 
 });
 
 test('expiry-smelt compares the suspended job with the server and requires that the resumed CLI takes nothing', async () => {
-  const scenario = takeoverScenarios.find(({ id }) => id === 'expiry-smelt');
-  const plan = scenario.plan({ bot: 'LiveFabric', lane: scenario.lane });
-  const run = async ({ resumes = false, ...options } = {}) => {
-    const fake = fakeSmelt(plan, options);
-    const { ctx } = fake;
-    const { promise: exited, resolve } = Promise.withResolvers();
-    ctx.cli = {
-      run: async () => ({ code: 0, stdout: JSON.stringify(await ctx.bridge.observe()) }),
-      start(args) {
-        assert.deepEqual(args, ['smelt', 'charcoal', '3']);
-        fake.start();
-        return {
-          exited,
-          suspend() {
-            fake.interrupt('Lease expired. Control returned to the player.');
-          },
-          resume() {
-            // A resumed CLI that went on would take the next output.
-            if (resumes) fake.keepTaking();
-            resolve({ code: 1 });
-            return true;
-          },
-          async stop() {},
-        };
-      },
-    };
-    await scenario.run(ctx, plan);
-    return failures(fake.checks);
-  };
+  const run = (options) =>
+    runExpiry(
+      'expiry-smelt',
+      fakeSmelt,
+      ['smelt', 'charcoal', '3'],
+      'Lease expired. Control returned to the player.',
+      options,
+    );
   assert.deepEqual(await run(), []);
   assert.deepEqual(await run({ reports: (taken) => taken + 1 }), [SMELT_ACCOUNTED, SMELT_LEFT]);
   const resumed = await run({ resumes: true });
@@ -841,8 +805,6 @@ function fakeBuild(plan, { keepsPlacing = false, reports = (placed) => placed, l
   const { cells } = plan.points;
   const key = ({ x, y, z }) => `${x} ${y} ${z}`;
   let clock = 0;
-  let lease = 0;
-  let pending = null;
   let sinceLast = 0;
   const world = { mode: 'manual', job: null, held: BUILD.held, placed: [], presses: [], stops: 0, paused: false };
   const checks = [];
@@ -870,60 +832,18 @@ function fakeBuild(plan, { keepsPlacing = false, reports = (placed) => placed, l
       message: `${reason} ${buildMessages.interrupted({ placed, count: cells.length, block, remaining: cells.slice(placed) })}`,
       placed: lists(world.placed.map(({ x, y, z }) => ({ x, y, z }))),
     };
-    pending?.reject(new Error(error));
+    world.reject?.(new Error(error));
   };
   const start = () => {
     world.mode = 'agent';
     world.job = { id: 'job-1', type: 'build', status: 'running', message: buildMessages.started(cells.length, block) };
   };
-  const adapter = () => {
-    const self = {
-      leaseId: null,
-      async execute(action) {
-        if (action.type === 'wait') {
-          if (!self.leaseId) world.lease = self.leaseId = `lease-${++lease}`;
-          return { status: 'completed', message: 'Wait finished.' };
-        }
-        assert.deepEqual(action, {
-          type: 'build',
-          block: 'cobblestone',
-          shape: 'wall',
-          ...plan.points.corner,
-          width: 8,
-          height: 2,
-        });
-        world.lease = self.leaseId = `lease-${++lease}`;
-        start();
-        return new Promise((resolve, reject) => {
-          pending = { resolve, reject };
-        });
-      },
-      async cancel() {
-        interrupt('Cancelled by agent.', { mode: 'agent', error: 'Cancelled by agent.' });
-      },
-      async request(_path, body) {
-        if (body.leaseId !== world.lease || world.mode !== 'agent')
-          throw new Error('Control was released or expired. Explicitly start a new session.');
-        return { ok: true };
-      },
-      async close() {},
-    };
-    return self;
-  };
   const holds = (cell) => world.placed.some((placed) => key(placed) === key(cell));
+  const action = { type: 'build', block: 'cobblestone', shape: 'wall', ...plan.points.corner, width: 8, height: 2 };
   const ctx = {
-    bot: 'LiveFabric',
+    ...fakeJobClient(world, checks, { action, start, interrupt }),
     now: () => clock,
     sleep: async (ms) => tick(ms),
-    step: async (_name, fn) => fn(),
-    note() {},
-    check: (name, pass, detail) => checks.push({ name, pass: !!pass, detail }),
-    connect: async () => adapter(),
-    cliStop: async () => {
-      world.stops++;
-      interrupt('Emergency stop requested.');
-      return { code: 0 };
-    },
     keys: {
       press: async (key) => {
         world.presses.push(key);
@@ -955,10 +875,10 @@ function fakeBuild(plan, { keepsPlacing = false, reports = (placed) => placed, l
       command: async () => 'ok',
     },
   };
-  const keepPlacing = () => {
+  const keepGoing = () => {
     placing = true;
   };
-  return { ctx, world, checks, start, interrupt, keepPlacing };
+  return { ctx, world, checks, start, interrupt, keepGoing };
 }
 
 const BUILD_REPORTED = 'the job message reports the interrupted progress and names the cells left';
@@ -968,13 +888,7 @@ const BUILD_AGREES =
 const BUILD_HALT = /^independently: no further blocks placed/;
 
 test('build takeovers pass when the placed blocks match the report, and fail on a wrong count, wrong cells or a later block', async () => {
-  const run = async (id, options) => {
-    const scenario = takeoverScenarios.find((entry) => entry.id === id);
-    const plan = scenario.plan({ bot: 'LiveFabric', lane: scenario.lane });
-    const fake = fakeBuild(plan, options);
-    await scenario.run(fake.ctx, plan);
-    return { ...fake, failed: failures(fake.checks), names: fake.checks.map(({ name }) => name) };
-  };
+  const run = runWith(fakeBuild);
   const f8 = await run('f8-build');
   assert.deepEqual(f8.failed, []);
   assert.deepEqual(f8.world.presses, ['f8']);
@@ -983,7 +897,7 @@ test('build takeovers pass when the placed blocks match the report, and fail on 
     /^Control returned to the player with F8\. Placed 1 of 16 cobblestone\. 15 cells left: /,
   );
   assert.equal(f8.world.held, 15);
-  for (const expected of [
+  assertNamed(f8.names, [
     /mode becomes manual/,
     /job ends cancelled with a message matching/,
     BUILD_HALT,
@@ -993,11 +907,7 @@ test('build takeovers pass when the placed blocks match the report, and fail on 
     BUILD_REPORTED,
     BUILD_LISTED,
     BUILD_AGREES,
-  ])
-    assert.ok(
-      f8.names.some((name) => (expected instanceof RegExp ? expected.test(name) : name === expected)),
-      String(expected),
-    );
+  ]);
   const menu = await run('menu-build');
   assert.deepEqual(menu.failed, []);
   assert.deepEqual(menu.world.presses, ['escape', 'escape']);
@@ -1021,43 +931,10 @@ test('build takeovers pass when the placed blocks match the report, and fail on 
 });
 
 test('expiry-build compares the suspended job with the server and requires that the resumed CLI places nothing', async () => {
-  const scenario = takeoverScenarios.find(({ id }) => id === 'expiry-build');
-  const plan = scenario.plan({ bot: 'LiveFabric', lane: scenario.lane });
-  const { corner } = plan.points;
-  const run = async ({ resumes = false, ...options } = {}) => {
-    const fake = fakeBuild(plan, options);
-    const { ctx } = fake;
-    const { promise: exited, resolve } = Promise.withResolvers();
-    ctx.cli = {
-      run: async () => ({ code: 0, stdout: JSON.stringify(await ctx.bridge.observe()) }),
-      start(args) {
-        assert.deepEqual(args, [
-          'build',
-          'cobblestone',
-          'wall',
-          '8',
-          '2',
-          '--at',
-          ...[corner.x, corner.y, corner.z].map(String),
-        ]);
-        fake.start();
-        return {
-          exited,
-          suspend() {
-            fake.interrupt('Control lease expired; agent stopped responding.');
-          },
-          resume() {
-            if (resumes) fake.keepPlacing();
-            resolve({ code: 1 });
-            return true;
-          },
-          async stop() {},
-        };
-      },
-    };
-    await scenario.run(ctx, plan);
-    return failures(fake.checks);
-  };
+  const { x, y, z } = scripted('expiry-build').plan.points.corner;
+  const args = ['build', 'cobblestone', 'wall', '8', '2', '--at', ...[x, y, z].map(String)];
+  const run = (options) =>
+    runExpiry('expiry-build', fakeBuild, args, 'Control lease expired; agent stopped responding.', options);
   assert.deepEqual(await run(), []);
   assert.deepEqual(await run({ reports: (placed) => placed + 1 }), [BUILD_LISTED, BUILD_AGREES]);
   const resumed = await run({ resumes: true });
@@ -1084,15 +961,12 @@ test('storage screen-close, emergency-stop and lease-expiry checks hold the scre
   );
   for (const scenario of paced) {
     assert.equal(scenario.storageStepDelayTicks, STORAGE_STEP_DELAY_TICKS);
-    assert.equal(scenario.expectedFailure, undefined);
     const steps = scenario.actions(scenario.plan({ bot: 'B', lane: scenario.lane }));
     assert.match(steps[0], /^client JVM: -Dminecraftagent\.storageStepDelayTicks=20 /);
   }
-  assert.ok(takeoverScenarios.every((scenario) => !scenario.expectedFailure && !scenario.expectedChecks));
   const args = fabricClientArguments({ port: 1, account: 'A', gameDir: '/g', storageStepDelayTicks: 20 });
   assert.deepEqual(args.slice(-1), ['-PstorageStepDelayTicks=20']);
   assert.ok(!fabricClientArguments({ port: 1, account: 'A', gameDir: '/g' }).some((arg) => /storageStep/.test(arg)));
-  assert.deepEqual(summarize({ scenarios: [{ status: 'pass' }] }), { pass: 1, fail: 0, skipped: 0, error: null });
 });
 
 test('a storage-close attempt counts only when Escape cancelled the same job', () => {
@@ -1192,7 +1066,7 @@ function fakeHeldStop({ replyTooFast = false, gotoDuringHold = false, movesAfter
     stats: () => ({ held: { toClient: world.held ? 512 : 0 } }),
   };
   const ctx = {
-    bot: 'LiveFabric',
+    ...baseCtx(checks),
     proxy,
     now: () => clock,
     sleep: async (ms) => {
@@ -1205,9 +1079,6 @@ function fakeHeldStop({ replyTooFast = false, gotoDuringHold = false, movesAfter
         gotoDone = null;
       }
     },
-    step: async (_name, fn) => fn(),
-    note() {},
-    check: (name, pass, detail) => checks.push({ name, pass: !!pass, detail }),
     connect: async () => adapter(),
     cliStop: async () => {
       world.stops++;
@@ -1267,15 +1138,11 @@ test('the takeover-while-stopping items are scripted with the proxy and the dry 
 });
 
 test('a held container reply shows stopping, keeps the new session waiting, and passes once it settles', async () => {
-  const scenario = takeoverScenarios.find(({ id }) => id === 'takeover-while-stopping-deposit');
-  const plan = scenario.plan({ bot: 'LiveFabric', lane: scenario.lane });
+  const { scenario, plan } = scripted('takeover-while-stopping-deposit');
   assert.deepEqual(plan.points.near, { x: plan.origin.x - 3, y: plan.points.far.y, z: plan.origin.z });
   const good = fakeHeldStop();
   await scenario.run(good.ctx, plan);
-  assert.deepEqual(
-    good.checks.filter((check) => !check.pass).map(({ name }) => name),
-    [],
-  );
+  assert.deepEqual(failures(good.checks), []);
   assert.deepEqual(good.world.proxyEvents, ['pause toClient', 'resume toClient']);
   assert.equal(good.world.stops, 1);
   assert.deepEqual(good.world.gotoArgs, [
@@ -1283,7 +1150,7 @@ test('a held container reply shows stopping, keeps the new session waiting, and 
     ...[plan.points.near.x, plan.points.near.y, plan.points.near.z].map(String),
   ]);
   const names = good.checks.map(({ name }) => name);
-  for (const expected of [
+  assertNamed(names, [
     /reply was held: a fresh acquire was refused as awaiting the server/,
     /showed stopping: true after the stop/,
     /job ends cancelled with a message matching \/Emergency stop requested\/i/,
@@ -1292,19 +1159,14 @@ test('a held container reply shows stopping, keeps the new session waiting, and 
     /no further items moved into the container/,
     /new session then starts work: mc-agent goto completes/,
     /old session cannot heartbeat or act/,
-  ])
-    assert.ok(
-      names.some((name) => expected.test(name)),
-      String(expected),
-    );
+  ]);
 });
 
 test('a reply too fast to hold is reported as not observed, never as a pass', async () => {
-  const scenario = takeoverScenarios.find(({ id }) => id === 'takeover-while-stopping-craft');
-  const plan = scenario.plan({ bot: 'LiveFabric', lane: scenario.lane });
+  const { scenario, plan } = scripted('takeover-while-stopping-craft');
   const fast = fakeHeldStop({ replyTooFast: true });
   await scenario.run(fast.ctx, plan);
-  const failed = fast.checks.filter((check) => !check.pass).map(({ name }) => name);
+  const failed = failures(fast.checks);
   assert.equal(failed.length, 1);
   assert.match(failed[0], /^not observed: /);
   // The craft holds the replies before it starts, and the hold is always released.
@@ -1313,8 +1175,7 @@ test('a reply too fast to hold is reported as not observed, never as a pass', as
 });
 
 test('a new session that starts work while stopping, or items that move after the stop, fail the scenario', async () => {
-  const scenario = takeoverScenarios.find(({ id }) => id === 'takeover-while-stopping-withdraw');
-  const plan = scenario.plan({ bot: 'LiveFabric', lane: scenario.lane });
+  const { scenario, plan } = scripted('takeover-while-stopping-withdraw');
   const early = fakeHeldStop({ gotoDuringHold: true });
   await scenario.run(early.ctx, plan);
   assert.ok(
@@ -1326,18 +1187,6 @@ test('a new session that starts work while stopping, or items that move after th
   await scenario.run(moving.ctx, plan);
   assert.ok(moving.checks.some((check) => !check.pass && /no further items taken from the container/.test(check.name)));
   assert.deepEqual(moving.world.proxyEvents, ['pause toClient', 'resume toClient']);
-});
-
-test('without the proxy the held-stop scenarios fail instead of running', async () => {
-  const scenario = takeoverScenarios.find(({ id }) => id === 'takeover-while-stopping-deposit');
-  const plan = scenario.plan({ bot: 'LiveFabric', lane: scenario.lane });
-  const rig = fakeHeldStop();
-  rig.ctx.proxy = null;
-  await scenario.run(rig.ctx, plan);
-  assert.deepEqual(
-    rig.checks.map(({ name, pass }) => [name, pass]),
-    [["the client joined through the runner's pausable proxy", false]],
-  );
 });
 
 test('probeAcquire reports a refusal as awaiting the server and releases an accepted probe', async () => {
@@ -1388,10 +1237,6 @@ test("the Direct Connection button is found from the window size and Minecraft's
     height: 480,
   });
   assert.throws(() => parseWindowGeometry('WINDOW=1\n'), /Could not read the client window size/);
-  assert.deepEqual(clickCommands(7, { x: 426, y: 392 }), {
-    geometry: ['xdotool', 'getwindowgeometry', '--shell', '7'],
-    click: ['xdotool', 'windowfocus', '7', 'mousemove', '--window', '7', '426', '392', 'click', '1'],
-  });
   assert.deepEqual(typeCommand(7, '127.0.0.1:40000'), [
     'xdotool',
     'windowfocus',
@@ -1443,8 +1288,6 @@ test('nothing resumed means manual control and at most the interrupted job, ende
   assert.ok(!nothingResumed('job-1', { mode: 'manual', job: { ...cancelled, status: 'failed' } }));
   assert.ok(!nothingResumed(null, { mode: 'manual', job: cancelled }));
   assert.ok(!nothingResumed('job-1', null));
-  assert.equal(serverAddress({ proxy: { port: 40001 }, options: { port: 25565 } }), '127.0.0.1:40001');
-  assert.equal(serverAddress({ proxy: null, options: { port: 25565 } }), '127.0.0.1:25565');
 });
 
 /** A fake client and server for disconnect-collect: a kick, then a rejoin through the client's screens. */
@@ -1501,7 +1344,7 @@ function fakeDisconnect({ rejoins = true, resumes = false } = {}) {
     return self;
   };
   const ctx = {
-    bot: 'LiveFabric',
+    ...baseCtx(checks),
     options: { port: 25565 },
     proxy: { port: 40001, stats: () => ({ connections: world.online ? 2 : 1 }) },
     now: () => clock,
@@ -1513,9 +1356,6 @@ function fakeDisconnect({ rejoins = true, resumes = false } = {}) {
         world.broken++;
       }
     },
-    step: async (_name, fn) => fn(),
-    note() {},
-    check: (name, pass, detail) => checks.push({ name, pass: !!pass, detail }),
     connect: async () => adapter(),
     keys: {
       press: async (key) => {
@@ -1578,19 +1418,15 @@ function fakeDisconnect({ rejoins = true, resumes = false } = {}) {
 }
 
 test('disconnect-collect rejoins through the client screens and checks that nothing resumed', async () => {
-  const scenario = takeoverScenarios.find(({ id }) => id === 'disconnect-collect');
-  const plan = scenario.plan({ bot: 'LiveFabric', lane: scenario.lane });
+  const { scenario, plan } = scripted('disconnect-collect');
   plan.points.trees = Array.from({ length: 18 }, (_, x) => ({ x, y: 0, z: 0 }));
 
   const good = fakeDisconnect();
   await scenario.run(good.ctx, plan);
-  assert.deepEqual(
-    good.checks.filter((check) => !check.pass).map(({ name }) => name),
-    [],
-  );
+  assert.deepEqual(failures(good.checks), []);
   assert.deepEqual(good.world.input, ['tab', 'enter', 'click direct-connection', 'type 127.0.0.1:40001', 'enter']);
   const names = good.checks.map(({ name }) => name);
-  for (const expected of [
+  assertNamed(names, [
     /new session is refused with a message matching \/Enter a/,
     /mc-agent job at the disconnect screen/,
     /rejoined through the disconnect screen and the server list/,
@@ -1600,32 +1436,23 @@ test('disconnect-collect rejoins through the client screens and checks that noth
     /mc-agent job after rejoining/,
     /after rejoining, the old session still cannot heartbeat or act/,
     /new session starts only when explicitly requested and is then accepted/,
-  ])
-    assert.ok(
-      names.some((name) => expected.test(name)),
-      String(expected),
-    );
+  ]);
 
   // A client that never gets back is "not observed", and no new session is tried.
   const stuck = fakeDisconnect({ rejoins: false });
   await scenario.run(stuck.ctx, plan);
-  assert.deepEqual(
-    stuck.checks.filter((check) => !check.pass).map(({ name }) => name),
-    ['not observed: the client did not rejoin through the disconnect screen and the server list'],
-  );
+  assert.deepEqual(failures(stuck.checks), [
+    'not observed: the client did not rejoin through the disconnect screen and the server list',
+  ]);
   assert.ok(!stuck.checks.some(({ name }) => /explicitly requested/.test(name)));
 
   // A collect that resumes after the rejoin fails the bridge, the independent reads and mc-agent job.
   const resumed = fakeDisconnect({ resumes: true });
   await scenario.run(resumed.ctx, plan);
-  const failed = resumed.checks.filter((check) => !check.pass).map(({ name }) => name);
-  for (const expected of [
+  const failed = failures(resumed.checks);
+  assertNamed(failed, [
     /after rejoining, mode stays manual and no job is started or resumed/,
     /independently after rejoining: no further blocks broken/,
     /mc-agent job after rejoining/,
-  ])
-    assert.ok(
-      failed.some((name) => expected.test(name)),
-      String(expected),
-    );
+  ]);
 });

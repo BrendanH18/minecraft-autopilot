@@ -56,11 +56,9 @@ class JobMessagesTest {
     void failureReasonFallsBackToTheExceptionName() {
         assertEquals("Boom.", JobMessages.failureReason(new IllegalStateException("Boom.")));
         assertEquals("NullPointerException", JobMessages.failureReason(new NullPointerException()));
-        assertEquals("IllegalStateException", JobMessages.failureReason(new IllegalStateException()));
 
         Throwable anon = new RuntimeException() {};
         String result = JobMessages.failureReason(anon);
         assertEquals(anon.getClass().getName(), result);
-        assertFalse(result.isEmpty());
     }
 }

@@ -1,5 +1,7 @@
 import { actionSchema } from '../../../src/protocol.js';
 import { parseRoutine, loadRoutine } from '../../../src/routine.js';
+import { within } from './navigation.js';
+import { budgetFits, excess, wholeCeil } from './resource-rounding.js';
 
 const TYPES = new Set(actionSchema.options.map((s) => s.shape.type.value));
 const NOTE =
@@ -21,7 +23,7 @@ function actionType(value) {
 }
 function splitAmount(action, field, maximum) {
   const total = action[field];
-  const count = Math.ceil(total / maximum);
+  const count = wholeCeil(total / maximum);
   if (field === 'seconds') return Array.from({ length: count }, () => ({ ...action, seconds: total / count }));
   return Array.from({ length: count }, (_, i) => ({ ...action, [field]: Math.min(maximum, total - i * maximum) }));
 }
@@ -61,7 +63,7 @@ export function routineAudit(actions, command, ...args) {
           const previous = actions[i - 1];
           if (previous?.type !== 'goto' || r.action.type !== 'goto') return [];
           const distance = Math.hypot(...['x', 'y', 'z'].map((axis) => r.action[axis] - previous[axis]));
-          return distance > max ? [{ fromStep: i, toStep: i + 1, distance }] : [];
+          return within(distance, max, [previous, r.action]) ? [] : [{ fromStep: i, toStep: i + 1, distance }];
         }),
       );
     }
@@ -155,9 +157,9 @@ export function routineAudit(actions, command, ...args) {
       const overBudget = rows.flatMap((r) => {
         if (r.action.type !== 'wait') return [];
         total += r.action.seconds;
-        return total > budget ? [{ step: r.step, cumulativeSeconds: total, overBy: total - budget }] : [];
+        return budgetFits(total, budget) ? [] : [{ step: r.step, cumulativeSeconds: total, overBy: total - budget }];
       });
-      return report({ budget, total, remaining: Math.max(0, budget - total), passes: total <= budget, overBudget });
+      return report({ budget, total, remaining: excess(budget, total), passes: budgetFits(total, budget), overBudget });
     }
     case 'item-spans': {
       const items = new Map();

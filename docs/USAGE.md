@@ -1,6 +1,6 @@
 # Usage and troubleshooting
 
-Start with the [README](../README.md) for installation. Run commands from the checkout. Examples assume a running Fabric bridge, server bot, or demo.
+Start with the [README](../README.md) for installation. Run commands from the checkout. `mc-agent` in these docs stands for `npm start --`. Examples assume a running Fabric bridge, server bot, or demo.
 
 ## CLI reference
 
@@ -218,12 +218,15 @@ For a specific profile, put `"--bridge", "/absolute/path/to/bridge.json"` before
 | Tool | Behavior |
 | --- | --- |
 | `minecraft_observe` | Read without taking control |
-| `minecraft_inventory` | Read combined item counts, optionally for one item, without taking control |
-| `minecraft_nearby` | List observed blocks, threats, or containers nearest first without taking control |
+| `minecraft_summary` | Read the same overview as `summary` without taking control |
+| `minecraft_inventory` | Read the same result as `inventory` without taking control; optional `item` |
+| `minecraft_find_item` | Read the same result as `find-item` for `item` without taking control |
+| `minecraft_nearby` | List observed blocks, threats, or containers (`kind`) nearest first without taking control. Optional positive `radius` and `limit` (default 20); `name` filters blocks and containers |
+| `minecraft_direction` | Read the same result as `direction` without taking control. Takes `x`, `y` and `z` within world bounds, or `home: true`; home must be saved and in the player's dimension |
 | `minecraft_take_control` | Explicitly acquire exclusive control and start heartbeats |
 | `minecraft_action` | Execute and wait; requires prior takeover |
 | `minecraft_cancel` | Cancel the action while retaining control |
-| `minecraft_release` | End this session gracefully; other sessions are unaffected |
+| `minecraft_release` | Cancel this session's running action and return control to the player. Other sessions are unaffected; harmless without control |
 | `minecraft_stop` | Release control and cancel activity, including another session |
 
 Use observe → take control → action → observe → release. Keep `minecraft_stop` for emergencies. Action arguments:
@@ -422,7 +425,7 @@ npm start -- clean --dry-run
 npm start -- clean
 ```
 
-Default cleanup preserves sign-in caches, homes, development worlds, and unrelated files. `--include-auth` removes cached sign-in tokens; `--include-homes` removes local waypoints; `--caches` removes downloaded tools/build artifacts. Removed caches require explicit downloads again. Cleanup does not delete `mod/run` worlds or files in attached external profiles.
+Default cleanup preserves sign-in caches, homes, development worlds, and unrelated files. Cleanup always keeps named waypoints (`waypoints.json`). `--include-auth` removes cached sign-in tokens; `--include-homes` removes saved homes; `--caches` removes downloaded tools/build artifacts. Removed caches require explicit downloads again. Cleanup does not delete `mod/run` worlds or files in attached external profiles.
 
 ## Troubleshooting
 
@@ -527,12 +530,10 @@ Empty model replies suggest recovery options; actions above 65,536 characters ar
 Credential-bearing Ollama URLs are refused. The planner can choose `inspect_storage` when the
 backend supplies containers; returned failed/cancelled actions count toward its existing
 three-failure stop. Ineffective repeat detection treats namespaced and short item names alike.
-See [the 30-change inventory](IMPROVEMENTS.md#batch-1-cli-verification-and-planner-improvements) for this batch and its validation coverage.
 
 ## Overview, search, and snapshot commands
 
-These commands also read current observations without taking control and preserve any existing lease
-(batch 2 in [the improvement inventory](IMPROVEMENTS.md#batch-2-overview-commands-planner-controls-routines-and-mcp-tools)):
+These commands also read current observations without taking control and preserve any existing lease:
 
 ```sh
 npm start -- summary
@@ -688,12 +689,7 @@ hunger already meets the target it returns `already_satisfied` without taking co
 an error, releasing control, when eating fails (for example, no supported food remains), when hunger
 does not rise after a meal, or after 10 meals.
 
-MCP clients also get three tools. `minecraft_inventory` takes an optional `item` and returns the
-same result as the `inventory` command. `minecraft_nearby` takes `kind` (`blocks`, `threats`, or
-`containers`) and optional `radius` (positive) and `limit` (positive integer, default 20); `name`
-filters blocks and containers. Both read without taking or disturbing control. `minecraft_release`
-cancels this session's running action and returns control to the player; it does not stop sessions
-owned by another process and is harmless when this session holds no control.
+For the MCP tools, see [Connect an MCP agent](#connect-an-mcp-agent).
 
 `demo --scenario NAME` starts the simulation from a preset state, with or without `--smoke`:
 
@@ -715,8 +711,7 @@ localhost HTTP(S) URLs without credentials. Without `--ollama`, doctor makes no 
 
 ## Watching, risk, routes, and waypoints
 
-Except for `waypoint goto`, these commands never take control and preserve any existing lease
-(batch 3 in [the improvement inventory](IMPROVEMENTS.md#batch-3-watching-waypoints-planner-safety-and-routine-controls)):
+Except for `waypoint goto`, these commands never take control and preserve any existing lease:
 
 ```sh
 npm start -- watch --interval 2 --count 30
@@ -895,11 +890,7 @@ collection report. If recovery fails or stops partway through, look for partial 
 
 `--dry-run` reports `startStep`, `iterations`, and the `recovery` settings when enabled.
 
-MCP clients get three more read-only tools that never take control. `minecraft_summary` returns the
-`summary` result. `minecraft_find_item` takes `item` and returns the `find-item` result.
-`minecraft_direction` takes either `x`, `y`, and `z`, checked against world bounds, or `home: true`,
-and returns the `direction` result. Home must be saved; a home recorded in another dimension is
-refused, as with `direction --home`.
+For the MCP overview tools, see [Connect an MCP agent](#connect-an-mcp-agent).
 
 `doctor` reports `ready`: Node.js supported, JDK ready, bundle verified, bridge valid, and, when
 `--ollama` is given, Ollama reachable. `doctor --strict` prints the same result and exits 1 when

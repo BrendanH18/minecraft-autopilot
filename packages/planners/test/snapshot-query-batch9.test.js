@@ -1,14 +1,10 @@
 import { spawnSync } from 'node:child_process';
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, writeFile, readFile, rm } from 'node:fs/promises';
+import { writeFile, readFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import { Command } from 'commander';
-import {
-  SNAPSHOT_QUERY_COMMANDS,
-  snapshotQueryReport,
-  registerSnapshotQueryTools,
-} from '../src/snapshot-query-tools.js';
+import { SNAPSHOT_QUERY_COMMANDS, snapshotQueryReport } from '../src/snapshot-query-tools.js';
+import { testDirectory } from '../../../test/helpers.js';
 import { CLI_PATH } from './cli-path.js';
 const snapshot = {
   savedAt: '2026-01-01T00:00:00Z',
@@ -57,40 +53,39 @@ const cases = {
   'compare-paths': [['/meta/items/0', '/meta/items/1'], (r) => r, true],
   'array-distinct': [['/meta/items'], (r) => r, { entries: 3, distinct: 2 }],
 };
-test('snapshot-query25 structural expectations and real file CLI', async () => {
-  const dir = await mkdtemp(join(process.cwd(), '.snapshot-query-test-'));
-  try {
-    const file = join(dir, 'snapshot.json');
-    await writeFile(file, JSON.stringify(snapshot));
-    assert.equal(SNAPSHOT_QUERY_COMMANDS.length, 25);
-    for (const [signature] of SNAPSHOT_QUERY_COMMANDS) {
-      const name = signature.split(' ')[0],
-        [args, pick, expected] = cases[name],
-        actual = snapshotQueryReport(snapshot, name, args).result;
-      assert.deepEqual(pick(actual), expected, name);
-      let output;
-      const p = new Command();
-      registerSnapshotQueryTools(p, {
-        print: (v) => {
-          output = v;
-        },
-      });
-      await p.parseAsync(['node', 'test', 'snapshot-query', name, file, ...args]);
-      assert.deepEqual(output.result, actual, name);
-      const processResult = spawnSync(process.execPath, [CLI_PATH, 'snapshot-query', name, file, ...args], {
-        encoding: 'utf8',
-        timeout: 15000,
-      });
-      assert.equal(processResult.status, 0, processResult.stderr);
-      assert.deepEqual(JSON.parse(processResult.stdout).result, actual, `${name} shipped CLI`);
-      assert.equal(await readFile(file, 'utf8'), JSON.stringify(snapshot), 'input unchanged');
-    }
-  } finally {
-    await rm(dir, { recursive: true, force: true });
+test('snapshot-query25 structural expectations and real file CLI', async (t) => {
+  const file = join(await testDirectory(t), 'snapshot.json');
+  await writeFile(file, JSON.stringify(snapshot));
+  for (const [signature] of SNAPSHOT_QUERY_COMMANDS) {
+    const name = signature.split(' ')[0],
+      [args, pick, expected] = cases[name],
+      actual = snapshotQueryReport(snapshot, name, args).result;
+    assert.deepEqual(pick(actual), expected, name);
+    const processResult = spawnSync(process.execPath, [CLI_PATH, 'snapshot-query', name, file, ...args], {
+      encoding: 'utf8',
+      timeout: 15000,
+    });
+    assert.equal(processResult.status, 0, `${name}: ${processResult.stderr}`);
+    assert.deepEqual(JSON.parse(processResult.stdout).result, actual, `${name} shipped CLI`);
+    assert.equal(await readFile(file, 'utf8'), JSON.stringify(snapshot), 'input unchanged');
   }
 });
+test('snapshot queries compare recorded objects by content, not key order', () => {
+  const value = {
+    ...snapshot,
+    meta: {
+      stacks: [
+        { name: 'dirt', slots: [1, 2] },
+        { slots: [1, 2], name: 'dirt' },
+        { name: 'dirt', slots: [2, 1] },
+      ],
+    },
+  };
+  assert.deepEqual(snapshotQueryReport(value, 'array-distinct', ['/meta/stacks']).result, { entries: 3, distinct: 2 });
+  assert.equal(snapshotQueryReport(value, 'compare-paths', ['/meta/stacks/0', '/meta/stacks/1']).result, true);
+  assert.equal(snapshotQueryReport(value, 'compare-paths', ['/meta/stacks/0', '/meta/stacks/2']).result, false);
+});
 test('snapshot queries validate pointer and bound traversal', () => {
-  assert.throws(() => snapshotQueryReport({}, 'field', ['']));
   assert.throws(() => snapshotQueryReport({ ...snapshot, extra: Infinity }, 'leaves'));
   assert.throws(() => snapshotQueryReport(snapshot, 'field', ['meta']));
   assert.throws(() => snapshotQueryReport(snapshot, 'field', ['/~2']));

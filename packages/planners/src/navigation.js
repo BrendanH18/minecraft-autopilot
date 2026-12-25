@@ -1,8 +1,10 @@
 import { headingBetween } from '../../../src/cli-views.js';
+import { differenceFits, fitCeil } from './resource-rounding.js';
 
 const BORDER = 29_999_984;
 const NOTE = 'Straight-line geometry only; terrain, hazards, and portal linking are not checked.';
 const MAX_POINTS = 50;
+export const axes = ['x', 'y', 'z'];
 export function navNumber(value) {
   if (typeof value !== 'number' && (typeof value !== 'string' || value.trim() === ''))
     throw new Error('Use a finite number.');
@@ -13,25 +15,24 @@ export function navNumber(value) {
 export function navPoint(value) {
   const parts = typeof value === 'string' ? value.split(',') : null;
   if (parts?.length !== 3) throw new Error('Use a point as x,y,z.');
-  return bounded(Object.fromEntries(['x', 'y', 'z'].map((axis, i) => [axis, navNumber(parts[i])])));
+  return bounded(Object.fromEntries(axes.map((axis, i) => [axis, navNumber(parts[i])])));
 }
-function bounded(point) {
-  if (
-    ![point.x, point.y, point.z].every(Number.isFinite) ||
-    Math.abs(point.x) > BORDER ||
-    Math.abs(point.z) > BORDER ||
-    point.y < -64 ||
-    point.y > 320
-  ) {
+export function bounded(point) {
+  if (Math.abs(point.x) > BORDER || Math.abs(point.z) > BORDER || point.y < -64 || point.y > 320) {
     throw new Error('Point outside supported world bounds: X/Z ±29,999,984; Y -64 to 320.');
   }
   return point;
 }
-const mapAxes = (point, fn) => Object.fromEntries(['x', 'y', 'z'].map((axis) => [axis, fn(point[axis])]));
-const vector = (from, to) => Object.fromEntries(['x', 'y', 'z'].map((axis) => [axis, to[axis] - from[axis]]));
-const distance = (from, to) => Math.hypot(...Object.values(vector(from, to)));
-function between(from, to, fraction) {
-  return Object.fromEntries(['x', 'y', 'z'].map((axis) => [axis, from[axis] + (to[axis] - from[axis]) * fraction]));
+const mapAxes = (point, fn) => Object.fromEntries(axes.map((axis) => [axis, fn(point[axis])]));
+const vector = (from, to) => Object.fromEntries(axes.map((axis) => [axis, to[axis] - from[axis]]));
+export const distance = (from, to) => Math.hypot(...Object.values(vector(from, to)));
+// A measured distance carries the roundoff of its coordinates, so compare it with
+// a limit at the scale of the points it was measured between.
+export function within(measured, limit, points) {
+  return differenceFits(measured, limit, ...points.flatMap((p) => axes.map((axis) => p[axis])));
+}
+export function between(from, to, fraction) {
+  return Object.fromEntries(axes.map((axis) => [axis, from[axis] + (to[axis] - from[axis]) * fraction]));
 }
 function index(value, scale, axis = 'x') {
   const parsed = navNumber(value);
@@ -41,14 +42,14 @@ function index(value, scale, axis = 'x') {
     throw new Error(`Use an integer index from ${min} to ${max}.`);
   return parsed;
 }
-function route(values) {
+export function route(values) {
   if (values.length < 2 || values.length > MAX_POINTS) throw new Error(`Give 2 to ${MAX_POINTS} route points.`);
   return values.map(navPoint);
 }
-function cuboid(points) {
+export function cuboid(points) {
   return {
-    min: Object.fromEntries(['x', 'y', 'z'].map((axis) => [axis, Math.min(...points.map((p) => p[axis]))])),
-    max: Object.fromEntries(['x', 'y', 'z'].map((axis) => [axis, Math.max(...points.map((p) => p[axis]))])),
+    min: Object.fromEntries(axes.map((axis) => [axis, Math.min(...points.map((p) => p[axis]))])),
+    max: Object.fromEntries(axes.map((axis) => [axis, Math.max(...points.map((p) => p[axis]))])),
   };
 }
 
@@ -115,8 +116,8 @@ export function navigationCalculation(name, ...args) {
     }
     case 'offset': {
       const p = point();
-      const d = Object.fromEntries(['x', 'y', 'z'].map((axis, i) => [axis, navNumber(args[i + 1])]));
-      return { point: bounded(Object.fromEntries(['x', 'y', 'z'].map((axis) => [axis, p[axis] + d[axis]]))) };
+      const d = Object.fromEntries(axes.map((axis, i) => [axis, navNumber(args[i + 1])]));
+      return { point: bounded(Object.fromEntries(axes.map((axis) => [axis, p[axis] + d[axis]]))) };
     }
     case 'interpolate': {
       const [from, to] = pair(),
@@ -164,7 +165,11 @@ export function navigationCalculation(name, ...args) {
       const [from, to] = pair();
       const spacing = navNumber(args[2]);
       if (spacing <= 0) throw new Error('Spacing must be positive.');
-      const count = Math.max(1, Math.ceil(distance(from, to) / spacing));
+      const length = distance(from, to),
+        count = Math.max(
+          1,
+          fitCeil(length / spacing, (n) => within(length, n * spacing, [from, to])),
+        );
       if (count > 999) throw new Error('Sampling is limited to 1000 points; increase spacing.');
       return { points: Array.from({ length: count + 1 }, (_, i) => between(from, to, i / count)), note: NOTE };
     }
@@ -175,7 +180,7 @@ export function navigationCalculation(name, ...args) {
       return {
         ...box,
         point: p,
-        contains: ['x', 'y', 'z'].every((axis) => p[axis] >= box.min[axis] && p[axis] <= box.max[axis]),
+        contains: axes.every((axis) => p[axis] >= box.min[axis] && p[axis] <= box.max[axis]),
       };
     }
     case 'nearest': {
@@ -233,5 +238,4 @@ export function registerNavigation(program, { print }) {
       print(navigationCalculation(name, ...(args[0] === '<points...>' ? raw[0] : raw)));
     });
   }
-  return group;
 }

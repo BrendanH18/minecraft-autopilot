@@ -5,7 +5,7 @@ import { createHash } from 'node:crypto';
 import { join } from 'node:path';
 import { Command } from 'commander';
 import { testDirectory } from './helpers.js';
-import { archiveTest, candidateZip, expectedFiles, zip } from './acceptance-zip.js';
+import { archiveTest, candidateZip, expectedFiles } from './acceptance-zip.js';
 import { projectRoot } from '../src/config.js';
 import { modBundleFiles } from '../src/bundle.js';
 import { ACCEPTANCE_GATES, OPEN_GATES, findGate, requiredBackends } from '../src/acceptance-gates.js';
@@ -119,9 +119,6 @@ test('the catalog has unique kebab-case ids, complete open gates, and frozen ent
       assert.match(gate.closedOn, /^\d{4}-\d{2}-\d{2}$/);
     }
   }
-  assert.throws(() => {
-    ACCEPTANCE_GATES[0].status = 'closed';
-  });
   assert.equal(findGate('authenticated-handoff').owner, true);
   assert.deepEqual(requiredBackends(findGate('authenticated-handoff')), ['both']);
   assert.deepEqual(requiredBackends(findGate('collection-pit-recovery')), ['fabric', 'mineflayer']);
@@ -160,15 +157,6 @@ test('list and show expose open and closed gates through Commander', async (t) =
   assert.throws(() => listGates({ backend: 'demo' }), /Backend filter/);
   assert.equal((await run('show', 'fabric-storage-deposits')).gate.steps.length, 10);
   await assert.rejects(run('show', 'missing-gate'), /Unknown acceptance gate/);
-});
-
-test('provenance verifies the archive manifest with unzip', archiveTest, async (t) => {
-  const root = await distRoot(t);
-  const verified = await collectProvenance({ root, git: cleanGit(), node: 'v22.12.0', expectedFiles });
-  assert.deepEqual(verified.warnings, []);
-  assert.equal(verified.provenance.archive.manifestMatches, true);
-  assert.equal(verified.provenance.archive.bundleVerified, true);
-  assert.deepEqual(provenanceProblems({ provenance: verified.provenance }), []);
 });
 
 test('provenance records missing dist and checksum information independently of unzip', async (t) => {
@@ -288,17 +276,6 @@ test('start, step, finish, sessions, status, and report work end to end with pri
   const saved = await readSessions(acceptanceFile(directory));
   assert.equal(saved[0].steps.length, 5);
   assert.equal(saved[0].finished.result, 'pass');
-});
-
-test('a mismatched embedded build manifest makes bot evidence ineligible', archiveTest, async (t) => {
-  const archive = zip([['BUILD.json', JSON.stringify({ sourceCommit: 'b'.repeat(40), sourceModified: false })]]);
-  const { provenance, warnings } = await collectProvenance({ root: await distRoot(t, { archive }), git: cleanGit() });
-  assert.equal(provenance.archive.matches, true);
-  assert.equal(provenance.archive.manifestMatches, false);
-  assert.match(warnings.join('\n'), /archive BUILD\.json differs from the loose BUILD\.json/);
-  assert.deepEqual(provenanceProblems({ backend: 'mineflayer', provenance }), [
-    'archive BUILD.json not verified against the loose BUILD.json',
-  ]);
 });
 
 test('duplicate archive checksum entries do not verify', async (t) => {

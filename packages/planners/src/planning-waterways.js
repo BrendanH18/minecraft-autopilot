@@ -1,7 +1,5 @@
-import { compensatedAdder, demand, same, sum } from './offline-kit.js';
-import { budgetFits, wholeCeil, wholeFloor } from './resource-rounding.js';
-
-const command = (signature, types, description, run) => ({ signature, types, description, run });
+import { command, compensatedAdder, demand, same, sum } from './offline-kit.js';
+import { budgetFits, fitCeil, wholeCeil, wholeFloor } from './resource-rounding.js';
 
 function sectionGrid(length, width, sectionLength, sectionWidth) {
   const columns = Math.ceil(length / sectionLength);
@@ -363,7 +361,7 @@ function materialBudget(target, stock, loss, reserve) {
   const gap = Math.max(0, target + reserve - stock);
   if (gap === 0) return 0;
   if (loss === 1) return null;
-  return wholeCeil(gap / (1 - loss));
+  return fitCeil(gap / (1 - loss), (n) => budgetFits(gap + n * loss, n));
 }
 
 function patchWindow(lengths, width, rate, setup, window) {

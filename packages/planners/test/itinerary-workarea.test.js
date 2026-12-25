@@ -1,10 +1,12 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { execFile } from 'node:child_process';
-import { promisify } from 'node:util';
-import { ITINERARY_COMMANDS, itineraryCalculation as itinerary } from '../src/itinerary-tools.js';
-import { WORKAREA_COMMANDS, workareaCalculation as area } from '../src/workarea-tools.js';
-import { CLI_PATH } from './cli-path.js';
+import { Command } from 'commander';
+import {
+  ITINERARY_COMMANDS,
+  itineraryCalculation as itinerary,
+  registerItineraryTools,
+} from '../src/itinerary-tools.js';
+import { WORKAREA_COMMANDS, workareaCalculation as area, registerWorkareaTools } from '../src/workarea-tools.js';
 
 const route = ['0,64,0', '3,64,0', '3,68,0'];
 const p = (x, y, z) => ({ x, y, z });
@@ -292,16 +294,23 @@ const areaExpected = {
   },
 };
 
-test('all 50 route and area behaviors have independently calculated results', () => {
-  assert.equal(ITINERARY_COMMANDS.length, 25);
-  assert.equal(WORKAREA_COMMANDS.length, 25);
-  for (const [signature] of ITINERARY_COMMANDS) {
-    const name = signature.split(' ')[0];
-    routeExpected[name](itinerary(name, [...routeArgs[name], ...route]));
-  }
-  for (const [signature] of WORKAREA_COMMANDS) {
-    const name = signature.split(' ')[0];
-    areaExpected[name](area(name, [...corners, ...areaArgs[name]]));
+test('all 50 itinerary and workarea commands report independently calculated results', async () => {
+  const program = new Command().exitOverride();
+  let report;
+  const context = { print: (value) => (report = value) };
+  registerItineraryTools(program, context);
+  registerWorkareaTools(program, context);
+  for (const [group, commands, argsFor, expected] of [
+    ['itinerary', ITINERARY_COMMANDS, (name) => [...routeArgs[name], ...route], routeExpected],
+    ['workarea', WORKAREA_COMMANDS, (name) => [...corners, ...areaArgs[name]], areaExpected],
+  ]) {
+    assert.equal(commands.length, 25);
+    for (const [signature] of commands) {
+      const name = signature.split(' ')[0];
+      report = undefined;
+      await program.parseAsync([group, name, '--', ...argsFor(name)], { from: 'user' });
+      expected[name](report);
+    }
   }
 });
 
@@ -382,31 +391,4 @@ test('large overlapping cell areas preserve exact safe union counts', () => {
   assert.equal(ratio.union, expected);
   assert.equal(ratio.secondCovered, 1);
   assert.equal(ratio.intersectionOverUnion, union.second / expected);
-});
-
-const exec = promisify(execFile);
-test('all 50 itinerary and workarea commands dispatch through real CLI processes offline', {
-  timeout: 180000,
-}, async () => {
-  for (const [group, commands, fixtures, fixed, expected] of [
-    ['itinerary', ITINERARY_COMMANDS, routeArgs, route, routeExpected],
-    ['workarea', WORKAREA_COMMANDS, areaArgs, corners, areaExpected],
-  ]) {
-    for (const [signature] of commands) {
-      const name = signature.split(' ')[0],
-        args = group === 'itinerary' ? [...fixtures[name], ...fixed] : [...fixed, ...fixtures[name]];
-      const { stdout, stderr } = await exec(process.execPath, [
-        CLI_PATH,
-        '--bridge',
-        '/missing-bridge.json',
-        '--json',
-        group,
-        name,
-        '--',
-        ...args,
-      ]);
-      assert.equal(stderr, '', `${group} ${name}`);
-      expected[name](JSON.parse(stdout));
-    }
-  }
 });

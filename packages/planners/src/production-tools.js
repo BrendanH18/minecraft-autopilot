@@ -1,4 +1,4 @@
-import { wholeFloor, wholeCeil } from './resource-rounding.js';
+import { wholeFloor, wholeCeil, budgetFits } from './resource-rounding.js';
 import { checked, demand, read, same, sum } from './resource-inputs.js';
 // Pure offline calculations. All quantities and rates are supplied by the caller.
 
@@ -210,7 +210,7 @@ export function productionCalculation(command, args = []) {
     case 'utilization': {
       const [a, b, c, d] = values;
       const capacity = (b * d * 60) / c;
-      result = { capacityPerMinute: capacity, utilization: a / capacity, overloaded: a > capacity };
+      result = { capacityPerMinute: capacity, utilization: a / capacity, overloaded: !budgetFits(a, capacity) };
       break;
     }
     case 'parallel-lines': {

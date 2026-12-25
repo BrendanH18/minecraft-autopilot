@@ -10,7 +10,7 @@ For features, explain the gameplay task, target backend, and behavior during han
 
 ## Setup and changes
 
-Follow [DEVELOPMENT.md](docs/DEVELOPMENT.md#setup-from-a-fresh-clone). Node.js 22+ is required; mod builds need a full Java 21 JDK. Downloads are explicit and ordinary builds use the local cache.
+Follow [DEVELOPMENT.md](docs/DEVELOPMENT.md#setup-from-a-fresh-clone). Node.js 22.12+ is required; mod builds need a full Java 21 JDK. Downloads are explicit and ordinary builds use the local cache.
 
 Keep dependencies, runtime files, and development worlds in ignored project directories. Do not install global packages, create startup services, or leave bridges/games/test servers running after tests. Keep credentials out of Git.
 

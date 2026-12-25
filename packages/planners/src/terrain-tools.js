@@ -1,30 +1,18 @@
 import { playerPosition, uniqueContainers, itemName } from '../../../src/cli-views.js';
-import { navNumber, navPoint } from './navigation.js';
+import { axes, distance, navPoint } from './navigation.js';
+import { projection } from './geometry-tools.js';
+import { ledgerNumber } from './ledger-tools.js';
+import { registerCommandTable } from './command-table.js';
 
-const axes = ['x', 'y', 'z'];
 const located = (p) => p && axes.every((axis) => Number.isFinite(p[axis]));
-const distance = (a, b) => Math.hypot(...axes.map((axis) => a[axis] - b[axis]));
 const key = (p) => axes.map((axis) => p[axis]).join(',');
 const block = (p) => Object.fromEntries(axes.map((axis) => [axis, Math.floor(p[axis])]));
 const note =
   'Partial observation only: missing entries do not prove absence, exposed faces, connectivity of the world, or safety. Distances and corridors are geometry, not paths. Container contents are last observed.';
-function bounded(value, minimum = 0, maximum = 60_000_000) {
-  const n = navNumber(value);
-  if (n < minimum || n > maximum) throw new Error(`Use a number from ${minimum} to ${maximum}.`);
-  return n;
-}
+const bounded = (value, minimum = 0, maximum = 60_000_000) => ledgerNumber(value, minimum, maximum);
 function axis(value) {
   if (!axes.includes(value)) throw new Error('Axis must be x, y, or z.');
   return value;
-}
-function projection(p, a, b) {
-  const delta = axes.map((k) => b[k] - a[k]);
-  const lengthSquared = delta.reduce((sum, n) => sum + n * n, 0);
-  const fraction = lengthSquared
-    ? Math.max(0, Math.min(1, axes.reduce((sum, k, i) => sum + (p[k] - a[k]) * delta[i], 0) / lengthSquared))
-    : 0;
-  const point = Object.fromEntries(axes.map((k, i) => [k, a[k] + fraction * delta[i]]));
-  return { point, fraction, distance: distance(p, point) };
 }
 const descriptions = {
   cylinder: [
@@ -96,7 +84,7 @@ export function terrainReport(state, command, args = []) {
           to,
           width,
           entries: entries
-            .map((p) => ({ ...p, segmentDistance: projection(p, from, to).distance }))
+            .map((p) => ({ ...p, segmentDistance: projection(from, to, p).distance }))
             .filter((p) => p.segmentDistance <= width)
             .sort((a, b) => a.segmentDistance - b.segmentDistance),
         });
@@ -143,7 +131,7 @@ export function terrainReport(state, command, args = []) {
       case 'projection': {
         const from = navPoint(args[0]),
           to = navPoint(args[1]);
-        return result({ from, to, entries: entries.map((p) => ({ ...p, projection: projection(p, from, to) })) });
+        return result({ from, to, entries: entries.map((p) => ({ ...p, projection: projection(from, to, p) })) });
       }
     }
   }
@@ -253,12 +241,6 @@ export function registerTerrainTools(program, { view }) {
   const group = program
     .command('terrain')
     .description('Read-only analysis of partial observed positions; points use x,y,z.');
-  for (const [signature, description] of TERRAIN_COMMANDS) {
-    const [name, ...args] = signature.split(' ');
-    group
-      .command(signature)
-      .description(description)
-      .action((...values) => view((state) => terrainReport(state, name, values.slice(0, args.length))));
-  }
+  registerCommandTable(group, TERRAIN_COMMANDS, (name, args) => view((state) => terrainReport(state, name, args)));
   return group;
 }

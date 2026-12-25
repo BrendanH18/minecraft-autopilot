@@ -1,10 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { execFile } from 'node:child_process';
-import { promisify } from 'node:util';
 import { readFile, stat, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import { projectRoot } from '../src/config.js';
 import {
   summaryView,
   jobView,
@@ -21,9 +18,7 @@ import {
   uniqueContainers,
 } from '../src/cli-views.js';
 import { DemoDriver } from '../src/demo-driver.js';
-import { Harness } from '../src/harness.js';
-import { startBridge } from '../src/bridge-server.js';
-import { testDirectory } from './helpers.js';
+import { demoBridge } from './cli-fixture.js';
 
 const demoState = () => ({ protocol: 1, ...new DemoDriver().observe(), mode: 'manual', stopping: false, job: null });
 
@@ -219,24 +214,14 @@ test('snapshots strip control and secrets; compare reports deltas and rejects in
   assert.deepEqual(compareView(saved, demoState()).inventory, []);
   assert.throws(() => parseSnapshot('{'), /not valid JSON/);
   assert.throws(() => parseSnapshot('{"savedAt":"yesterday"}'), /not a valid mc-agent snapshot \(savedAt/);
-  assert.throws(() => compareView({ savedAt: snapshot.savedAt, player: {} }, now), /player\.position/);
+  assert.throws(() => parseSnapshot(JSON.stringify({ savedAt: snapshot.savedAt, player: {} })), /player\.position/);
   assert.throws(() => snapshotView({ connected: false }), /Enter a world/);
 });
 
 test('all ten observation commands run against the real demo bridge and preserve another lease', {
   timeout: 60_000,
 }, async (t) => {
-  const directory = await testDirectory(t, 'cli-observation-');
-  const driver = new DemoDriver();
-  const harness = new Harness(driver, { leaseMs: 60_000 });
-  const discoveryPath = join(directory, 'bridge.json');
-  const bridge = await startBridge(harness, { discoveryPath });
-  t.after(() => bridge.close());
-  const exec = (...args) =>
-    promisify(execFile)(process.execPath, [join(projectRoot, 'src/cli.js'), '--bridge', discoveryPath, ...args], {
-      timeout: 10_000,
-    });
-  const run = async (...args) => JSON.parse((await exec(...args)).stdout);
+  const { directory, driver, harness, exec, read: run } = await demoBridge(t, { leaseMs: 60_000 });
   const owner = '01234567-0123-4123-8123-0123456789ab';
   harness.acquire(owner);
   driver.chest.items = [{ name: 'minecraft:oak_log', count: 5 }];

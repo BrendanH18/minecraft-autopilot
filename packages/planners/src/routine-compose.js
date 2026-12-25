@@ -1,20 +1,13 @@
 import { actionSchema } from '../../../src/protocol.js';
-import { loadRoutine, parseRoutine, MAX_ROUTINE_STEPS } from '../../../src/routine.js';
+import { loadRoutine, parseRoutine } from '../../../src/routine.js';
 import { navPoint, navNumber } from './navigation.js';
 import { itemName } from '../../../src/cli-views.js';
-import { COLLECTIBLE_BLOCKS } from '../../../src/objective.js';
+import { COLLECTIBLE_BLOCKS } from '../../../src/recipes.js';
 
 const AXES = ['x', 'y', 'z'];
 const TYPES = new Set(actionSchema.options.map((schema) => schema.shape.type.value));
 const validate = (actions) => parseRoutine(JSON.stringify(actions));
-function length(value) {
-  if (!Number.isSafeInteger(value) || value < 1 || value > MAX_ROUTINE_STEPS)
-    throw new Error('The composed routine must contain 1 to 100 actions.');
-}
-const output = (actions) => {
-  length(actions.length);
-  return { actions: validate(actions) };
-};
+const output = (actions) => ({ actions: validate(actions) });
 function integer(value, min, max) {
   const n = navNumber(value);
   if (!Number.isSafeInteger(n) || n < min || n > max) throw new Error(`Expected an integer from ${min} to ${max}.`);
@@ -48,7 +41,6 @@ export function composeRoutine(input, command, ...args) {
     case 'replace-range': {
       const [first, end] = range(actions, args[0], args[1]),
         other = validate(args[2]);
-      length(actions.length - (end - first) + other.length);
       return output([...actions.slice(0, first), ...other, ...actions.slice(end)]);
     }
     case 'reverse-range': {
@@ -58,7 +50,6 @@ export function composeRoutine(input, command, ...args) {
     case 'repeat-range': {
       const [first, end] = range(actions, args[0], args[1]),
         times = integer(args[2], 1, 100);
-      length(actions.length + (end - first) * (times - 1));
       return output([
         ...actions.slice(0, first),
         ...Array.from({ length: times }, () => actions.slice(first, end)).flat(),
@@ -88,7 +79,6 @@ export function composeRoutine(input, command, ...args) {
       const other = validate(args[0]),
         size = integer(args[1], 1, 100),
         merged = [];
-      length(actions.length + other.length);
       for (let i = 0; i < Math.max(actions.length, other.length); i += size)
         merged.push(...actions.slice(i, i + size), ...other.slice(i, i + size));
       return output(merged);
@@ -96,16 +86,13 @@ export function composeRoutine(input, command, ...args) {
     case 'cycle-insert': {
       const other = validate(args[0]),
         every = integer(args[1], 1, 100);
-      length(actions.length + Math.floor(actions.length / every) * other.length);
       return output(actions.flatMap((a, i) => ((i + 1) % every === 0 ? [a, ...other] : [a])));
     }
     case 'before-type':
     case 'after-type':
     case 'replace-type': {
       const target = type(args[0]),
-        other = validate(args[1]),
-        matches = actions.filter((a) => a.type === target).length;
-      length(actions.length + matches * (other.length - (command === 'replace-type' ? 1 : 0)));
+        other = validate(args[1]);
       return output(
         actions.flatMap((a) =>
           a.type !== target
@@ -187,18 +174,15 @@ export function composeRoutine(input, command, ...args) {
     case 'waypoint-waits': {
       const seconds = numeric(args[0], 1, 3600),
         route = points(args.slice(1));
-      length(actions.length + 2 * route.length);
       return output([...actions, ...route.flatMap((p) => [go(p), { type: 'wait', seconds }])]);
     }
     case 'round-trip': {
       const route = points(args, 2);
-      length(actions.length + 2 * route.length - 1);
       return output([...actions, ...route.map(go), ...route.slice(0, -1).reverse().map(go)]);
     }
     case 'patrol': {
       const laps = integer(args[0], 1, 100),
         route = points(args.slice(1), 2);
-      length(actions.length + 1 + laps * route.length);
       return output([
         ...actions,
         go(route[0]),
@@ -211,7 +195,6 @@ export function composeRoutine(input, command, ...args) {
     }
     case 'storage-round': {
       const route = points(args);
-      length(actions.length + 2 * route.length);
       return output([...actions, ...route.flatMap((p) => [go(p), { type: 'inspect_storage' }])]);
     }
     case 'gather-store': {
@@ -222,8 +205,6 @@ export function composeRoutine(input, command, ...args) {
         depot = navPoint(args[4]);
       if (!COLLECTIBLE_BLOCKS.includes(block.replace(/^minecraft:/, '')))
         throw new Error(`Supported collection targets: ${COLLECTIBLE_BLOCKS.join(', ')}.`);
-      const trips = Math.ceil(count / batch);
-      length(actions.length + trips * 5);
       const appended = [];
       for (let left = count; left > 0; left -= batch) {
         const amount = Math.min(left, batch);

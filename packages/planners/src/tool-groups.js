@@ -1,7 +1,7 @@
 // Read-only and offline tool groups that the core commands (observe, stop, mcp, actions) never need.
 // The core CLI loads this package only when the command isn't a core one, so takeover commands start quickly.
 // Order matters: it is the order the commands appear in `mc-agent --help`.
-export const TOOL_GROUPS = [
+const TOOL_GROUPS = [
   ['./supplies.js', 'registerSupplies'],
   ['./survey.js', 'registerSurvey'],
   ['./navigation.js', 'registerNavigation'],
@@ -46,23 +46,12 @@ export const TOOL_GROUPS = [
   ['./routine-metrics-tools.js', 'registerRoutineMetricsTools'],
   ['./event-query-tools.js', 'registerEventQueryTools'],
   ['./snapshot-query-tools.js', 'registerSnapshotQueryTools'],
-  ['./dyeplan-tools.js', 'registerDyeplanTools'],
-  ['./stonecut-tools.js', 'registerStonecutTools'],
-  ['./smeltplan-tools.js', 'registerSmeltplanTools'],
-  ['./redstoneplan-tools.js', 'registerRedstoneplanTools'],
-  ['./woodplan-tools.js', 'registerWoodplanTools'],
-  ['./provisionsplan-tools.js', 'registerProvisionsplanTools'],
-  ['./ornamentplan-tools.js', 'registerOrnamentplanTools'],
-  ['./utilityplan-tools.js', 'registerUtilityplanTools'],
+  ['./recipe-groups.js', 'registerRecipeGroups'],
   ['./material-plan-tools.js', 'registerMaterialPlanTools'],
 ];
 
 // context holds the CLI helpers the groups use: { view, print }.
 export async function registerToolGroups(program, context) {
   const modules = await Promise.all(TOOL_GROUPS.map(([specifier]) => import(specifier)));
-  TOOL_GROUPS.forEach(([specifier, name], index) => {
-    const register = modules[index][name];
-    if (typeof register !== 'function') throw new Error(`${specifier} does not export ${name}.`);
-    register(program, context);
-  });
+  TOOL_GROUPS.forEach(([, name], index) => modules[index][name](program, context));
 }

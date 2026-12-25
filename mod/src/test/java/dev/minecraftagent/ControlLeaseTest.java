@@ -9,7 +9,7 @@ import org.junit.jupiter.api.Test;
 class ControlLeaseTest {
     @Test
     void anotherControllerCannotStealALiveLease() {
-        ControlLease lease = new ControlLease();
+        ControlLease lease = new ControlLease(System::nanoTime, () -> "F8");
         String owner = UUID.randomUUID().toString();
         lease.acquire(owner);
         assertThrows(
@@ -22,9 +22,20 @@ class ControlLeaseTest {
     }
 
     @Test
+    void theNoticesNameTheBoundTakeoverKey() {
+        ControlLease lease = new ControlLease(System::nanoTime, () -> "R");
+        assertEquals("Minecraft Agent has control. Press R to take it back.", lease.notice());
+        lease.acquire(UUID.randomUUID().toString());
+        var refused = assertThrows(
+                IllegalStateException.class,
+                () -> lease.acquire(UUID.randomUUID().toString()));
+        assertEquals("Another agent owns control. Stop it or press R first.", refused.getMessage());
+    }
+
+    @Test
     void heartbeatExtendsExpiryAndExpiredCommandsAreRejected() {
         AtomicLong clock = new AtomicLong();
-        ControlLease lease = new ControlLease(clock::get);
+        ControlLease lease = new ControlLease(clock::get, () -> "F8");
         String owner = UUID.randomUUID().toString();
         lease.acquire(owner);
         clock.set(7_000_000_000L);
@@ -38,7 +49,7 @@ class ControlLeaseTest {
 
     @Test
     void releasePreventsDelayedHeartbeatFromResumingControl() {
-        ControlLease lease = new ControlLease();
+        ControlLease lease = new ControlLease(System::nanoTime, () -> "F8");
         String owner = UUID.randomUUID().toString();
         lease.acquire(owner);
         lease.release();

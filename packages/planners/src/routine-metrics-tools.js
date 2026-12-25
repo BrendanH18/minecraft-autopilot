@@ -22,7 +22,7 @@ const metricSpecs = [
   [
     'collection-pressure',
     '',
-    'Maximum prefix collect minus explicit deposit balance; deposit-all makes subsequent balance unknown.',
+    'Maximum prefix balance of collected, withdrawn, crafted, and smelted items minus explicit deposits and the blocks builds use; a deposit-all or withdraw-all makes subsequent balance unknown.',
   ],
   ['wait-spacing', '', 'Number of intervening steps between waits.'],
   ['inspection-spacing', '', 'Number of intervening steps between storage inspections.'],

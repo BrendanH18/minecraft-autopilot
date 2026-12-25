@@ -2,9 +2,9 @@ import { isDeepStrictEqual } from 'node:util';
 import { createHash } from 'node:crypto';
 import { heldCount, overlapsPlayer } from './building.js';
 import { assertPlayable, normalizeAction } from './protocol.js';
-import { RECIPES, planCraft, craftsFor } from './recipes.js';
+import { RECIPES, planCraft, craftsFor, short } from './recipes.js';
 import { SMELTS, MAX_SMELT_COUNT, fuelFor, planSmelt } from './smelting.js';
-import { blockOf, point, region, taskArea, taskBatch, smeltingStock } from './task-area.js';
+import { blockOf, distance, point, region, taskArea, taskBatch, smeltingStock } from './task-area.js';
 
 const oak = 'minecraft:oak_log';
 const stone = 'minecraft:cobblestone';
@@ -88,9 +88,8 @@ export function shedAt(at) {
   return { walls, clear, floor };
 }
 
-const sum = (inventory, items) => items.reduce((n, item) => n + heldCount(inventory, item), 0);
-const short = (name) => name.replace(/^minecraft:/, '');
-const SAFE_FOOD = new Set([
+/** Food the server bot eats by itself; the task checks count on it for automatic meals. */
+export const SAFE_FOOD = new Set([
   'bread',
   'apple',
   'golden_carrot',
@@ -230,9 +229,7 @@ export function planTask(goal, options, state) {
     stock.push({ name: item, count: n });
     add(`Withdraw ${n} ${short(item)}`, { type: 'withdraw', item, count: n });
   }
-  function available(names) {
-    return sum(inventory, names) - names.reduce((n, item) => n + (reserve[item] ?? 0), 0);
-  }
+  const available = (item) => heldCount(inventory, item) - (reserve[item] ?? 0);
   if (kind === 'gather') {
     storage();
     gather(count);
@@ -243,12 +240,12 @@ export function planTask(goal, options, state) {
     const missing = tools.filter((name) => !heldCount(inventory, name));
     if (missing.length) station('crafting table');
     const need = missing.reduce((n, name) => n + RECIPES[name].ingredients[0].count, 0);
-    supply(stone, need - available([stone]));
-    const sticks = missing.length * 2 - available([stick]);
+    supply(stone, need - available(stone));
+    const sticks = missing.length * 2 - available(stick);
     if (sticks > 0) {
-      const boards = craftsFor(RECIPES[stick], sticks) * 2 - available([planks]);
+      const boards = craftsFor(RECIPES[stick], sticks) * 2 - available(planks);
       if (boards > 0) {
-        supply(oak, craftsFor(RECIPES[planks], boards) - available([oak]));
+        supply(oak, craftsFor(RECIPES[planks], boards) - available(oak));
         add('Turn oak logs into planks', { type: 'craft', item: planks, count: boards });
       }
       add('Craft sticks', { type: 'craft', item: stick, count: sticks });
@@ -256,14 +253,14 @@ export function planTask(goal, options, state) {
     for (const item of missing) add(`Craft a ${short(item)}`, { type: 'craft', item, count: 1 });
   } else if (kind === 'charcoal') {
     station('furnace');
-    supply(oak, count - available([oak]));
+    supply(oak, count - available(oak));
     const batch = planSmelt(SMELTS[charcoal], count, smeltingStock(inventory, reserve));
     if (!batch.ok) {
       if (!options.storage && options.plot) {
-        const needed = fuelFor(count, 300) - available([planks]);
-        supply(oak, craftsFor(RECIPES[planks], needed) + count - available([oak]));
+        const needed = fuelFor(count, 300) - available(planks);
+        supply(oak, craftsFor(RECIPES[planks], needed) + count - available(oak));
         if (needed > 0) add('Craft oak planks for fuel', { type: 'craft', item: planks, count: needed });
-      } else supply('minecraft:coal', fuelFor(count, 1600) - available(['minecraft:coal']));
+      } else supply('minecraft:coal', fuelFor(count, 1600) - available('minecraft:coal'));
     }
     add(`Smelt ${count} charcoal in the selected furnace`, { type: 'smelt', item: charcoal, count });
     criteria.smelt = { item: charcoal, count };
@@ -280,7 +277,7 @@ export function planTask(goal, options, state) {
     )
       throw new Error('Keep the entire shed clear of your saved home and player.');
     area.build = walls;
-    supply(stone, walls.length - available([stone]));
+    supply(stone, walls.length - available(stone));
     add(`Place ${walls.length} cobblestone for a 4×4 shed, doorway north`, {
       type: 'build',
       block: stone,
@@ -308,13 +305,7 @@ export function planTask(goal, options, state) {
     action: normalizeAction({ type: 'home' }),
     cost: [],
   });
-  if (
-    area.storage &&
-    (area.build ||
-      (area.station &&
-        Math.hypot(area.station.x - area.storage.x, area.station.y - area.storage.y, area.station.z - area.storage.z) >
-          9))
-  ) {
+  if (area.storage && (area.build || (area.station && distance(area.station, area.storage) > 9))) {
     const site = (type) => ['craft', 'smelt', 'build'].includes(type);
     const first = steps.findIndex((step) => site(step.action.type));
     steps.splice(first, 0, homeStep());

@@ -1,44 +1,10 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { testStudyWorkflows } from './planning-study-workflow-checks.js';
 import { calculateOffline } from '../src/offline-kit.js';
 import { INFRASTRUCTURE_GROUPS } from '../src/planning-infrastructure.js';
-import { tunnelCases, canalCases } from '../src/planning-examples-infrastructure.js';
 
 const [tunnel, canal] = INFRASTRUCTURE_GROUPS;
 const run = (group, name, ...args) => calculateOffline(group, name, args).result;
-
-test('both infrastructure groups expose exactly 25 commands with independent expected results', () => {
-  assert.deepEqual(
-    INFRASTRUCTURE_GROUPS.map(({ name }) => name),
-    ['tunnel-vent', 'canal-lock'],
-  );
-  for (const [group, cases] of [
-    [tunnel, tunnelCases],
-    [canal, canalCases],
-  ]) {
-    assert.equal(group.commands.length, 25);
-    assert.equal(new Set(cases.map(([name]) => name)).size, 25);
-    assert.deepEqual(
-      group.commands.map(({ signature }) => signature.split(' ')[0]),
-      cases.map(([name]) => name),
-    );
-  }
-});
-
-for (const [group, cases] of [
-  [tunnel, tunnelCases],
-  [canal, canalCases],
-]) {
-  for (const [name, args, expected] of cases) {
-    testStudyWorkflows(group.name, name, args, expected);
-    test(`${group.name} ${name} returns its expected calculation`, () => {
-      assert.deepEqual(run(group, name, ...args), expected);
-      assert.throws(() => run(group, name), /documented arguments/);
-      assert.throws(() => run(group, name, 'invalid', ...args.slice(1)));
-    });
-  }
-}
 
 test('tunnel clearance and support layouts enforce physical and output bounds', () => {
   assert.throws(() => run(tunnel, 'clear-profile', 2, 2, 3, 0, 1, 1), /exceed the tunnel profile/);

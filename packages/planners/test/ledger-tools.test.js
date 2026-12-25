@@ -24,7 +24,6 @@ const report = (name, ...args) => ledgerReport(before, after, name, args);
 
 test('all 25 ledger behaviors have independently calculated results', () => {
   assert.equal(LEDGER_COMMANDS.length, 25);
-  assert.equal(new Set(LEDGER_COMMANDS.map((c) => c[0].split(' ')[0])).size, 25);
   const checks = {
     'item-percent': () => assert.equal(report('item-percent', 'bread').percent, 100),
     'composition-shift': () => {

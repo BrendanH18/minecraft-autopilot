@@ -14,7 +14,7 @@ prints the same note after Commander's error.
 
 ## Contents
 
-- `src/index.js`: the entry point. It exports `TOOL_GROUPS`,
+- `src/index.js`: the entry point. It exports
   `registerToolGroups(program, { view, print })` and
   `registerPlanners(program, { print })`.
 - `src/tool-groups.js` and the modules it lists: 52 command groups of 25
@@ -27,7 +27,9 @@ prints the same note after Commander's error.
   is still unknown after the tool groups, so root help and unknown-command
   suggestions see the whole command tree.
 - `docs/`: a reference page per group and per planner family. The
-  [improvement inventory](../../docs/IMPROVEMENTS.md) indexes them.
+  [improvement inventory](../../docs/IMPROVEMENTS.md) indexes them. They write
+  `mc-agent` for the CLI; from the repository root, run `npm start --` instead,
+  or `npm start --silent --` when redirecting output to a file.
 - `test/`: the package's tests.
 
 ## Depending on the core
@@ -50,9 +52,5 @@ npm test                         # from packages/planners
 node --test packages/planners/test/<name>.test.js
 ```
 
-The required `planners` check covers every `planner-tests` job. Each job
-installs only this workspace and its dependencies with
-`sfw npm ci --prefer-offline --workspace @minecraft-autopilot/planners`.
-The core test jobs and demo remove this package's link first. See
-[Continuous integration](../../docs/DEVELOPMENT.md#continuous-integration)
-to repeat one test group.
+See [Continuous integration](../../docs/DEVELOPMENT.md#continuous-integration)
+for the `planners` check and how to repeat one shard.

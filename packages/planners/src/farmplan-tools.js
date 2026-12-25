@@ -1,5 +1,5 @@
-import { wholeFloor, wholeCeil } from './resource-rounding.js';
-import { checked, demand, read, same, sum } from './resource-inputs.js';
+import { wholeFloor, wholeCeil, budgetFits, difference, excess, fitCeil } from './resource-rounding.js';
+import { apportion, checked, demand, read, same, sum } from './resource-inputs.js';
 // Pure offline calculations. All quantities and rates are supplied by the caller.
 
 const NOTE =
@@ -165,7 +165,7 @@ export function farmplanCalculation(command, args = []) {
       const [a, b, c] = values;
       const perCycle = b * c,
         cycles = wholeCeil(a / perCycle);
-      result = { perCycle, cycles, expectedSurplus: Math.max(0, cycles * perCycle - a) };
+      result = { perCycle, cycles, expectedSurplus: excess(cycles * perCycle, a) };
       break;
     }
     case 'growth-schedule': {
@@ -220,7 +220,7 @@ export function farmplanCalculation(command, args = []) {
     case 'loss-buffer': {
       const [a, b, c] = values;
       demand(b < 1, 'Total loss cannot meet a positive target.');
-      result = { plants: wholeCeil(a / ((1 - b) * c)) };
+      result = { plants: fitCeil(a / ((1 - b) * c), (n) => budgetFits(a + n * c * b, n * c)) };
       break;
     }
     case 'rotation': {
@@ -243,7 +243,7 @@ export function farmplanCalculation(command, args = []) {
     }
     case 'consumption-balance': {
       const [a, b, c] = values;
-      result = { consumed: b * c, net: a - b * c, sustainable: a >= b * c };
+      result = { consumed: b * c, net: difference(a, b * c), sustainable: budgetFits(b * c, a) };
       break;
     }
     case 'expansion': {
@@ -255,17 +255,12 @@ export function farmplanCalculation(command, args = []) {
     case 'season': {
       const [a, b, c, d] = values;
       const cycles = wholeFloor(a / b);
-      result = { cycles, expectedItems: cycles * c * d, unusedMinutes: Math.max(0, a - cycles * b) };
+      result = { cycles, expectedItems: cycles * c * d, unusedMinutes: excess(a, cycles * b) };
       break;
     }
     case 'bed-allocation': {
       const [a, b] = values;
-      const total = sum(b),
-        ideal = b.map((v) => (a * v) / total),
-        counts = ideal.map(Math.floor),
-        order = ideal.map((v, i) => ({ i, r: v - counts[i] })).sort((x, y) => y.r - x.r || x.i - y.i);
-      for (let n = a - sum(counts), i = 0; i < n; i++) counts[order[i].i]++;
-      result = { plants: counts };
+      result = { plants: apportion(a, b) };
       break;
     }
   }

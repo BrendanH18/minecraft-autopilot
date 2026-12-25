@@ -3,9 +3,7 @@ package dev.minecraftagent;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.HashSet;
-import java.util.LinkedHashMap;
 import java.util.List;
-import java.util.Map;
 import java.util.Set;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
@@ -71,8 +69,6 @@ final class BuildingRules {
     /** What the world holds at a cell; {@code solid} means a full block a placement may click. */
     record Found(String name, boolean solid) {}
 
-    record Stack(String name, int count) {}
-
     /** An {@code ok} plan lists every cell once in placement order; otherwise {@code message} names the first problem. */
     record Plan(boolean ok, List<Step> order, String message) {
         static Plan failed(String message) {
@@ -96,13 +92,6 @@ final class BuildingRules {
     /** The action budget in nanoseconds: the ordinary 180 s plus 2 s for each cell. */
     static long budgetNanos(int cells) {
         return (SmeltingRecipes.ACTION_BUDGET_MS + (long) BUDGET_MS * cells) * 1_000_000L;
-    }
-
-    static int heldCount(List<Stack> inventory, String block) {
-        return inventory.stream()
-                .filter(stack -> stack.name().equals(block))
-                .mapToInt(Stack::count)
-                .sum();
     }
 
     /** Whether a block cell intersects the player's 0.6 by 1.8 hitbox standing at the feet position {@code x y z}. */
@@ -141,8 +130,7 @@ final class BuildingRules {
      * {@code planBuild} does: count, range, loaded, empty, then support; among the cells with support the lowest (then
      * smallest x, then z) goes first.
      */
-    static Plan plan(String block, List<Cell> cells, List<Stack> inventory, double x, double y, double z, World world) {
-        int held = heldCount(inventory, block);
+    static Plan plan(String block, List<Cell> cells, int held, double x, double y, double z, World world) {
         if (held < cells.size()) return Plan.failed(missing(cells.size(), block, held));
         for (Cell cell : cells)
             if (hypot(cell.x() + 0.5 - x, cell.y() + 0.5 - y, cell.z() + 0.5 - z) > RANGE)
@@ -152,11 +140,10 @@ final class BuildingRules {
             if (found == null) return Plan.failed(unloaded(cell));
             if (!EMPTY.contains(found.name())) return Plan.failed(occupied(cell, found.name()));
         }
-        Map<Cell, Cell> wanted = new LinkedHashMap<>();
-        for (Cell cell : cells) wanted.put(cell, cell);
+        Set<Cell> wanted = new HashSet<>(cells);
         Set<Cell> placed = new HashSet<>();
         List<Step> order = new ArrayList<>();
-        List<Cell> byPosition = wanted.keySet().stream()
+        List<Cell> byPosition = wanted.stream()
                 .sorted(Comparator.comparingInt(Cell::y)
                         .thenComparingInt(Cell::x)
                         .thenComparingInt(Cell::z))
@@ -165,7 +152,7 @@ final class BuildingRules {
             Step next = null;
             for (Cell cell : byPosition) {
                 if (placed.contains(cell)) continue;
-                Cell against = supportOf(cell, wanted.keySet(), placed, world);
+                Cell against = supportOf(cell, wanted, placed, world);
                 if (against != null) {
                     next = new Step(cell, against);
                     break;
@@ -195,20 +182,16 @@ final class BuildingRules {
         return null;
     }
 
-    private static String shortId(String name) {
-        return name.replaceFirst("minecraft:", "");
-    }
-
     static String buildable() {
-        return BLOCKS.stream().map(BuildingRules::shortId).collect(Collectors.joining(", "));
+        return BLOCKS.stream().map(JobMessages::shortId).collect(Collectors.joining(", "));
     }
 
     static String notBuildable(String block) {
-        return shortId(block) + " is not a supported building block. Buildable: " + buildable() + ".";
+        return JobMessages.shortId(block) + " is not a supported building block. Buildable: " + buildable() + ".";
     }
 
     static String missing(int count, String block, int held) {
-        return "Building needs " + count + " " + shortId(block) + "; " + held + " held.";
+        return "Building needs " + count + " " + JobMessages.shortId(block) + "; " + held + " held.";
     }
 
     static String tooFar(Cell cell) {
@@ -220,7 +203,7 @@ final class BuildingRules {
     }
 
     static String occupied(Cell cell, String name) {
-        return "The cell at " + cell + " holds " + shortId(name) + "; a build fills only empty cells.";
+        return "The cell at " + cell + " holds " + JobMessages.shortId(name) + "; a build fills only empty cells.";
     }
 
     static String unsupported(Cell cell) {
@@ -228,15 +211,15 @@ final class BuildingRules {
     }
 
     static String started(int count, String block) {
-        return "Building " + count + " " + shortId(block) + ".";
+        return "Building " + count + " " + JobMessages.shortId(block) + ".";
     }
 
     static String progress(int placed, int count, String block) {
-        return "Placed " + placed + " of " + count + " " + shortId(block) + ".";
+        return "Placed " + placed + " of " + count + " " + JobMessages.shortId(block) + ".";
     }
 
     static String done(int count, String block) {
-        return "Placed " + count + " " + shortId(block) + ".";
+        return "Placed " + count + " " + JobMessages.shortId(block) + ".";
     }
 
     static String unreachable(Cell cell) {
@@ -244,7 +227,7 @@ final class BuildingRules {
     }
 
     static String filled(Cell cell, String name) {
-        return "The cell at " + cell + " filled with " + shortId(name) + " during the build.";
+        return "The cell at " + cell + " filled with " + JobMessages.shortId(name) + " during the build.";
     }
 
     static String supportGone(Cell cell) {
@@ -256,7 +239,7 @@ final class BuildingRules {
     }
 
     static String ranOut(String block) {
-        return "Ran out of " + shortId(block) + ".";
+        return "Ran out of " + JobMessages.shortId(block) + ".";
     }
 
     /** What a build had done when it stopped: appended to a failure reason, or to the reason a job was interrupted. */

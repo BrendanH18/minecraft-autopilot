@@ -16,6 +16,13 @@ final class StorageTargets {
 
     private StorageTargets() {}
 
+    /** A completed inspection's message; {@code containers} is how many it reopened. */
+    static String refreshed(boolean scoped, int containers) {
+        if (scoped) return "Refreshed the requested storage from the server.";
+        if (containers == 0) return "No previously opened storage to refresh.";
+        return "Refreshed previously opened storage from the server and returned to inspection start.";
+    }
+
     /**
      * A requested position names a known record by its key or any current member, so either half of a double chest selects
      * that inventory, and each inventory is listed once.

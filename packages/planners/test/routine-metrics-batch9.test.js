@@ -1,14 +1,10 @@
 import { spawnSync } from 'node:child_process';
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, writeFile, readFile, rm } from 'node:fs/promises';
+import { writeFile, readFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import { Command } from 'commander';
-import {
-  ROUTINE_METRICS_COMMANDS,
-  routineMetricsReport,
-  registerRoutineMetricsTools,
-} from '../src/routine-metrics-tools.js';
+import { ROUTINE_METRICS_COMMANDS, routineMetricsReport } from '../src/routine-metrics-tools.js';
+import { testDirectory } from '../../../test/helpers.js';
 import { CLI_PATH } from './cli-path.js';
 const actions = [
   { type: 'collect', block: 'dirt', count: 4 },
@@ -53,37 +49,23 @@ const cases = {
   'vertical-reversals': [[], 0],
   'step-cost': [['collect=2,wait=1,deposit=3'], { steps: [2, 1, 2, 3, 1], total: 9 }],
 };
-test('routine-metrics all25 expected values and file CLI', async () => {
-  const dir = await mkdtemp(join(process.cwd(), '.metrics-test-'));
-  try {
-    const file = join(dir, 'routine.json');
-    await writeFile(file, JSON.stringify(actions));
-    assert.equal(ROUTINE_METRICS_COMMANDS.length, 25);
-    for (const [signature] of ROUTINE_METRICS_COMMANDS) {
-      const name = signature.split(' ')[0],
-        [args, expected] = cases[name],
-        actual = routineMetricsReport(actions, name, args).result;
-      if (typeof expected === 'number') assert.ok(Math.abs(actual - expected) < 1e-12, name);
-      else assert.deepEqual(actual, expected, name);
-      let output;
-      const p = new Command();
-      registerRoutineMetricsTools(p, {
-        print: (v) => {
-          output = v;
-        },
-      });
-      await p.parseAsync(['node', 'test', 'routine-metrics', name, file, ...args]);
-      assert.deepEqual(output.result, actual, name);
-      const processResult = spawnSync(process.execPath, [CLI_PATH, 'routine-metrics', name, file, ...args], {
-        encoding: 'utf8',
-        timeout: 15000,
-      });
-      assert.equal(processResult.status, 0, processResult.stderr);
-      assert.deepEqual(JSON.parse(processResult.stdout).result, actual, `${name} shipped CLI`);
-      assert.equal(await readFile(file, 'utf8'), JSON.stringify(actions), 'input unchanged');
-    }
-  } finally {
-    await rm(dir, { recursive: true, force: true });
+test('routine-metrics all25 expected values and file CLI', async (t) => {
+  const file = join(await testDirectory(t), 'routine.json');
+  await writeFile(file, JSON.stringify(actions));
+  assert.equal(ROUTINE_METRICS_COMMANDS.length, 25);
+  for (const [signature] of ROUTINE_METRICS_COMMANDS) {
+    const name = signature.split(' ')[0],
+      [args, expected] = cases[name],
+      actual = routineMetricsReport(actions, name, args).result;
+    if (typeof expected === 'number') assert.ok(Math.abs(actual - expected) < 1e-12, name);
+    else assert.deepEqual(actual, expected, name);
+    const processResult = spawnSync(process.execPath, [CLI_PATH, 'routine-metrics', name, file, ...args], {
+      encoding: 'utf8',
+      timeout: 15000,
+    });
+    assert.equal(processResult.status, 0, `${name}: ${processResult.stderr}`);
+    assert.deepEqual(JSON.parse(processResult.stdout).result, actual, `${name} shipped CLI`);
+    assert.equal(await readFile(file, 'utf8'), JSON.stringify(actions), 'input unchanged');
   }
 });
 test('routine metrics invalid, unknown deposit, revisit and reversal', () => {

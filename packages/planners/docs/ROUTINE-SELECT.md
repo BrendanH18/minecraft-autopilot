@@ -11,8 +11,8 @@ Each signature below follows `mc-agent select-routine`.
 
 | # | Command and arguments | Selection |
 | --- | --- | --- |
-| 1 | `item <file> <item>` | Collect/deposit requests mentioning the item. |
-| 2 | `except-item <file> <item>` | All actions except requests mentioning the item. |
+| 1 | `item <file> <item>` | Every action that names the item. |
+| 2 | `except-item <file> <item>` | All actions except those that name the item. |
 | 3 | `types <file> <types...>` | Actions matching any listed protocol action type. |
 | 4 | `between-types <file> <start-type> <end-type>` | First start occurrence through first end occurrence at or after it, inclusive. |
 | 5 | `before-match <file> <type> <occurrence>` | Prefix excluding the chosen matching occurrence. |
@@ -27,8 +27,8 @@ Each signature below follows `mc-agent select-routine`.
 | 14 | `goto-sphere <file> <center> <radius>` | Goto destinations at or within a three-dimensional radius. |
 | 15 | `goto-chunk <file> <chunk-x> <chunk-z>` | Goto destinations in one horizontal chunk, using floor division. |
 | 16 | `goto-altitude <file> <minimum> <maximum>` | Goto destinations in an inclusive Y range. |
-| 17 | `first-per-item <file>` | First collect and first deposit for each mentioned item. |
-| 18 | `last-per-item <file>` | Last collect and last deposit for each mentioned item. |
+| 17 | `first-per-item <file>` | First request for each pair of action type and item. |
+| 18 | `last-per-item <file>` | Last request for each pair of action type and item. |
 | 19 | `every-nth <file> <start> <stride>` | Steps beginning at `start` and then every `stride` original steps. |
 | 20 | `indices <file> <steps...>` | Distinct listed steps, emitted in original order rather than argument order. |
 | 21 | `exclude-indices <file> <steps...>` | All steps except the distinct listed indices. |
@@ -42,7 +42,7 @@ Examples:
 ```sh
 npm start -- --json select-routine match-context work.json collect 1 2
 npm start -- --json select-routine goto-box work.json -- -16,60,-16 16,80,16
-npm start -- --json select-routine indices work.json 2 5 8 > selected.json
+npm start --silent -- --json select-routine indices work.json 2 5 8 > selected.json
 ```
 
 Points use `x,y,z` within the supported world bounds. Numeric ranges must be

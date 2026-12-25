@@ -79,7 +79,7 @@ async function runModelCli(ctx, variant) {
 }
 
 async function saveHome(ctx) {
-  const home = await ctx.step('save home with mc-agent set-home', async () => {
+  return ctx.step('save home with mc-agent set-home', async () => {
     const { code, stdout, stderr } = await ctx.cli.run(['--json', 'set-home']);
     if (code !== 0) throw new Error(`mc-agent set-home failed: ${stderr.trim() || stdout.trim()}`);
     const job = JSON.parse(stdout);
@@ -88,7 +88,6 @@ async function saveHome(ctx) {
     // Fabric saves the player's block position as home.
     return { x: Math.floor(x), y: Math.floor(y), z: Math.floor(z) };
   });
-  return home;
 }
 
 async function runCollection(ctx) {
@@ -167,7 +166,6 @@ function storePlan(input, variant) {
   if (variant === 'blocked') plan.fixture.push(`setblock ${above} minecraft:stone`);
   plan.prepare.push(`give ${input.bot} ${LOG} 4`);
   plan.cleanup.unshift(`setblock ${above} air`, `setblock ${at} air`);
-  plan.reads = [`data get block ${at} Items`];
   return { ...plan, variant };
 }
 

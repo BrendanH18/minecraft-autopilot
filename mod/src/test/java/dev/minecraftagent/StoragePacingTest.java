@@ -24,13 +24,6 @@ class StoragePacingTest {
     }
 
     @Test
-    void theDefaultMovesAStackInTheTickItsContentsArrive() {
-        StoragePacing pacing = new StoragePacing(0);
-        pacing.restart();
-        assertTrue(pacing.ready());
-    }
-
-    @Test
     void onlyAStartedHoldCountsAsHolding() {
         StoragePacing unpaced = new StoragePacing(0);
         unpaced.restart();

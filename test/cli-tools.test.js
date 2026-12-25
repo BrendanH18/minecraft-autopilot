@@ -1,9 +1,5 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { execFile } from 'node:child_process';
-import { promisify } from 'node:util';
-import { join } from 'node:path';
-import { projectRoot } from '../src/config.js';
 import {
   inventoryView,
   nearbyView,
@@ -15,18 +11,7 @@ import {
   itemName,
 } from '../src/cli-views.js';
 import { DemoDriver } from '../src/demo-driver.js';
-import { Harness } from '../src/harness.js';
-import { startBridge } from '../src/bridge-server.js';
-import { testDirectory } from './helpers.js';
-
-async function runCli(discoveryPath, ...args) {
-  const result = await promisify(execFile)(
-    process.execPath,
-    [join(projectRoot, 'src/cli.js'), '--bridge', discoveryPath, ...args],
-    { timeout: 10_000 },
-  );
-  return JSON.parse(result.stdout);
-}
+import { demoBridge } from './cli-fixture.js';
 
 test('inventory view combines stacks, filters names, and excludes empty slots', () => {
   const state = {
@@ -80,20 +65,12 @@ test('spatial views sort and filter observations without modifying state', () =>
   assert.equal(healthView(state).hunger, 14);
   assert.throws(() => playerPosition({ connected: false }));
   assert.throws(() => healthView({ connected: false }));
-  state.player.position.y = 350;
-  assert.equal(playerPosition(state).y, 350);
 });
 
 test('all ten CLI tools run against the real demo bridge; observation preserves another lease', {
   timeout: 30_000,
 }, async (t) => {
-  const directory = await testDirectory(t, 'cli-tools-');
-  const driver = new DemoDriver();
-  const harness = new Harness(driver, { leaseMs: 60_000 });
-  const discoveryPath = join(directory, 'bridge.json');
-  const bridge = await startBridge(harness, { discoveryPath });
-  t.after(() => bridge.close());
-  const run = (...args) => runCli(discoveryPath, ...args);
+  const { driver, harness, read: run } = await demoBridge(t, { leaseMs: 60_000 });
   const owner = '01234567-0123-4123-8123-0123456789ab';
   harness.acquire(owner);
   assert.equal((await run('inventory', '--item', 'bread')).totalItems, 8);
@@ -145,22 +122,17 @@ test('home distances accept observed coordinates outside action bounds', () => {
 });
 
 test('craft dry-run previews batches and shortages during another controller’s job', async (t) => {
-  const directory = await testDirectory(t, 'craft-preview-');
-  const discoveryPath = join(directory, 'bridge.json');
-  const driver = new DemoDriver();
+  const { driver, harness, read: run } = await demoBridge(t, { leaseMs: 60_000 });
   driver.inventory.push(
     { slot: 1, name: 'minecraft:oak_log', count: 1 },
     { slot: 3, name: 'minecraft:cobblestone', count: 1 },
     { slot: 4, name: 'minecraft:blackstone', count: 2 },
     { slot: 5, name: 'minecraft:stick', count: 1 },
   );
-  const harness = new Harness(driver, { leaseMs: 60_000 });
-  const bridge = await startBridge(harness, { discoveryPath });
-  t.after(() => bridge.close());
   const owner = '01234567-0123-4123-8123-0123456789ab';
   harness.acquire(owner);
   harness.start(owner, { type: 'wait', seconds: 120 });
-  const preview = (item, count) => runCli(discoveryPath, 'craft', item, count, '--dry-run');
+  const preview = (item, count) => run('craft', item, count, '--dry-run');
   const beforeShortage = harness.observe();
   const short = await preview('oak_planks', '5');
   assert.deepEqual(short.ingredientsFromInventory, [{ name: 'minecraft:oak_log', count: 1 }]);
@@ -191,6 +163,6 @@ test('craft dry-run previews batches and shortages during another controller’s
   assert.deepEqual(harness.observe(), before);
   harness.release();
   await harness.task;
-  assert.equal((await runCli(discoveryPath, 'craft', 'oak_planks', '5')).status, 'completed');
+  assert.equal((await run('craft', 'oak_planks', '5')).status, 'completed');
   assert.equal(inventoryView(driver.observe(), { item: planks.item }).totalItems, planks.plannedOutput);
 });

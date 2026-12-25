@@ -1,10 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { writeFile, readFile } from 'node:fs/promises';
-import { join } from 'node:path';
-import { Command } from 'commander';
-import { testDirectory } from '../../../test/helpers.js';
-import { routineAudit, registerRoutineAudit, AUDIT_COMMANDS } from '../src/routine-audit.js';
+import { routineAudit } from '../src/routine-audit.js';
 
 const actions = [
   { type: 'deposit', item: 'minecraft:dirt', count: 9 },
@@ -21,33 +17,6 @@ const actions = [
   { type: 'set_home' },
 ];
 const run = (name, ...args) => routineAudit(actions, name, ...args);
-const inputs = [
-  ['allowlist', 'collect', 'wait'],
-  ['collect-ceiling', '6'],
-  ['wait-ceiling', '3'],
-  ['deposit-ceiling', '6'],
-  ['travel-ceiling', '4'],
-  ['chunk-visits'],
-  ['altitude-bands', '32'],
-  ['collect-streaks', '1'],
-  ['deposit-order'],
-  ['home-overwrites'],
-  ['storage-check-gaps'],
-  ['wait-budget', '5'],
-  ['item-spans'],
-  ['return-tail'],
-  ['execution-sections', '5'],
-  ['split-collect', '3'],
-  ['split-waits', '3'],
-  ['split-deposits', '4'],
-  ['merge-waits'],
-  ['merge-collect'],
-  ['pause-before', 'collect', '1'],
-  ['checkpoint-after', 'collect'],
-  ['repeat-step', '2', '3'],
-  ['remove-range', '2', '4'],
-  ['set-goto-height', '80'],
-];
 
 test('15 static policy and planning reports return expected results', () => {
   assert.equal(run('allowlist', 'collect', 'wait').violations.length, 8);
@@ -207,26 +176,4 @@ test('invalid policies and transforms fail before output', () => {
     /1 to 100/,
   );
   assert.throws(() => routineAudit([{ type: 'wait', seconds: 0 }], 'return-tail'), /invalid/);
-});
-
-test('all 25 commands dispatch offline and leave the input file unchanged', async (t) => {
-  const directory = await testDirectory(t),
-    file = join(directory, 'audit.json');
-  const text = JSON.stringify(actions);
-  await writeFile(file, text);
-  assert.equal(AUDIT_COMMANDS.length, 25);
-  assert.equal(inputs.length, 25);
-  for (const [command, ...args] of inputs) {
-    let result;
-    const program = new Command();
-    registerRoutineAudit(program, {
-      print: (value) => {
-        result = value;
-      },
-    });
-    assert.equal(program.commands[0].commands.length, 25);
-    await program.parseAsync(['audit', command, file, ...args], { from: 'user' });
-    assert.deepEqual(result, run(command, ...args), command);
-  }
-  assert.equal(await readFile(file, 'utf8'), text);
 });

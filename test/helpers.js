@@ -9,3 +9,12 @@ export async function testDirectory(t, prefix = 'test-') {
   t.after(() => rm(directory, { recursive: true, force: true }));
   return directory;
 }
+
+/** A `run` for inspectPrerequisites that reports a Java 21 JDK. */
+export function jdk(name) {
+  return {
+    status: 0,
+    stderr: name === 'java' ? 'openjdk version "21.0.8"' : '',
+    stdout: name === 'java' ? '' : `${name} 21.0.8`,
+  };
+}

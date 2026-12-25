@@ -40,6 +40,4 @@ mc-agent lightplan reach 15 8
 mc-agent lightplan vertical-reach 15 8 3
 ```
 
-Fractional volumes and lengths are continuous estimates; round and choose actual game materials separately. No command executes an action.
-
 `reach`, `vertical-reach`, `hanging-limit`, `line-spacing`, and `square-spacing` require a positive minimum level: a zero minimum has unbounded reach in this abstract model.

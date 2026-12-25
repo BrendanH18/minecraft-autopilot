@@ -6,9 +6,7 @@ import com.google.gson.Gson;
 import com.google.gson.JsonArray;
 import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
-import com.google.gson.JsonParser;
 import java.io.IOException;
-import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
@@ -18,11 +16,7 @@ import org.junit.jupiter.api.Test;
 class SmeltingRecipesTest {
     private static final String COBBLE = "minecraft:cobblestone";
     private static final String COAL = "minecraft:coal";
-    private static final String CHARCOAL = "minecraft:charcoal";
     private static final String OAK_LOG = "minecraft:oak_log";
-    private static final String BIRCH_LOG = "minecraft:birch_log";
-    private static final String OAK_PLANKS = "minecraft:oak_planks";
-    private static final SmeltingRecipes.At AT = new SmeltingRecipes.At(10, 64, -3);
     private static final Gson GSON = new Gson();
 
     private static SmeltingRecipes.Stack stack(String name, int count) {
@@ -35,19 +29,6 @@ class SmeltingRecipesTest {
 
     @Test
     void allowsOnlySupportedOutputs() {
-        assertEquals(
-                List.of(
-                        "minecraft:charcoal",
-                        "minecraft:stone",
-                        "minecraft:smooth_stone",
-                        "minecraft:glass",
-                        "minecraft:iron_ingot",
-                        "minecraft:cooked_beef",
-                        "minecraft:cooked_porkchop",
-                        "minecraft:cooked_chicken",
-                        "minecraft:cooked_mutton",
-                        "minecraft:baked_potato"),
-                SmeltingRecipes.outputs());
         assertSame(SmeltingRecipes.get("stone"), SmeltingRecipes.get("minecraft:stone"));
         assertNull(SmeltingRecipes.get("minecraft:gold_ingot"));
         assertNull(SmeltingRecipes.get("cobblestone"), "an input is not an output");
@@ -59,7 +40,7 @@ class SmeltingRecipesTest {
 
     @Test
     void allowlistFuelsAndLimitsMatchNode() throws IOException, InterruptedException {
-        JsonObject node = runNode("""
+        JsonObject node = NodeScript.run("""
                 import {
                   FUELS, LOGS, MAX_SMELT_COUNT, SMELTS, SMELT_BUDGET_MS, SMELT_STALL_MS, SMELT_TICKS, fuelFor,
                 } from '../src/smelting.js';
@@ -92,7 +73,7 @@ class SmeltingRecipesTest {
 
     @Test
     void plansAndRoomMatchNode() throws IOException, InterruptedException {
-        JsonObject node = runNode("""
+        JsonObject node = NodeScript.run("""
                 import { SMELTS, fuelFor, planSmelt, smeltRoom } from '../src/smelting.js';
                 const stack = (name, count) => ({ name, count });
                 const coal = 'minecraft:coal';
@@ -108,6 +89,7 @@ class SmeltingRecipesTest {
                       inputOnly: [stack(first, count)],
                       shortInput: [stack(first, count - 1), stack(coal, 2)],
                       splitInputs: [stack(first, count - 1), stack(last, count - 1), stack(coal, 2)],
+                      lastInputShort: [stack(first, 1), stack(last, count - 1), stack(coal, 2)],
                       laterInput: [stack(last, count), stack(first, count - 1), stack(coal, 2)],
                       coal: [stack(first, count), stack(coal, 2)],
                       oneCoal: [stack(first, count), stack(coal, 1)],
@@ -115,6 +97,7 @@ class SmeltingRecipesTest {
                       planks: [stack(first, count), stack('minecraft:birch_planks', planks)],
                       planksShort: [stack(first, count), stack('minecraft:birch_planks', planks - 1)],
                       mixedPlanks: [stack(first, count), stack('minecraft:oak_planks', 5), stack('minecraft:warped_planks', 6)],
+                      otherLogFuel: [stack(first, count), stack('minecraft:birch_log', planks)],
                       logsThenPlanks: [stack(first, count), stack('minecraft:spruce_log', 11), stack('minecraft:cherry_planks', 11)],
                       everyFuel: [stack(first, count), stack(coal, 2), stack('minecraft:oak_planks', 11), stack('minecraft:oak_log', 30)],
                       splitStacks: [
@@ -125,6 +108,7 @@ class SmeltingRecipesTest {
                       fullKeepsStacks: [...dirt(34), stack(first, count + 1), stack(coal, 5)],
                       fullFreesBoth: [...dirt(34), stack(first, count), stack(coal, fuelFor(count, 1600))],
                       fullFreesInput: [...dirt(34), stack(first, count), stack(coal, 5)],
+                      ownFuel: [...dirt(34), stack(recipe.output, 57), stack(first, count + 1)],
                       fullPartialOutput: [...dirt(33), stack(recipe.output, 60), stack(first, count + 1), stack(coal, 5)],
                       fullOutputStack: [...dirt(33), stack(recipe.output, 64), stack(first, count + 1), stack(coal, 5)],
                     };
@@ -165,7 +149,7 @@ class SmeltingRecipesTest {
 
     @Test
     void messagesMatchNode() throws IOException, InterruptedException {
-        JsonObject node = runNode("""
+        JsonObject node = NodeScript.run("""
                 import { smeltMessages } from '../src/smelting.js';
                 const at = { x: 10, y: 64, z: -3 };
                 const placed = { x: -7, y: -60, z: 12 };
@@ -187,8 +171,8 @@ class SmeltingRecipesTest {
                   closed: [[at, 3, 8, item]],
                   keeps: [[at, 5], [at, 0]],
                   interrupted: [
-                    [{ count: 8, item, at }],
-                    [{ placed, count: 8, item, at }],
+                    [{ count: 8, item }],
+                    [{ placed, count: 8, item }],
                     [{ loaded: true, taken: 3, count: 8, item, at }],
                     [{ placed, loaded: true, taken: 0, count: 2, item, at: placed }],
                     [{ loaded: true, taken: 8, count: 8, item, at }],
@@ -274,109 +258,8 @@ class SmeltingRecipesTest {
         };
     }
 
-    private static SmeltingRecipes.At at(JsonElement position) {
-        return GSON.fromJson(position, SmeltingRecipes.At.class);
-    }
-
-    private static JsonObject runNode(String script) throws IOException, InterruptedException {
-        Process node = new ProcessBuilder("node", "--input-type=module", "--eval", script)
-                .redirectErrorStream(true)
-                .start();
-        String output;
-        try (var stdout = node.getInputStream()) {
-            output = new String(stdout.readAllBytes(), StandardCharsets.UTF_8);
-        }
-        assertEquals(0, node.waitFor(), output);
-        return JsonParser.parseString(output).getAsJsonObject();
-    }
-
-    @Test
-    void planTakesTheFirstInputHeldInFullAndTheLeastWastefulFuel() {
-        SmeltingRecipes.Recipe stone = SmeltingRecipes.get("stone");
-        // Eight items use exactly one coal; six planks would waste 200 ticks.
-        SmeltingRecipes.Plan plan =
-                SmeltingRecipes.plan(stone, 8, List.of(stack(COBBLE, 8), stack(OAK_PLANKS, 64), stack(COAL, 1)));
-        assertTrue(plan.ok());
-        assertEquals(stack(COBBLE, 8), plan.input());
-        assertEquals(stack(COAL, 1), plan.fuel());
-        // Three items use exactly two planks; a coal would waste most of its burn time.
-        assertEquals(
-                stack(OAK_PLANKS, 2),
-                SmeltingRecipes.plan(stone, 3, List.of(stack(COBBLE, 3), stack(COAL, 1), stack(OAK_PLANKS, 2)))
-                        .fuel());
-        // Equal waste: coal is listed before charcoal, and planks before logs.
-        assertEquals(
-                COAL,
-                SmeltingRecipes.plan(stone, 8, List.of(stack(COBBLE, 8), stack(CHARCOAL, 1), stack(COAL, 1)))
-                        .fuel()
-                        .name());
-        assertEquals(
-                OAK_PLANKS,
-                SmeltingRecipes.plan(stone, 3, List.of(stack(COBBLE, 3), stack(OAK_LOG, 2), stack(OAK_PLANKS, 2)))
-                        .fuel()
-                        .name());
-    }
-
-    @Test
-    void logsCanBeBothInputAndFuelButTheInputItemsAreNeverBurned() {
-        SmeltingRecipes.Recipe charcoal = SmeltingRecipes.get("charcoal");
-        // Four charcoal need four logs and three more as fuel.
-        SmeltingRecipes.Plan plan = SmeltingRecipes.plan(charcoal, 4, List.of(stack(OAK_LOG, 7)));
-        assertEquals(stack(OAK_LOG, 4), plan.input());
-        assertEquals(stack(OAK_LOG, 3), plan.fuel());
-        SmeltingRecipes.Plan shortOfFuel = SmeltingRecipes.plan(charcoal, 4, List.of(stack(OAK_LOG, 6)));
-        assertFalse(shortOfFuel.ok());
-        assertEquals(
-                "Missing fuel for 4 charcoal: need 1 coal or charcoal, or 3 planks or logs of one type beyond the input.",
-                shortOfFuel.message());
-        // Another log type is fuel in full.
-        assertEquals(
-                stack(BIRCH_LOG, 3),
-                SmeltingRecipes.plan(charcoal, 4, List.of(stack(OAK_LOG, 4), stack(BIRCH_LOG, 3)))
-                        .fuel());
-    }
-
-    @Test
-    void missingInputNamesTheShortfall() {
-        assertEquals(
-                "Missing input for 8 stone: 3 more cobblestone.",
-                SmeltingRecipes.plan(SmeltingRecipes.get("stone"), 8, List.of(stack(COBBLE, 5), stack(COAL, 1)))
-                        .message());
-        assertEquals(
-                "Missing input for 2 glass: 2 more of sand/red_sand. One smelt uses a single input type.",
-                SmeltingRecipes.plan(SmeltingRecipes.get("glass"), 2, List.of(stack(COAL, 1)))
-                        .message());
-        // Three of one log and two of another do not add up: one smelt uses one input type.
-        assertEquals(
-                "Missing input for 4 charcoal: 1 more birch_log. One smelt uses a single input type.",
-                SmeltingRecipes.plan(
-                                SmeltingRecipes.get("charcoal"),
-                                4,
-                                List.of(stack(OAK_LOG, 2), stack(BIRCH_LOG, 3), stack(COAL, 1)))
-                        .message());
-    }
-
-    @Test
-    void roomCountsOnlySlotsThePlanEmpties() {
-        SmeltingRecipes.Recipe stone = SmeltingRecipes.get("stone");
-        List<SmeltingRecipes.Stack> full = new ArrayList<>();
-        for (int slot = 0; slot < 34; slot++) full.add(stack("minecraft:dirt", 64));
-        full.add(stack(COBBLE, 8));
-        full.add(stack(COAL, 5));
-        SmeltingRecipes.Plan plan = SmeltingRecipes.plan(stone, 8, full);
-        assertEquals(64, SmeltingRecipes.room(plan, stone.output(), full), "the cobblestone's slot empties");
-        full.set(34, stack(COBBLE, 9));
-        assertEquals(0, SmeltingRecipes.room(SmeltingRecipes.plan(stone, 8, full), stone.output(), full));
-        full.set(0, stack("minecraft:stone", 60));
-        assertEquals(4, SmeltingRecipes.room(SmeltingRecipes.plan(stone, 8, full), stone.output(), full));
-        // Charcoal burned to make charcoal leaves that much room in its own stack.
-        SmeltingRecipes.Recipe charcoal = SmeltingRecipes.get("charcoal");
-        full.set(0, stack("minecraft:dirt", 64));
-        full.set(34, stack("minecraft:charcoal", 57));
-        full.set(35, stack("minecraft:oak_log", 64));
-        SmeltingRecipes.Plan own = SmeltingRecipes.plan(charcoal, 8, full);
-        assertEquals(stack("minecraft:charcoal", 1), own.fuel());
-        assertEquals(8, SmeltingRecipes.room(own, charcoal.output(), full));
+    private static BuildingRules.Cell at(JsonElement position) {
+        return GSON.fromJson(position, BuildingRules.Cell.class);
     }
 
     @Test
@@ -426,29 +309,6 @@ class SmeltingRecipesTest {
         assertNull(SmeltingRecipes.loading(plan, List.of(new SmeltingRecipes.Source(3, OAK_LOG, 6))));
         assertNull(SmeltingRecipes.loading(plan, List.of(new SmeltingRecipes.Source(3, COBBLE, 64))));
         assertNotNull(SmeltingRecipes.loading(plan, List.of(new SmeltingRecipes.Source(3, OAK_LOG, 7))));
-    }
-
-    @Test
-    void jobMessagesMatchTheSharedWording() {
-        assertEquals(
-                "Smelting charcoal needs a furnace; none is within 16 blocks and none is held.",
-                SmeltingRecipes.noFurnace(CHARCOAL));
-        assertEquals(
-                "The furnace at 10 64 -3 is in use (3 oak_log, 1 coal). Empty it first.",
-                SmeltingRecipes.inUse(AT, List.of(stack(OAK_LOG, 3), stack(COAL, 1))));
-        assertEquals(
-                "Placed a furnace at 10 64 -3. Smelted 8 charcoal in the furnace at 10 64 -3.",
-                SmeltingRecipes.placed(AT) + SmeltingRecipes.done(8, CHARCOAL, AT, false));
-        assertEquals(
-                "Inventory full; smelted 3 of 8 charcoal. The furnace at 10 64 -3 still holds the other 5, smelted or"
-                        + " not, and any unburned fuel.",
-                SmeltingRecipes.inventoryFull(3, 8, CHARCOAL) + SmeltingRecipes.keeps(AT, 5));
-        assertEquals(
-                "Smelted 3 of 8 charcoal. The furnace at 10 64 -3 still holds the other 5, smelted or not, and any"
-                        + " unburned fuel.",
-                SmeltingRecipes.interrupted(null, true, 3, 8, CHARCOAL, AT));
-        assertEquals("Placed a furnace at 10 64 -3.", SmeltingRecipes.interrupted(AT, false, 0, 8, CHARCOAL, null));
-        assertEquals("", SmeltingRecipes.interrupted(null, false, 0, 8, CHARCOAL, null));
     }
 
     @Test

@@ -1,10 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { spawnSync } from 'node:child_process';
-import { Command } from 'commander';
-import { railplanCalculation, registerRailplanTools, RAILPLAN_COMMANDS } from '../src/railplan-tools.js';
-import { close } from './assert-close.js';
-import { CLI_PATH } from './cli-path.js';
+import { railplanCalculation, registerRailplanTools } from '../src/railplan-tools.js';
+import { testGeometryCalculator } from './calculator-suite.js';
 const cases = [
   ['powered-layout', ['10', '4'], [0, 4, 8, 9]],
   ['powered-count', ['10', '4'], 4],
@@ -83,44 +80,7 @@ const cases = [
   ['stopping-reserve', ['10', '2', '1'], 35],
   ['curve-arc', ['2', '180'], 6.283185307179586],
 ];
-test('railplan: 25 documented and distinct commands', () => {
-  assert.equal(RAILPLAN_COMMANDS.length, 25);
-  assert.equal(new Set(RAILPLAN_COMMANDS.map(([s]) => s.split(' ')[0])).size, 25);
-});
-for (const [command, args, expected] of cases) {
-  test(`railplan ${command}: direct expected result and Commander behavior`, async () => {
-    const result = railplanCalculation(command, args);
-    close(result.result, expected, 1e-8);
-    assert.match(result.note, /Offline|Continuous|Abstract/);
-    const program = new Command().exitOverride();
-    let printed;
-    registerRailplanTools(program, {
-      print: (value) => {
-        printed = value;
-      },
-    });
-    await program.parseAsync(['railplan', command, ...args], { from: 'user' });
-    close(printed.result, expected, 1e-8);
-  });
-  test(`railplan ${command}: real CLI`, () => {
-    const run = spawnSync(process.execPath, [CLI_PATH, 'railplan', command, ...args], {
-      encoding: 'utf8',
-      timeout: 15000,
-    });
-    assert.equal(run.status, 0, run.stderr);
-    close(JSON.parse(run.stdout).result, expected, 1e-8);
-  });
-  test(`railplan ${command}: malformed input rejected`, () => {
-    assert.throws(() => railplanCalculation(command, []));
-    assert.throws(() =>
-      railplanCalculation(
-        command,
-        args.map((v, i) => (i === 0 ? 'NaN' : v)),
-      ),
-    );
-  });
-}
-test('railplan: unknown command rejected', () => assert.throws(() => railplanCalculation('unknown', [])));
+testGeometryCalculator('railplan', railplanCalculation, registerRailplanTools, cases);
 test('railplan bounds allocations and zero divisors', () => {
   assert.throws(() => railplanCalculation('signal-boundaries', ['1000', '1']));
   assert.throws(() => railplanCalculation('fleet-size', ['10', '0']));

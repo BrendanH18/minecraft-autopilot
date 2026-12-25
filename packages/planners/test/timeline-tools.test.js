@@ -148,8 +148,7 @@ for (const [name, args, check] of cases)
     assert.deepEqual(printed, expected);
     assert.match(printed.note, /net changes/);
   });
-test('25 commands have distinct result coverage', () => {
-  assert.equal(TIMELINE_COMMANDS.length, 25);
+test('every timeline command has a case', () => {
   assert.deepEqual(
     TIMELINE_COMMANDS.map(([s]) => s.split(' ')[0]),
     cases.map(([s]) => s),

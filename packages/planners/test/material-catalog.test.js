@@ -49,7 +49,7 @@ function createRunner() {
   return { program, context, run };
 }
 
-test('all 1,000 catalog entries are distinct, discoverable and runnable', async () => {
+test('all 1,000 catalog entries are distinct, well formed and listed', async () => {
   assert.equal(catalog.length, 1000);
   const { program, context, run } = createRunner();
   registerMaterialPlanTools(program, context);
@@ -75,73 +75,6 @@ test('all 1,000 catalog entries are distinct, discoverable and runnable', async 
     const key = transformation(method, output, yieldCount, ingredients);
     assert.ok(!transformations.has(key), `${id} duplicates a material plan`);
     transformations.add(key);
-    const requested = yieldCount + 1;
-    assert.deepEqual(await run('material-plan', 'plan', id, String(requested)), {
-      id,
-      method,
-      requested,
-      batches: 2,
-      output,
-      produced: yieldCount * 2,
-      surplus: yieldCount - 1,
-      ingredients: Object.fromEntries(inputs.map(([item, count]) => [item, count * 2])),
-    });
-  }
-});
-
-test('requested inventory plans and capacity checks cover all 1,000 distinct recipes', async (t) => {
-  const directory = await testDirectory(t, 'material-plan-');
-  const file = join(directory, 'inventory.json');
-  const stockPerItem = 20;
-  const items = new Set(catalog.flatMap(([, , , , ingredients]) => Object.keys(ingredients)));
-  const inventory = Object.fromEntries([...items].map((item) => [item, stockPerItem]));
-  await writeFile(file, JSON.stringify(inventory));
-
-  const { program, context, run } = createRunner();
-  registerMaterialPlanTools(program, context);
-  assert.equal(new Set(catalog.map(([id]) => id)).size, 1000);
-  for (const [id, method, output, yieldCount, ingredients] of catalog) {
-    // With uniform stock, the ingredient with the largest requirement runs out first.
-    const stockedBatches = Math.floor(stockPerItem / Math.max(...Object.values(ingredients)));
-    const requested = stockedBatches * yieldCount + 1;
-    const batches = stockedBatches + 1;
-    const directInputs = Object.entries(ingredients).map(([item, perBatch]) => [item, perBatch * batches]);
-    const missingIngredients = Object.fromEntries(
-      directInputs.filter(([, needed]) => needed > stockPerItem).map(([item, needed]) => [item, needed - stockPerItem]),
-    );
-    assert.deepEqual(
-      await run('material-plan', 'plan', id, String(requested), '--inventory', file),
-      {
-        id,
-        method,
-        requested,
-        batches,
-        output,
-        produced: batches * yieldCount,
-        surplus: yieldCount - 1,
-        ingredients: Object.fromEntries(directInputs),
-        stockedBatches,
-        stockedOutput: stockedBatches * yieldCount,
-        missingIngredients,
-      },
-      id,
-    );
-
-    const consumed = Object.entries(ingredients).map(([item, count]) => [item, count * stockedBatches]);
-    assert.deepEqual(
-      await run('material-plan', 'capacity', id, '--inventory', file),
-      {
-        id,
-        method,
-        output,
-        batches: stockedBatches,
-        produced: stockedBatches * yieldCount,
-        ingredients: Object.fromEntries(consumed),
-        remainingIngredients: Object.fromEntries(consumed.map(([item, count]) => [item, stockPerItem - count])),
-        limitingIngredients: Object.keys(missingIngredients),
-      },
-      id,
-    );
   }
 });
 

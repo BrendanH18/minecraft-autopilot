@@ -43,12 +43,9 @@ function subsequence(a, b) {
   }
   return matches;
 }
-function inventory(actions, filter) {
-  return counts(actions.filter(filter), key);
-}
 function actionsByMultiplicity(a, b, mode) {
-  const ac = inventory(a, () => true),
-    bc = inventory(b, () => true);
+  const ac = counts(a, key),
+    bc = counts(b, key);
   return [...new Set([...ac.keys(), ...bc.keys()])].sort().flatMap((name) => {
     const before = ac.get(name) ?? 0,
       after = bc.get(name) ?? 0;
@@ -203,7 +200,7 @@ export function compareRoutines(before, after, command, ...args) {
             step: p.step,
             type: p.before.type,
             fields: [...new Set([...Object.keys(p.before), ...Object.keys(p.after)])]
-              .filter((k) => p.before[k] !== p.after[k])
+              .filter((k) => !equal(p.before[k], p.after[k]))
               .map((field) => ({ field, before: p.before[field] ?? null, after: p.after[field] ?? null })),
           })),
       };

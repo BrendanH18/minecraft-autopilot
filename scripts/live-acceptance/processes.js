@@ -216,7 +216,6 @@ export function startServer({ directory, java = 'java', memory = '2G', spawnImpl
     });
   return {
     console: serverConsole,
-    child,
     exited,
     async stop() {
       const steps = [
@@ -446,8 +445,6 @@ async function waitForSession({ child, label, bridge, connect, timeoutMs, signal
   const exited = new Promise((resolve) => child.once('exit', (code, signal) => resolve({ code, signal })));
   child.once('error', () => {});
   const bot = {
-    child,
-    exited,
     output,
     async stop() {
       try {
@@ -510,12 +507,21 @@ export function runCli(args, { bridge, spawnImpl = spawn, timeoutMs = 30_000 } =
     child.stderr?.on('data', (chunk) => {
       stderr += chunk;
     });
-    const timer = setTimeout(() => child.kill('SIGKILL'), timeoutMs);
+    let timer = setTimeout(() => child.kill('SIGKILL'), timeoutMs);
     child.once('error', (error) => {
       clearTimeout(timer);
       reject(error);
     });
-    child.once('exit', (code) => {
+    child.once('exit', () => {
+      clearTimeout(timer);
+      // Something the command started can hold its pipes open; stop reading so 'close' still comes.
+      timer = setTimeout(() => {
+        child.stdout?.destroy();
+        child.stderr?.destroy();
+      }, 1000);
+    });
+    // The process can exit before stdout and stderr have delivered their final chunks.
+    child.once('close', (code) => {
       clearTimeout(timer);
       resolve({ code, stdout, stderr });
     });

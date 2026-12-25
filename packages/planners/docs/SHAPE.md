@@ -39,5 +39,3 @@ mc-agent shape signed-area '0,0;2,0;2,2;0,2'
 mc-agent shape winding '0,0;2,0;2,2;0,2'
 mc-agent shape centroid '0,0;2,0;2,2;0,2'
 ```
-
-Fractional volumes and lengths are continuous estimates; round and choose actual game materials separately. No command executes an action.

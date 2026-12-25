@@ -3,13 +3,11 @@ import { isDeepStrictEqual } from 'node:util';
 import { createObjective } from './objective.js';
 import { EMPTY_BLOCKS, heldCount } from './building.js';
 import { assertPlayable } from './protocol.js';
-import { blockOf, insideWalk, sameBlock, selectedStorage } from './task-area.js';
+import { blockOf, distance, insideWalk, sameBlock, selectedStorage } from './task-area.js';
 import { checkSupplies, hasFood, planTask, shedAt } from './task-plan.js';
-import { PLANKS, STONE_MATERIALS } from './recipes.js';
+import { PLANKS, STONE_MATERIALS, short } from './recipes.js';
 import { LOGS } from './smelting.js';
 
-const distance = (a, b) => Math.hypot(a.x - b.x, a.y - b.y, a.z - b.z);
-const short = (name) => name.replace(/^minecraft:/, '');
 const coordinates = ({ x, y, z }) => `${x},${y},${z}`;
 const elapsed = (since) => Math.floor((performance.now() - since) / 1000);
 
@@ -322,7 +320,8 @@ export async function runTask(
     signal.throwIfAborted();
     report.status = 'verified';
   } catch (error) {
-    report.reason = timeout.aborted ? 'Task timed out.' : error.message;
+    if (timeout.aborted) report.reason = 'Task timed out.';
+    else report.reason = signal.aborted ? signal.reason.message : error.message;
     if (lastJob) report.lastJob = lastJob;
     report.remaining = plan.steps.slice(report.completed.length).map((step) => step.title);
   } finally {

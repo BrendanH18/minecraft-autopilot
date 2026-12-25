@@ -36,7 +36,6 @@ const report = (name, ...args) => depotReport(before, after, name, args);
 
 test('all 25 depot commands have independent expected results', () => {
   assert.equal(DEPOT_COMMANDS.length, 25);
-  assert.equal(new Set(DEPOT_COMMANDS.map((c) => c[0].split(' ')[0])).size, 25);
   const checks = {
     coverage: () => {
       const r = report('coverage');

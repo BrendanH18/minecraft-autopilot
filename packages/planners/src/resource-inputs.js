@@ -1,3 +1,5 @@
+import { difference, wholeFloor } from './resource-rounding.js';
+
 const MAX = 1_000_000;
 // Scalar kinds: N finite number in [0, MAX]; P also > 0; I safe integer in [0, MAX];
 // J positive safe integer; R ratio in [0, 1]. List kinds are comma-separated strings
@@ -25,6 +27,18 @@ export function read(value, kind) {
   return parts.map((v) => scalar(v, kind === 'C' ? 'I' : kind === 'W' ? 'P' : 'N'));
 }
 export const sum = (values) => values.reduce((n, v) => n + v, 0);
+// Split a whole total by weight, giving the leftovers to the largest remainders.
+// Remainders that differ only by roundoff tie, and ties go to the earlier entry.
+export function apportion(total, weights) {
+  const all = sum(weights),
+    ideal = weights.map((v) => (total * v) / all),
+    counts = ideal.map(wholeFloor),
+    order = ideal
+      .map((v, i) => ({ i, r: v - counts[i] }))
+      .sort((x, y) => difference(total + y.r, total + x.r) || x.i - y.i);
+  for (let n = total - sum(counts), i = 0; i < n; i++) counts[order[i].i]++;
+  return counts;
+}
 export function same(a, b) {
   if (a.length !== b.length) throw new Error('Lists must have equal lengths.');
 }

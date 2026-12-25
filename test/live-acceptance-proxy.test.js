@@ -28,6 +28,17 @@ async function target() {
   };
 }
 
+/** A target with a proxy in front, closed in that order: proxy first. */
+async function proxied(t) {
+  const server = await target();
+  const proxy = await startProxy({ port: server.port });
+  t.after(async () => {
+    await proxy.close();
+    await server.close();
+  });
+  return { server, proxy };
+}
+
 async function client(port) {
   const socket = connect({ host: '127.0.0.1', port });
   const received = [];
@@ -61,12 +72,7 @@ async function until(condition, timeoutMs = 2000) {
 const joined = (chunks) => Buffer.concat(chunks);
 
 test('the proxy forwards bytes unchanged and in order in both directions', async (t) => {
-  const server = await target();
-  const proxy = await startProxy({ port: server.port });
-  t.after(async () => {
-    await proxy.close();
-    await server.close();
-  });
+  const { server, proxy } = await proxied(t);
   assert.notEqual(proxy.port, server.port);
   const peer = await client(proxy.port);
   await until(() => server.connections.length === 1);
@@ -87,12 +93,7 @@ test('the proxy forwards bytes unchanged and in order in both directions', async
 });
 
 test('a paused direction holds the server replies until resumed, then delivers them in order', async (t) => {
-  const server = await target();
-  const proxy = await startProxy({ port: server.port });
-  t.after(async () => {
-    await proxy.close();
-    await server.close();
-  });
+  const { server, proxy } = await proxied(t);
   const peer = await client(proxy.port);
   await until(() => server.connections.length === 1);
   const upstream = server.connections[0];
@@ -119,12 +120,7 @@ test('a paused direction holds the server replies until resumed, then delivers t
 });
 
 test('pausing toServer or both holds the client packets, and later connections start paused', async (t) => {
-  const server = await target();
-  const proxy = await startProxy({ port: server.port });
-  t.after(async () => {
-    await proxy.close();
-    await server.close();
-  });
+  const { server, proxy } = await proxied(t);
   proxy.pause('both');
   const peer = await client(proxy.port);
   await until(() => server.connections.length === 1);
@@ -143,12 +139,7 @@ test('pausing toServer or both holds the client packets, and later connections s
 });
 
 test('an end from the server reaches the client only after the held bytes', async (t) => {
-  const server = await target();
-  const proxy = await startProxy({ port: server.port });
-  t.after(async () => {
-    await proxy.close();
-    await server.close();
-  });
+  const { server, proxy } = await proxied(t);
   const peer = await client(proxy.port);
   await until(() => server.connections.length === 1);
   proxy.pause('toClient');

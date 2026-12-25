@@ -20,19 +20,13 @@ final class SmeltProgress {
 
     private final int count;
     private final int baseline;
-    private final long stallNanos;
     private int taken;
     private long lastGain;
 
     /** {@code baseline} is the output held once the furnace is loaded, so fuel of the output's type is not counted. */
     SmeltProgress(int count, int baseline, long now) {
-        this(count, baseline, now, SmeltingRecipes.STALL_MS * 1_000_000L);
-    }
-
-    SmeltProgress(int count, int baseline, long now, long stallNanos) {
         this.count = count;
         this.baseline = baseline;
-        this.stallNanos = stallNanos;
         lastGain = now;
     }
 
@@ -58,7 +52,7 @@ final class SmeltProgress {
         if (taken >= count) return Next.DONE;
         if (outputWaiting && room <= 0) return Next.FULL;
         // Also bounds a take the server never confirms.
-        if (now - lastGain > stallNanos) return Next.STALLED;
+        if (now - lastGain > SmeltingRecipes.STALL_MS * 1_000_000L) return Next.STALLED;
         return outputWaiting ? Next.TAKE : Next.WAIT;
     }
 }

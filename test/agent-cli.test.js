@@ -1,66 +1,34 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { createServer } from 'node:http';
-import { execFile } from 'node:child_process';
-import { join } from 'node:path';
-import { projectRoot } from '../src/config.js';
-import { Harness } from '../src/harness.js';
-import { DemoDriver } from '../src/demo-driver.js';
-import { startBridge } from '../src/bridge-server.js';
-import { testDirectory } from './helpers.js';
+import { demoBridge, fakeOllama } from './cli-fixture.js';
 
 test('CLI verification returns exit 2 for a false success claim and exit 0 for observed criteria', {
   timeout: 15_000,
 }, async (t) => {
-  const directory = await testDirectory(t, 'agent-cli-');
-  const discoveryPath = join(directory, 'bridge.json');
-  const driver = new DemoDriver();
+  const { driver, harness, run: cli } = await demoBridge(t);
   driver.home = { ...driver.player.position };
   driver.player.position.x = 5;
   driver.inventory.push({ name: 'minecraft:oak_log', count: 10, slot: 1 });
-  const harness = new Harness(driver);
-  const bridge = await startBridge(harness, { discoveryPath });
   // A false claim is repeated after the rejected attempts.
   const thinking = [];
   let decisions = Array.from({ length: 3 }, () => ({ type: 'done', reason: 'Everything is complete.' }));
-  const model = createServer(async (request, response) => {
-    const chunks = [];
-    for await (const chunk of request) chunks.push(chunk);
-    const body = JSON.parse(Buffer.concat(chunks).toString());
+  const url = await fakeOllama(t, (_request, body) => {
     thinking.push(body.think);
-    const input = JSON.parse(body.messages[1].content);
-    assert.equal(input.criteria.collect.initialCount, 10);
-    response.writeHead(200, { 'Content-Type': 'application/json' });
-    response.end(JSON.stringify({ message: { content: JSON.stringify(decisions.shift()) } }));
-  });
-  await new Promise((resolve) => model.listen(0, '127.0.0.1', resolve));
-  t.after(async () => {
-    await bridge.close();
-    model.closeAllConnections();
-    await new Promise((resolve) => model.close(resolve));
+    assert.equal(JSON.parse(body.messages[1].content).criteria.collect.initialCount, 10);
+    return { message: { content: JSON.stringify(decisions.shift()) } };
   });
   const run = (...extra) =>
-    new Promise((resolve) =>
-      execFile(
-        process.execPath,
-        [
-          join(projectRoot, 'src/cli.js'),
-          '--bridge',
-          discoveryPath,
-          'agent',
-          'Collect eight additional oak logs and return home',
-          '--model',
-          'mock',
-          '--ollama',
-          `http://127.0.0.1:${model.address().port}`,
-          '--verify-collect',
-          'oak_log:8',
-          '--verify-home',
-          ...extra,
-        ],
-        { timeout: 10_000 },
-        (error, stdout, stderr) => resolve({ error, stdout, stderr }),
-      ),
+    cli(
+      'agent',
+      'Collect eight additional oak logs and return home',
+      '--model',
+      'mock',
+      '--ollama',
+      url,
+      '--verify-collect',
+      'oak_log:8',
+      '--verify-home',
+      ...extra,
     );
   const falseClaim = await run();
   assert.equal(falseClaim.error?.code, 2, falseClaim.stderr);
@@ -82,46 +50,12 @@ test('CLI verification returns exit 2 for a false success claim and exit 0 for o
 });
 
 test('CLI exposes final-state criteria and returns exit 2 at a step limit', { timeout: 15_000 }, async (t) => {
-  const directory = await testDirectory(t, 'criteria-cli-');
-  const driver = new DemoDriver();
+  const { driver, harness, run: cli } = await demoBridge(t);
   driver.home = { ...driver.player.position };
-  const harness = new Harness(driver);
-  const discoveryPath = join(directory, 'bridge.json');
-  const bridge = await startBridge(harness, { discoveryPath });
   let decision = { type: 'done', reason: 'Observed final state.' };
-  const model = createServer((request, response) => {
-    request.resume();
-    response.setHeader('Content-Type', 'application/json');
-    response.end(JSON.stringify({ message: { content: JSON.stringify(decision) } }));
-  });
-  await new Promise((resolve) => model.listen(0, '127.0.0.1', resolve));
-  t.after(async () => {
-    await bridge.close();
-    model.closeAllConnections();
-    await new Promise((resolve) => model.close(resolve));
-  });
+  const url = await fakeOllama(t, () => ({ message: { content: JSON.stringify(decision) } }));
   const run = (...flags) =>
-    new Promise((resolve) =>
-      execFile(
-        process.execPath,
-        [
-          join(projectRoot, 'src/cli.js'),
-          '--bridge',
-          discoveryPath,
-          'agent',
-          'Check the final state',
-          '--model',
-          'mock',
-          '--steps',
-          '1',
-          '--ollama',
-          `http://127.0.0.1:${model.address().port}`,
-          ...flags,
-        ],
-        { timeout: 10_000 },
-        (error, stdout, stderr) => resolve({ error, stdout, stderr }),
-      ),
-    );
+    cli('agent', 'Check the final state', '--model', 'mock', '--steps', '1', '--ollama', url, ...flags);
   const passed = await run(
     '--verify-health',
     '20',
@@ -154,19 +88,7 @@ test('CLI exposes final-state criteria and returns exit 2 at a step limit', { ti
 test('CLI validates withdraw and craft commands and passes their criteria to the planner', {
   timeout: 60_000,
 }, async (t) => {
-  const directory = await testDirectory(t, 'craft-cli-');
-  const discoveryPath = join(directory, 'bridge.json');
-  const bridge = await startBridge(new Harness(new DemoDriver()), { discoveryPath });
-  t.after(() => bridge.close());
-  const run = (...args) =>
-    new Promise((resolve) =>
-      execFile(
-        process.execPath,
-        [join(projectRoot, 'src/cli.js'), '--bridge', discoveryPath, ...args],
-        { timeout: 30_000 },
-        (error, stdout, stderr) => resolve({ error, stdout, stderr }),
-      ),
-    );
+  const { run } = await demoBridge(t);
   const [help, notCraftable, tooMany, badCriterion, dryRun] = await Promise.all([
     run('craft', '--help'),
     run('craft', 'diamond_pickaxe', '1'),

@@ -1,10 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { createServer } from 'node:http';
-import { execFile } from 'node:child_process';
 import { writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import { projectRoot } from '../src/config.js';
 import { runAgent } from '../src/agent.js';
 import {
   createObjective,
@@ -13,10 +10,8 @@ import {
   parseWaypointCriterion,
   resolveWaypointCriterion,
 } from '../src/objective.js';
-import { Harness } from '../src/harness.js';
-import { DemoDriver } from '../src/demo-driver.js';
-import { startBridge } from '../src/bridge-server.js';
-import { testDirectory } from './helpers.js';
+import { reply } from './agent-fixtures.js';
+import { demoBridge, fakeOllama } from './cli-fixture.js';
 
 const OVERWORLD = 'minecraft:overworld';
 function state() {
@@ -180,8 +175,6 @@ function storageAdapter({ inspectError } = {}) {
     },
   };
 }
-const reply = (decision) =>
-  new Response(JSON.stringify({ message: { content: JSON.stringify(decision) } }), { status: 200 });
 const scripted = (decisions, bodies = []) => {
   const queue = [...decisions];
   return async (_url, request) => {
@@ -367,6 +360,9 @@ test('a time budget cuts off a model request that outlasts it and returns time_b
   // AbortSignal.timeout does not keep Node alive, and the fake request holds no handle of its own.
   const keepAlive = setInterval(() => {}, 1000);
   t.after(() => clearInterval(keepAlive));
+  // The request's timer can fire before the wall clock reaches the deadline; a stopped clock makes that certain.
+  const now = Date.now();
+  t.mock.method(Date, 'now', () => now);
   const adapter = storageAdapter();
   let aborted = false;
   // Never answers; only the request's signal ends it.
@@ -388,40 +384,13 @@ test('a time budget cuts off a model request that outlasts it and returns time_b
   assert.equal(adapter.state.mode, 'manual');
 });
 
-function cli(args, env) {
-  return new Promise((resolve) =>
-    execFile(
-      process.execPath,
-      [join(projectRoot, 'src/cli.js'), ...args],
-      { timeout: 15_000, env },
-      (error, stdout, stderr) => resolve({ error, stdout, stderr }),
-    ),
-  );
-}
-
 test('the agent CLI resolves --verify-waypoint from saved waypoints and checks the other criteria', {
   timeout: 30_000,
 }, async (t) => {
-  const directory = await testDirectory(t, 'criteria-cli-');
-  const discoveryPath = join(directory, 'bridge.json');
-  const bridge = await startBridge(new Harness(new DemoDriver()), { discoveryPath });
-  t.after(() => bridge.close());
+  const { directory, run: cli } = await demoBridge(t);
   const replies = [];
-  const server = createServer(async (request, response) => {
-    for await (const _chunk of request);
-    response.setHeader('Content-Type', 'application/json');
-    response.end(JSON.stringify({ message: { content: JSON.stringify(replies.shift()) } }));
-  });
-  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
-  t.after(async () => {
-    server.closeAllConnections();
-    await new Promise((resolve) => server.close(resolve));
-  });
-  const env = { ...process.env, MC_AGENT_HOME: directory };
-  for (const name of ['MC_AGENT_MODEL', 'MC_AGENT_OLLAMA']) delete env[name];
-  const url = `http://127.0.0.1:${server.address().port}`;
-  const agent = (...args) =>
-    cli(['--bridge', discoveryPath, 'agent', 'Walk to base', '--model', 'mock', '--ollama', url, ...args], env);
+  const url = await fakeOllama(t, () => ({ message: { content: JSON.stringify(replies.shift()) } }));
+  const agent = (...args) => cli('agent', 'Walk to base', '--model', 'mock', '--ollama', url, ...args);
 
   const missing = await agent('--verify-waypoint', 'base', '--dry-run');
   assert.notEqual(missing.error, null);

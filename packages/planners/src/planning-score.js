@@ -1,6 +1,4 @@
-import { demand, same, sequence, sum } from './offline-kit.js';
-
-const command = (signature, types, description, run) => ({ signature, types, description, run });
+import { command, demand, same, sequence } from './offline-kit.js';
 
 function tunings(values) {
   demand(
@@ -304,7 +302,6 @@ const commands = [
     (bars, beats, units) => {
       same(bars, beats, units);
       const lengths = bars.map((count, i) => count * beats[i] * units[i]);
-      demand(Number.isSafeInteger(sum(lengths)), 'Score duration exceeds the supported integer range.');
       let tick = 0;
       return [0, ...lengths.map((length) => (tick += length))];
     },

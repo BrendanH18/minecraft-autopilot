@@ -28,7 +28,7 @@ mc-agent workbench translate trip.json -- -10 0 5 > shifted-trip.json
 7. `travel-segments <file>` measures straight-line distance between adjacent
    `goto` actions and totals only those measurable legs.
 8. `wait-timeline <file>` shows cumulative explicit wait time before/after each step.
-9. `item-uses <file>` lists the collect/deposit steps that reference each item.
+9. `item-uses <file>` lists the steps that name each item, whatever the action type.
 10. `bounds <file>` finds a bounding cuboid for goto destinations (null if none).
 11. `only <file> <type>` keeps just one type of action.
 12. `without <file> <type>` removes one type of action.
@@ -47,8 +47,8 @@ mc-agent workbench translate trip.json -- -10 0 5 > shifted-trip.json
     quota (1–2304), leaving already explicit quotas unchanged.
 22. `translate <file> <dx> <dy> <dz>` offsets goto destinations and refuses
     resulting coordinates outside the protocol world limits.
-23. `replace-item <file> <old> <replacement>` changes an item name in both
-    collection and deposit actions; bare names receive `minecraft:`.
+23. `replace-item <file> <old> <replacement>` changes an item name in every
+    action that names it; bare names receive `minecraft:`.
 24. `pause-after <file> <type> <seconds>` inserts a wait after each matching action.
 25. `bookend-home <file>` adds home calls before and after a routine.
 

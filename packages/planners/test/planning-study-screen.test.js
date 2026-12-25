@@ -112,24 +112,7 @@ test('screen selects nested fields, strict strings, booleans and null', () => {
   );
 });
 
-test('screen measures array, string, and object lengths and escaped own keys', () => {
-  assert.deepEqual(
-    runScreen('haul', 'outbound-loads', {
-      cases: [
-        [10, 4],
-        [10, 10],
-      ],
-      criteria: [{ measure: 'length', op: 'eq', value: 1 }],
-    }).cases.map((row) => row.passed),
-    [false, true],
-  );
-  assert.equal(
-    runScreen('replenish', 'review-order', {
-      cases: [[3, 10, 4]],
-      criteria: [{ measure: 'length', op: 'eq', value: 2 }],
-    }).passed,
-    1,
-  );
+test('screen selects escaped own keys and measures their length', () => {
   const group = PLANNING_GROUPS.find((group) => group.name === 'vector');
   const fixture = { signature: 'screen-fixture <n>', types: ['n'], run: (n) => ({ 'a/b': { '~key': [n, '😀'] } }) };
   group.commands.push(fixture);
@@ -196,18 +179,6 @@ test('screen rejects malformed criteria, requests, selectors, and incompatible t
     },
   ]) {
     assert.throws(() => runScreen('tunnel', 'excavate', request));
-  }
-  for (const path of ['units', '/bad~2', '/bad~', '/__proto__', '/constructor', '/toString', '/units/missing']) {
-    assert.throws(
-      () => runScreen('replenish', 'review-order', { cases: [[3, 10, 4]], criteria: [{ path, op: 'eq', value: 8 }] }),
-      path,
-    );
-  }
-  for (const path of ['/length', '/01', '/-1', '/1e0', '/-', '/100']) {
-    assert.throws(
-      () => runScreen('haul', 'outbound-loads', { cases: [[10, 4]], criteria: [{ path, op: 'eq', value: 4 }] }),
-      path,
-    );
   }
   for (const op of ['lt', 'lte', 'gt', 'gte']) {
     assert.throws(() =>

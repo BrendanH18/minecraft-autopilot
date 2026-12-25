@@ -8,48 +8,19 @@ import { dataDirectory, writePrivateJson } from './config.js';
 import { Vec3 } from 'vec3';
 import { OperationGate } from './operation-gate.js';
 import { blockOf, editable, harvestCells, insideWalk, sameBlock, smeltingStock } from './task-area.js';
-import { RECIPES, craftsFor, describeMissing, planCraft } from './recipes.js';
+import { COLLECTIBLE_BLOCKS, RECIPES, craftsFor, describeMissing, planCraft } from './recipes.js';
 import { SMELT_STALL_MS, SMELTS, planSmelt, smeltMessages, smeltRoom } from './smelting.js';
-import { BUILD_CONFIRM_MS, buildMessages, overlapsPlayer, planBuild } from './building.js';
+import { BUILD_CONFIRM_MS, buildMessages, cellKey, overlapsPlayer, planBuild } from './building.js';
+import { SAFE_FOOD } from './task-plan.js';
 import { escapingMessage, ProgressWatch, returnStuckMessage, StuckError, safeStep, yawToward } from './stuck-watch.js';
 
 const { pathfinder, Movements, goals } = pathfinderPackage;
-const COLLECT_BLOCKS = new Set([
-  'oak_log',
-  'birch_log',
-  'spruce_log',
-  'jungle_log',
-  'acacia_log',
-  'dark_oak_log',
-  'cherry_log',
-  'mangrove_log',
-  'dirt',
-  'cobblestone',
-  'sand',
-]);
 // Nearby blocks reported per kind in observations, as the Fabric mod reports them.
 const BLOCKS_PER_KIND = 3;
 const EATING_BACKOFF_MS = 10_000;
 const FAILED_EATING = 'Could not eat.';
-const SAFE_FOOD = new Set([
-  'bread',
-  'apple',
-  'golden_carrot',
-  'carrot',
-  'baked_potato',
-  'cooked_beef',
-  'cooked_porkchop',
-  'cooked_chicken',
-  'cooked_mutton',
-  'cooked_rabbit',
-  'cooked_cod',
-  'cooked_salmon',
-  'melon_slice',
-  'beetroot',
-]);
 const CONTAINERS = new Set(['chest', 'trapped_chest', 'barrel']);
 const AIR = new Set(['air', 'cave_air', 'void_air']);
-const USABLE_SUPPORT = new Set([...CONTAINERS, 'crafting_table', 'furnace', 'blast_furnace', 'smoker']);
 // Furnace window slots.
 const FURNACE_INPUT = 0;
 const FURNACE_FUEL = 1;
@@ -67,18 +38,17 @@ const BESIDE = [
 ];
 const CLOCKWISE = { north: 'east', east: 'south', south: 'west', west: 'north' };
 const OFFSETS = { north: [0, 0, -1], east: [1, 0, 0], south: [0, 0, 1], west: [-1, 0, 0] };
-// Saving a home re-reads the file, so homes another session saved since this one connected are kept (#127).
-// Only a missing file counts as empty; an unreadable one is refused rather than overwritten.
-async function readHomesForSave(path) {
+// Only a missing file counts as empty; an unreadable one is reported, and never overwritten.
+async function readHomes(path) {
   let homes;
   try {
     homes = JSON.parse(await readFile(path, 'utf8'));
   } catch (error) {
     if (error.code === 'ENOENT') return {};
-    throw new Error(`Cannot save the home: ${path} could not be read (${error.message}); fix or remove it.`);
+    throw new Error(`${path} could not be read (${error.message}); fix or remove it.`);
   }
   if (homes === null || typeof homes !== 'object' || Array.isArray(homes))
-    throw new Error(`Cannot save the home: ${path} does not hold a map of homes; fix or remove it.`);
+    throw new Error(`${path} does not hold a map of homes; fix or remove it.`);
   return homes;
 }
 // Contents of an open container window, one entry per item name.
@@ -105,9 +75,14 @@ const withProgress = (error, progress, placed) =>
         { progress },
       )
     : error;
-// Blocks with a screen or a use of their own: clicking one with a block in hand uses it instead of placing against it.
+// Full blocks with a block entity, a screen or a use of their own, which the Fabric mod never clicks either: clicking
+// one with a block in hand can use it instead of placing against it.
 const INTERACTIVE = new Set([
-  ...USABLE_SUPPORT,
+  ...CONTAINERS,
+  'crafting_table',
+  'furnace',
+  'blast_furnace',
+  'smoker',
   'ender_chest',
   'dispenser',
   'dropper',
@@ -121,6 +96,13 @@ const INTERACTIVE = new Set([
   'chiseled_bookshelf',
   'beehive',
   'bee_nest',
+  'beacon',
+  'spawner',
+  'trial_spawner',
+  'vault',
+  'suspicious_sand',
+  'suspicious_gravel',
+  'sculk_catalyst',
   'command_block',
   'chain_command_block',
   'repeating_command_block',
@@ -133,13 +115,12 @@ const BUILD_REACH = 4.5;
 const BUILD_WALK_REACH = 4;
 const eyeDistance = (position, cell) =>
   Math.hypot(position.x - (cell.x + 0.5), position.y + 1.62 - (cell.y + 0.5), position.z - (cell.z + 0.5));
-const cellKey = ({ x, y, z }) => `${x},${y},${z}`;
 const toVec3 = ({ x, y, z }) => new Vec3(x, y, z);
 /**
  * A pathfinder goal for building one cell: a standing node within reach whose hitbox stays clear of the cell, even
  * from 0.35 blocks off the node's centre, where the pathfinder may stop.
  */
-class BuildSpot extends (goals.Goal ?? class {}) {
+class BuildSpot extends goals.Goal {
   constructor(cell) {
     super();
     this.cell = cell;
@@ -151,21 +132,7 @@ class BuildSpot extends (goals.Goal ?? class {}) {
   isEnd(node) {
     const { cell } = this;
     const centre = { x: node.x + 0.5, y: node.y, z: node.z + 0.5 };
-    const near = 0.3 + 0.35;
-    const overlaps =
-      cell.x < centre.x + near &&
-      cell.x + 1 > centre.x - near &&
-      cell.z < centre.z + near &&
-      cell.z + 1 > centre.z - near &&
-      cell.y < centre.y + 1.8 &&
-      cell.y + 1 > centre.y;
-    return !overlaps && eyeDistance(centre, cell) <= BUILD_WALK_REACH;
-  }
-  hasChanged() {
-    return false;
-  }
-  isValid() {
-    return true;
+    return !overlapsPlayer(cell, centre, 0.3 + 0.35) && eyeDistance(centre, cell) <= BUILD_WALK_REACH;
   }
 }
 // Room for an item in the 36 main slots of an open window. bot.inventory only catches up when the window closes.
@@ -178,31 +145,48 @@ function windowRoom(window, type, stackSize) {
   }
   return room;
 }
+// The mobs that implement Minecraft 1.21.1's `Monster` interface, which the Fabric mod reports as threats. Some attack
+// only when provoked (enderman, piglin, zombified_piglin).
 const HOSTILES = new Set([
-  'zombie',
-  'husk',
-  'drowned',
-  'skeleton',
-  'stray',
-  'wither_skeleton',
-  'creeper',
-  'spider',
-  'cave_spider',
-  'endermite',
-  'silverfish',
-  'witch',
-  'pillager',
-  'vindicator',
-  'evoker',
-  'ravager',
-  'guardian',
-  'elder_guardian',
   'blaze',
+  'bogged',
+  'breeze',
+  'cave_spider',
+  'creeper',
+  'drowned',
+  'elder_guardian',
+  'ender_dragon',
+  'enderman',
+  'endermite',
+  'evoker',
   'ghast',
+  'giant',
+  'guardian',
+  'hoglin',
+  'husk',
+  'illusioner',
   'magma_cube',
-  'slime',
   'phantom',
+  'piglin',
+  'piglin_brute',
+  'pillager',
+  'ravager',
+  'shulker',
+  'silverfish',
+  'skeleton',
+  'slime',
+  'spider',
+  'stray',
+  'vex',
+  'vindicator',
   'warden',
+  'witch',
+  'wither',
+  'wither_skeleton',
+  'zoglin',
+  'zombie',
+  'zombie_villager',
+  'zombified_piglin',
 ]);
 
 export class MineflayerDriver {
@@ -211,6 +195,8 @@ export class MineflayerDriver {
     this.options = options;
     this.homes = homes;
     this.homesFile = homesFile;
+    // Why the saved homes could not be read, or null.
+    this.homesError = null;
     // Last contents this session read from each opened container, per world/player/dimension.
     this.containers = {};
     this.connected = true;
@@ -248,8 +234,9 @@ export class MineflayerDriver {
     }
     bot.pathfinder.setMovements(this.movements);
     bot.on('end', (reason) => {
+      // A kick has already said why; the socket closing after it says nothing more.
+      if (this.connected) this.lastError = String(reason || 'Disconnected');
       this.connected = false;
-      this.lastError = String(reason || 'Disconnected');
       this.controlController?.abort(new Error(this.lastError));
     });
     bot.on('kicked', (reason) => {
@@ -258,7 +245,7 @@ export class MineflayerDriver {
       this.controlController?.abort(new Error('Disconnected.'));
     });
     bot.on('error', (error) => {
-      this.lastError = error.message;
+      if (this.connected) this.lastError = error.message;
     });
     bot.on('death', () => this.controlController?.abort(new Error('Player died.')));
     this.containerTimeoutMs = 5000;
@@ -337,11 +324,13 @@ export class MineflayerDriver {
         if (signal?.aborted) onAbort();
       });
       const homesFile = join(storageDirectory, 'server-homes.json');
-      let homes = {};
-      try {
-        homes = JSON.parse(await readFile(homesFile, 'utf8'));
-      } catch {}
-      return new MineflayerDriver(bot, options, homes, homesFile);
+      let homesError = null;
+      const homes = await readHomes(homesFile).catch((error) => {
+        homesError = error.message;
+        log(`Saved homes are unavailable, so the bot has no shelter to retreat to: ${homesError}`);
+        return {};
+      });
+      return Object.assign(new MineflayerDriver(bot, options, homes, homesFile), { homesError });
     } catch (error) {
       // Ending an already closed connection arms a 30-second close timer that keeps the CLI alive.
       if (!bot._client.ended) bot.quit();
@@ -437,7 +426,7 @@ export class MineflayerDriver {
     // Up to three of each kind, as Fabric reports them, nearest first: the nearest of all kinds together are
     // nearly always the dirt underfoot, which hid every log and table from the planner.
     const here = bot.entity.position;
-    const positions = [...COLLECT_BLOCKS, 'crafting_table', 'furnace']
+    const positions = [...COLLECTIBLE_BLOCKS, 'crafting_table', 'furnace']
       .map((name) => bot.registry.blocksByName[name]?.id)
       .filter((id) => id !== undefined)
       .flatMap((id) => bot.findBlocks({ matching: id, maxDistance: 16, count: BLOCKS_PER_KIND }))
@@ -1159,17 +1148,22 @@ export class MineflayerDriver {
     switch (action.type) {
       case 'set_home': {
         // Take the identity and position before reading, and stop if a dimension change cancelled the save meanwhile.
+        // Read the file again, so homes another session saved since this one connected are kept (#127).
         const identity = this.identity();
         const { x, y, z } = this.bot.entity.position;
-        const homes = await readHomesForSave(this.homesFile);
+        const homes = await readHomes(this.homesFile).catch((error) => {
+          throw new Error(`Cannot save the home: ${error.message}`);
+        });
         signal?.throwIfAborted();
         homes[identity] = { x, y, z };
         await writePrivateJson(this.homesFile, homes);
         this.homes = homes;
+        this.homesError = null;
         return;
       }
       case 'home': {
         const home = this.homes[this.identity()];
+        if (!home && this.homesError) throw new Error(`Saved homes are unavailable: ${this.homesError}`);
         if (!home) throw new Error('No home saved for this server, player, and dimension.');
         await this.goTo(home, signal, this.movements, {
           watched: true,
@@ -1203,8 +1197,8 @@ export class MineflayerDriver {
         return;
       case 'collect': {
         const name = action.block.replace('minecraft:', '');
-        if (!COLLECT_BLOCKS.has(name))
-          throw new Error(`Supported collection targets: ${[...COLLECT_BLOCKS].join(', ')}`);
+        if (!COLLECTIBLE_BLOCKS.includes(name))
+          throw new Error(`Supported collection targets: ${COLLECTIBLE_BLOCKS.join(', ')}`);
         const blockId = this.bot.registry.blocksByName[name]?.id;
         if (blockId === undefined) throw new Error(`Block ${name} is unavailable in this Minecraft version.`);
         const harvestTools = this.bot.registry.blocksByName[name].harvestTools;
@@ -1234,16 +1228,14 @@ export class MineflayerDriver {
             .filter((item) => item.name === name)
             .reduce((sum, item) => sum + item.count, 0);
         const target = count() + action.count;
-        // Pickups only land in the 36 main slots (items() and emptySlotCount() exclude armor, offhand, and crafting);
+        // Pickups only land in the 36 main slots (items() excludes armor, offhand, and crafting);
         // a partial stack of the target with room still counts as space.
         const stackSize = this.bot.registry.itemsByName[name]?.stackSize ?? 64;
         const hasRoom = () => {
           const items = this.bot.inventory.items();
-          const empty =
-            typeof this.bot.inventory.emptySlotCount === 'function'
-              ? this.bot.inventory.emptySlotCount()
-              : 36 - items.length;
-          return empty > 0 || items.some((item) => item.name === name && item.count < (item.stackSize ?? stackSize));
+          return (
+            items.length < 36 || items.some((item) => item.name === name && item.count < (item.stackSize ?? stackSize))
+          );
         };
         const inventoryFull = () =>
           new Error(
@@ -1451,11 +1443,6 @@ export class MineflayerDriver {
     }
   }
 
-  taskContainer() {
-    const { x, y, z } = this.area.storage;
-    return { position: new Vec3(x, y, z) };
-  }
-
   async reachContainer(position, signal, scoped = false) {
     const block = this.bot.blockAt(position);
     if (!block || !CONTAINERS.has(block.name))
@@ -1565,9 +1552,10 @@ export class MineflayerDriver {
         });
       }
     }
-    return requested
-      ? 'Refreshed the requested storage from the server.'
-      : 'Refreshed previously opened storage from the server.';
+    if (requested) return 'Refreshed the requested storage from the server.';
+    return records.length
+      ? 'Refreshed previously opened storage from the server.'
+      : 'No previously opened storage to refresh.';
   }
 
   async deposit(action, signal) {
@@ -1583,7 +1571,7 @@ export class MineflayerDriver {
     if (before === 0) throw new Error(`No ${name} in inventory to deposit.`);
     if (action.count > before) throw new Error(`Only ${before} ${name} in inventory; cannot deposit ${action.count}.`);
     const amount = action.count ?? before;
-    const target = this.area ? this.taskContainer() : this.nearbyContainers()[0];
+    const target = this.area ? { position: toVec3(this.area.storage) } : this.nearbyContainers()[0];
     if (!target) throw new Error('No chest or barrel within 16 blocks. Move near storage first.');
     const { position } = target;
     const block = await this.reachContainer(position, signal);
@@ -1654,7 +1642,7 @@ export class MineflayerDriver {
     const name = action.item.replace('minecraft:', '');
     const type = this.bot.registry.itemsByName[name]?.id;
     if (type === undefined) throw new Error(`Unknown item ${name}.`);
-    const source = this.area ? this.taskContainer() : this.withdrawSource(action.item);
+    const source = this.area ? { position: toVec3(this.area.storage) } : this.withdrawSource(action.item);
     if (!source)
       throw new Error(
         `No chest or barrel within 16 blocks is known to hold ${name}, and none nearby is unopened. Move near storage that holds it first.`,
@@ -1764,16 +1752,11 @@ export class MineflayerDriver {
     const item = this.bot.inventory.items().find((stack) => stack.name === name);
     const at = this.bot.entity.position;
     const feet = at.floored();
-    // The player is 0.6 wide; a block overlapping that box cannot be placed.
-    const clear = (cell) =>
-      at.x + 0.3 <= cell.x || at.x - 0.3 >= cell.x + 1 || at.z + 0.3 <= cell.z || at.z - 0.3 >= cell.z + 1;
     const cell = BESIDE.map(([dx, dz]) => feet.offset(dx, 0, dz)).find(
       (cell) =>
         AIR.has(this.bot.blockAt(cell)?.name) &&
-        this.bot.blockAt(cell.offset(0, -1, 0))?.boundingBox === 'block' &&
-        // Clicking a block with a screen opens it instead of placing the block on it.
-        !USABLE_SUPPORT.has(this.bot.blockAt(cell.offset(0, -1, 0))?.name) &&
-        clear(cell),
+        this.clickable(this.bot.blockAt(cell.offset(0, -1, 0))) &&
+        !overlapsPlayer(cell, at),
     );
     if (!cell) throw new Error(`There is no free block with solid ground next to the player to place the ${label} on.`);
     await this.abortable(() => this.bot.equip(item, 'hand'), signal);

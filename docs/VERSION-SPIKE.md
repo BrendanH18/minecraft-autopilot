@@ -49,7 +49,7 @@ Sources: [Fabric game version list](https://meta.fabricmc.net/v2/versions/game),
 
 Sources: [Fabric API on maven](https://maven.fabricmc.net/net/fabricmc/fabric-api/fabric-api/maven-metadata.xml), [Fabric Loader versions](https://meta.fabricmc.net/v2/versions/loader), [Yarn versions](https://meta.fabricmc.net/v2/versions/yarn) (no build after `1.21.11+build.6`), [Fabric 26.1 post](https://fabricmc.net/2026/03/14/261.html), [Fabric 26.2 post](https://fabricmc.net/2026/06/15/262.html), [Loom releases](https://github.com/FabricMC/fabric-loom/releases), [Baritone releases](https://github.com/cabaletta/baritone/releases) (each release note names its Minecraft version), [mineflayer `lib/version.js`](https://github.com/PrismarineJS/mineflayer/blob/master/lib/version.js), [node-minecraft-protocol `src/version.js`](https://github.com/PrismarineJS/node-minecraft-protocol/blob/master/src/version.js), and the open pull requests for [mineflayer 26.3](https://github.com/PrismarineJS/mineflayer/pull/4206) and [node-minecraft-protocol 26.2](https://github.com/PrismarineJS/node-minecraft-protocol/pull/1550) / [26.3](https://github.com/PrismarineJS/node-minecraft-protocol/pull/1553).
 
-Baritone and npm details were read from the published artifacts themselves: the `fabric.mod.json` inside the Baritone jars, and `lib/version.js`, `src/version.js` and `protocolVersions.json` inside the npm tarballs. The Baritone v1.18.0 Fabric API jar's SHA-256 is `beec850e73591ab1dc81cb359d1d224ef3230a35d21dc6e72f8e8d287e7b79d2`. Re-check it in `scripts/setup-mod.js` when pinning.
+Baritone and npm details were read from the published artifacts themselves: the `fabric.mod.json` inside the Baritone jars, and `lib/version.js`, `src/version.js` and `protocolVersions.json` inside the npm tarballs. The Baritone v1.18.0 Fabric API jar's SHA-256 is `beec850e73591ab1dc81cb359d1d224ef3230a35d21dc6e72f8e8d287e7b79d2`. Re-check it when pinning in `src/bundle.js`.
 
 *Unverified:* that a Mineflayer bot created with `version: '26.1.2'` actually plays on a 26.1.2 server. minecraft-data resolves it to the 26.1 data, but Mineflayer only tests `26.1`, and an open [node-minecraft-protocol PR for 26.1.2](https://github.com/PrismarineJS/node-minecraft-protocol/pull/1487) suggests something may still differ. The first port step on the bot side is one `acceptance:bot` scenario on a 26.1.2 server jar. That needs runner changes first: `botArguments` in `scripts/live-acceptance/processes.js` always passes `MINECRAFT_VERSION` (1.21.1) as the bot's `--version`, and the default jar path and preflight are fixed to 1.21.1, so pass the tested version through and use `--server-jar`. Only a failure after the bot has joined counts as a compatibility result; a setup failure doesn't. If the bot really can't play, fall back to 26.1 for both sides; Baritone's `26.1.*` range and Fabric API `0.145.1+26.1` cover it.
 
@@ -57,7 +57,7 @@ Baritone and npm details were read from the published artifacts themselves: the 
 
 - 26.1 and later need Java 25, both to run the game and for the Gradle JVM ([Fabric 26.1 post](https://fabricmc.net/2026/03/14/261.html)). Loom 1.18 and later (1.19.4 is the newest) use Java 25's Foreign Function and Memory API ([Loom 1.18 release](https://github.com/FabricMC/fabric-loom/releases)), so they need Java 25 even for older targets. That is why 1.21.1 should stay on Loom ≤ 1.17 while it is maintained.
 - Files that pin Java 21 today:
-  - `mod/build.gradle` (`options.release = 21`, `sourceCompatibility`/`targetCompatibility`)
+  - `mod/build.gradle` (`options.release = 21`)
   - `mod/src/main/resources/minecraft_agent.mixins.json` (`JAVA_21`)
   - `mod/src/main/resources/fabric.mod.json` (`"java": ">=21"`)
   - `.github/workflows/ci.yml:60` and `.github/workflows/bot-acceptance.yml:42` (`java-version: 21`)
@@ -86,9 +86,8 @@ Grouped by the version that introduced each change. Items are confirmed by a lin
 - **Version pins.**
   - `mod/gradle.properties` (all five versions)
   - `mod/build.gradle` (Baritone jar name, `nether-pathfinder` path)
-  - `scripts/setup-mod.js` (Baritone name, tag, SHA-256)
-  - `scripts/package-mod.js:9,23,33,45,55` (Fabric API name and URL, install text, manifest `minecraft`)
-  - `src/bundle.js:15`
+  - `src/bundle.js` (Baritone and Fabric API names, URLs, SHA-256)
+  - `scripts/package-mod.js` (install text, manifest `minecraft`)
   - `fabric.mod.json` (`minecraft`, `fabricloader`, `java`)
   - `src/acceptance-gates.js:12,13,30`
   - `src/cli.js:1019` (default `--version 1.21.1`)

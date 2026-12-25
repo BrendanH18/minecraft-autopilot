@@ -1,6 +1,5 @@
 plugins {
     id 'fabric-loom' version '1.17.21'
-    id 'maven-publish'
     id 'com.diffplug.spotless' version '8.12.0'
 }
 
@@ -82,11 +81,6 @@ processResources {
 }
 
 tasks.withType(JavaCompile).configureEach { options.release = 21 }
-java {
-    sourceCompatibility = JavaVersion.VERSION_21
-    targetCompatibility = JavaVersion.VERSION_21
-    withSourcesJar()
-}
 test {
     useJUnitPlatform()
     inputs.file('../src/recipes.js')

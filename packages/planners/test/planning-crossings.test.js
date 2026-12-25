@@ -2,7 +2,6 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { calculateOffline } from '../src/offline-kit.js';
 import { crossingGroups } from '../src/planning-crossings.js';
-import { testStudyWorkflows } from './planning-study-workflow-checks.js';
 
 const harborplanCases = [
   ['quay-frontage', ['3,5,4', 2, 1], 18],
@@ -141,7 +140,6 @@ for (const [i, cases] of [harborplanCases, aqueductCases, viaductCases].entries(
     );
   });
   for (const [name, args, expected] of cases) {
-    testStudyWorkflows(group.name, name, args, expected);
     test(`${group.name} ${name}`, () => assert.deepEqual(calculateOffline(group, name, args).result, expected));
   }
 }

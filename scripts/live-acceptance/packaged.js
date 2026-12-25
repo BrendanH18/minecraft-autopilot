@@ -4,15 +4,12 @@
  * client's latest.log to confirm Fabric Loader ran in production mode with exactly those mods and no mixin or
  * linkage errors.
  */
-import { execFile } from 'node:child_process';
 import { readdir, readFile, writeFile, mkdir } from 'node:fs/promises';
 import { basename, dirname, join } from 'node:path';
-import { promisify } from 'node:util';
 import { collectProvenance } from '../../src/acceptance-tools.js';
-import { ARCHIVE_NAME, modBundleFiles } from '../../src/bundle.js';
+import { ARCHIVE_NAME, modBundleFiles, readArchiveEntry } from '../../src/bundle.js';
 import { projectRoot } from '../../src/config.js';
 
-const execFileAsync = promisify(execFile);
 export const DEFAULT_ARCHIVE = join(projectRoot, 'dist', ARCHIVE_NAME);
 export const PACKAGED_JARS = modBundleFiles.map(({ name }) => name);
 /** The top-level mod ids the three packaged jars provide. */
@@ -28,15 +25,6 @@ export function archiveNameProblem(archive) {
     : `--archive must point to ${ARCHIVE_NAME}, next to its ARCHIVE_SHA256SUMS and BUILD.json (as npm run build:mod writes them in dist/).`;
 }
 
-async function unzipEntry(archive, name) {
-  const { stdout } = await execFileAsync('unzip', ['-p', archive, name], {
-    encoding: 'buffer',
-    maxBuffer: 32 * 1024 * 1024,
-    timeout: 30_000,
-  });
-  return stdout;
-}
-
 /**
  * Writes the archive's three jars into `modsDir` (which must hold nothing else), then checks the archive and the
  * copies with collectProvenance: ARCHIVE_SHA256SUMS, BUILD.json inside and beside the ZIP, the bundle's own
@@ -45,7 +33,7 @@ async function unzipEntry(archive, name) {
  */
 export async function preparePackagedMods(
   { archive, modsDir },
-  { collect = collectProvenance, readEntry = unzipEntry } = {},
+  { collect = collectProvenance, readEntry = readArchiveEntry } = {},
 ) {
   const nameProblem = archiveNameProblem(archive);
   if (nameProblem) throw new Error(nameProblem);
@@ -73,10 +61,8 @@ export async function preparePackagedMods(
   if (mismatched.length)
     throw new Error(`The copied jars do not match the archive: ${mismatched.join(', ')}. ${warnings.join(' ')}`.trim());
   return {
-    archive,
     archiveSha256: provenance.archive.sha256,
     build: provenance.build,
-    modsDirectory: modsDir,
     jars: jars.map(({ name, sha256 }) => ({ name, sha256 })),
     warnings,
   };

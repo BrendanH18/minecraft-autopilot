@@ -1,5 +1,5 @@
-import { wholeFloor, budgetFits } from './resource-rounding.js';
-import { checked, demand, read, same, sum } from './resource-inputs.js';
+import { wholeFloor, budgetFits, difference, excess, fitFloor } from './resource-rounding.js';
+import { apportion, checked, demand, read, same, sum } from './resource-inputs.js';
 // Pure offline calculations. All quantities and rates are supplied by the caller.
 
 const NOTE =
@@ -71,6 +71,23 @@ const SPECS = {
   'funding-order': ['L', 'N'],
 };
 
+// Track what has been spent, not only what is left: repeated subtraction can
+// leave a remainder that is pure roundoff, or fall short of a cost that ties.
+function budgetOf(total) {
+  let spent = 0,
+    left = total;
+  return {
+    left: () => left,
+    fits: (cost) => cost <= left || (left > 0 && budgetFits(spent + cost, total)),
+    spend(cost) {
+      spent += cost;
+      left = budgetFits(total, spent) ? 0 : Math.max(0, left - cost);
+      return cost;
+    },
+  };
+}
+const coveredShare = (available, total) => (budgetFits(total, available) ? 1 : available / total);
+
 export function allocationCalculation(command, args = []) {
   if (!Object.hasOwn(SPECS, command)) throw new Error(`Unknown allocation command: ${command}.`);
   const spec = SPECS[command];
@@ -80,19 +97,15 @@ export function allocationCalculation(command, args = []) {
   switch (command) {
     case 'priority': {
       const [a, b] = values;
-      let left = b;
-      const granted = a.map((v) => {
-        const n = Math.min(v, left);
-        left -= n;
-        return n;
-      });
-      result = { granted, unspent: left, unfilled: a.map((v, i) => v - granted[i]) };
+      const budget = budgetOf(b);
+      const granted = a.map((v) => budget.spend(budget.fits(v) ? v : budget.left()));
+      result = { granted, unspent: budget.left(), unfilled: a.map((v, i) => v - granted[i]) };
       break;
     }
     case 'proportional': {
       const [a, b] = values;
       const total = sum(a);
-      result = { granted: a.map((v) => v * (total ? Math.min(1, b / total) : 0)), unspent: Math.max(0, b - total) };
+      result = { granted: a.map((v) => v * coveredShare(b, total)), unspent: excess(b, total) };
       break;
     }
     case 'weighted': {
@@ -117,7 +130,7 @@ export function allocationCalculation(command, args = []) {
         remaining -= sorted[i];
       }
       const granted = budgetFits(total, b) ? [...a] : a.map((v) => Math.min(v, level));
-      result = { granted, unspent: Math.max(0, b - total) };
+      result = { granted, unspent: excess(b, total) };
       break;
     }
     case 'minimum-first': {
@@ -130,37 +143,37 @@ export function allocationCalculation(command, args = []) {
       const minima = sum(a);
       demand(budgetFits(minima, c), 'Budget cannot cover minimums.');
       const residual = b.map((v, i) => v - a[i]),
-        total = sum(residual),
-        fraction = total ? Math.max(0, Math.min(1, (c - minima) / total)) : 0;
-      result = { granted: a.map((v, i) => v + residual[i] * fraction), unspent: Math.max(0, c - sum(b)) };
+        wanted = sum(b),
+        fraction = budgetFits(wanted, c) ? 1 : Math.max(0, Math.min(1, (c - minima) / sum(residual)));
+      result = { granted: a.map((v, i) => v + residual[i] * fraction), unspent: excess(c, wanted) };
       break;
     }
     case 'whole-jobs': {
       const [a, b] = values;
-      let left = b;
+      const budget = budgetOf(b);
       const accepted = [];
       a.forEach((v, i) => {
-        if (budgetFits(v, left)) {
+        if (budget.fits(v)) {
           accepted.push(i + 1);
-          left = Math.max(0, left - v);
+          budget.spend(v);
         }
       });
-      result = { accepted, unspent: left };
+      result = { accepted, unspent: budget.left() };
       break;
     }
     case 'cheapest-jobs': {
       const [a, b] = values;
-      let left = b;
+      const budget = budgetOf(b);
       const accepted = [];
       for (const v of a
         .map((cost, i) => ({ cost, index: i + 1 }))
         .sort((x, y) => x.cost - y.cost || x.index - y.index)) {
-        if (budgetFits(v.cost, left)) {
+        if (budget.fits(v.cost)) {
           accepted.push(v.index);
-          left = Math.max(0, left - v.cost);
+          budget.spend(v.cost);
         }
       }
-      result = { accepted, unspent: left };
+      result = { accepted, unspent: budget.left() };
       break;
     }
     case 'value-order': {
@@ -169,7 +182,7 @@ export function allocationCalculation(command, args = []) {
       result = {
         ranked: a
           .map((cost, i) => ({ job: i + 1, ratio: b[i] / cost }))
-          .sort((x, y) => y.ratio - x.ratio || x.job - y.job),
+          .sort((x, y) => difference(y.ratio, x.ratio) || x.job - y.job),
       };
       break;
     }
@@ -223,13 +236,13 @@ export function allocationCalculation(command, args = []) {
       const [a, b] = values;
       const cost = sum(b),
         rounds = wholeFloor(a / cost);
-      result = { rounds, costPerRound: cost, remaining: a - rounds * cost };
+      result = { rounds, costPerRound: cost, remaining: excess(a, rounds * cost) };
       break;
     }
     case 'reconcile': {
       const [a, b] = values;
       same(a, b);
-      result = { changes: a.map((v, i) => b[i] - v), totalChange: sum(b) - sum(a) };
+      result = { changes: a.map((v, i) => b[i] - v), totalChange: difference(sum(b), sum(a)) };
       break;
     }
     case 'rebalance': {
@@ -245,32 +258,30 @@ export function allocationCalculation(command, args = []) {
       const [a, b, c] = values;
       same(a, b);
       const size = sum(a.map((v, i) => v * b[i])),
-        fraction = size ? Math.min(1, c / size) : 1;
+        fraction = coveredShare(c, size);
       result = { fraction, granted: a.map((v) => v * fraction), usedCapacity: size * fraction };
       break;
     }
     case 'priority-capacity': {
       const [a, b, c] = values;
       same(a, b);
-      let left = c;
+      const budget = budgetOf(c);
       const granted = a.map((v, i) => {
-        const n = Math.min(v, wholeFloor(left / b[i]));
-        left = Math.max(0, left - n * b[i]);
+        const n = Math.min(
+          v,
+          fitFloor(budget.left() / b[i], (k) => budget.fits(k * b[i])),
+        );
+        budget.spend(n * b[i]);
         return n;
       });
-      result = { granted, unusedCapacity: left };
+      result = { granted, unusedCapacity: budget.left() };
       break;
     }
     case 'workers': {
       const [a, b] = values;
       demand(b <= 1000, 'Too many workers.');
-      const total = sum(a);
-      demand(total > 0, 'At least one workload must be positive.');
-      const ideal = a.map((v) => (b * v) / total),
-        counts = ideal.map(Math.floor),
-        order = ideal.map((v, i) => ({ i, r: v - counts[i] })).sort((x, y) => y.r - x.r || x.i - y.i);
-      for (let n = b - sum(counts), i = 0; i < n; i++) counts[order[i].i]++;
-      result = { workers: counts };
+      demand(sum(a) > 0, 'At least one workload must be positive.');
+      result = { workers: apportion(b, a) };
       break;
     }
     case 'capacity-gap': {
@@ -284,21 +295,19 @@ export function allocationCalculation(command, args = []) {
     }
     case 'priority-floor': {
       const [a, b, c] = values;
-      let left = b;
+      const budget = budgetOf(b);
       const granted = a.map((v) => {
-        const amount = Math.min(v, left);
-        if (amount < c) return 0;
-        left -= amount;
-        return amount;
+        if (v < c || !budget.fits(c)) return 0;
+        return budget.spend(budget.fits(v) ? v : Math.max(c, budget.left()));
       });
-      result = { granted, unspent: left };
+      result = { granted, unspent: budget.left() };
       break;
     }
     case 'budget-sensitivity': {
       const [a, b, c] = values;
       const total = sum(a),
-        before = total ? Math.min(1, b / total) : 1,
-        after = total ? Math.min(1, (b + c) / total) : 1;
+        before = coveredShare(b, total),
+        after = coveredShare(b + c, total);
       result = { beforeFraction: before, afterFraction: after, additionalGrants: a.map((v) => v * (after - before)) };
       break;
     }

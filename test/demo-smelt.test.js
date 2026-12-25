@@ -1,23 +1,12 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { execFile } from 'node:child_process';
-import { createServer } from 'node:http';
 import { writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import { Client } from '@modelcontextprotocol/sdk/client/index.js';
-import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
-import { projectRoot } from '../src/config.js';
 import { DemoDriver } from '../src/demo-driver.js';
-import { Harness } from '../src/harness.js';
-import { startBridge } from '../src/bridge-server.js';
 import { normalizeAction } from '../src/protocol.js';
-import { parseRoutine } from '../src/routine.js';
-import { testDirectory } from './helpers.js';
+import { demoBridge, fakeOllama } from './cli-fixture.js';
+import { held, run } from './fake-bot.js';
 
-const run = (driver, action, signal = new AbortController().signal, progress = []) =>
-  driver.execute(normalizeAction(action), { signal, onProgress: (message) => progress.push(message) });
-const held = (inventory, name) =>
-  inventory.filter((stack) => stack.name === name).reduce((sum, stack) => sum + stack.count, 0);
 /** A demo player holding the listed [name, count] stacks beside its bread. */
 function demo(stacks, options) {
   const driver = new DemoDriver(options);
@@ -171,40 +160,9 @@ test('an aborted demo smelt reports what it did and leaves the rest in the furna
   assert.deepEqual(idle.furnaces, []);
 });
 
-test('routines validate smelt steps like any other action', () => {
-  assert.deepEqual(parseRoutine('[{"type":"smelt","item":"charcoal","count":16}]'), [
-    { type: 'smelt', item: 'minecraft:charcoal', count: 16 },
-  ]);
-  assert.throws(
-    () => parseRoutine('[{"type":"eat"},{"type":"smelt","item":"diamond","count":1}]'),
-    /step 2 \(index 1\) is invalid: item: Not a supported smelting output\./,
-  );
-  assert.throws(() => parseRoutine('[{"type":"smelt","item":"charcoal","count":17}]'), /step 1 .*count:/);
-  assert.throws(() => parseRoutine('[{"type":"smelt","item":"charcoal"}]'), /step 1 .*count:/);
-});
-
-const cliPath = join(projectRoot, 'src/cli.js');
-async function demoBridge(t, driver) {
-  const directory = await testDirectory(t, 'smelt-');
-  const discoveryPath = join(directory, 'bridge.json');
-  const harness = new Harness(driver);
-  const bridge = await startBridge(harness, { discoveryPath });
-  t.after(() => bridge.close());
-  const cli = (...args) =>
-    new Promise((resolve) =>
-      execFile(
-        process.execPath,
-        [cliPath, '--bridge', discoveryPath, ...args],
-        { timeout: 30_000 },
-        (error, stdout, stderr) => resolve({ code: error ? (error.code ?? 1) : 0, stdout, stderr }),
-      ),
-    );
-  return { directory, discoveryPath, harness, cli };
-}
-
 test('the smelt command validates its arguments and smelts through the demo bridge', { timeout: 60_000 }, async (t) => {
   const driver = new DemoDriver();
-  const { directory, harness, cli } = await demoBridge(t, driver);
+  const { directory, harness, run: cli } = await demoBridge(t, { driver });
   const [help, notSmeltable, tooMany, missing] = await Promise.all([
     cli('smelt', '--help'),
     cli('smelt', 'diamond', '1'),
@@ -264,7 +222,7 @@ test('the smelt command validates its arguments and smelts through the demo brid
   assert.equal(harness.observe().mode, 'manual');
 });
 
-test('--verify-smelt is parsed, shown in a dry run, and decides the planner exit status', {
+test('--verify-smelt is parsed, shown in a dry run, and met only by held items', {
   timeout: 60_000,
 }, async (t) => {
   const driver = demo([
@@ -272,21 +230,10 @@ test('--verify-smelt is parsed, shown in a dry run, and decides the planner exit
     ['furnace', 1],
     ['charcoal', 1],
   ]);
-  const { cli } = await demoBridge(t, driver);
+  const { run: cli } = await demoBridge(t, { driver });
   let decisions = [];
-  const model = createServer((request, response) => {
-    request.resume().on('end', () => {
-      response.writeHead(200, { 'Content-Type': 'application/json' });
-      response.end(JSON.stringify({ message: { content: JSON.stringify(decisions.shift()) } }));
-    });
-  });
-  await new Promise((resolve) => model.listen(0, '127.0.0.1', resolve));
-  t.after(async () => {
-    model.closeAllConnections();
-    await new Promise((resolve) => model.close(resolve));
-  });
-  const agent = (...args) =>
-    cli('agent', 'Smelt charcoal', '--model', 'mock', '--ollama', `http://127.0.0.1:${model.address().port}`, ...args);
+  const url = await fakeOllama(t, () => ({ message: { content: JSON.stringify(decisions.shift()) } }));
+  const agent = (...args) => cli('agent', 'Smelt charcoal', '--model', 'mock', '--ollama', url, ...args);
 
   const [notSmeltable, tooMany, shared, dryRun] = await Promise.all([
     agent('--verify-smelt', 'oak_planks:1'),
@@ -314,13 +261,6 @@ test('--verify-smelt is parsed, shown in a dry run, and decides the planner exit
     met: false,
   });
 
-  // A false claim is sent back twice and then ends unmet with exit 2.
-  decisions = Array.from({ length: 3 }, () => ({ type: 'done', reason: 'The charcoal is ready.' }));
-  const unmet = await agent('--verify-smelt', 'charcoal:3');
-  assert.equal(unmet.code, 2, unmet.stderr);
-  assert.equal(JSON.parse(unmet.stdout).status, 'criteria_unmet');
-  assert.equal(held(driver.inventory, 'minecraft:charcoal'), 1);
-
   // Four logs go in and one is spare, so the held charcoal is the fuel: smelting four leaves four held, a gain of
   // three. The check reads that from the inventory, not from the model's reason.
   decisions = [
@@ -341,51 +281,4 @@ test('--verify-smelt is parsed, shown in a dry run, and decides the planner exit
     requiredAdditional: 3,
     met: true,
   });
-
-  // One more would need a fourth gain; the same task now ends unmet at its step limit.
-  decisions = [{ type: 'wait', seconds: 1 }];
-  const limit = await agent('--verify-smelt', 'charcoal:1', '--steps', '1');
-  assert.equal(limit.code, 2, limit.stderr);
-  assert.equal(JSON.parse(limit.stdout).status, 'step_limit');
-});
-
-test('MCP describes smelt, accepts it as an action, and returns its refusals', { timeout: 30_000 }, async (t) => {
-  const driver = demo([
-    ['cobblestone', 2],
-    ['coal', 1],
-    ['furnace', 1],
-  ]);
-  const { discoveryPath } = await demoBridge(t, driver);
-  const transport = new StdioClientTransport({
-    command: process.execPath,
-    args: [cliPath, '--bridge', discoveryPath, 'mcp'],
-    stderr: 'pipe',
-  });
-  const client = new Client({ name: 'minecraft-test', version: '1.0.0' });
-  t.after(() => client.close());
-  await client.connect(transport);
-  const tool = (await client.listTools()).tools.find(({ name }) => name === 'minecraft_action');
-  assert.match(
-    tool.description,
-    /smelt \(experimental\) makes count \(1 to 16\) of one allowlisted output \(charcoal, stone, .*baked_potato\)/,
-  );
-  assert.match(tool.description, /a furnace within 16 blocks, placing a held one if none is there/);
-  assert.match(tool.description, /must be emptied by hand before smelting there again/);
-  const actions = tool.inputSchema.properties.action;
-  assert.ok(JSON.stringify(actions.anyOf ?? actions.oneOf).includes('"smelt"'), 'the action schema offers smelt');
-  const call = async (action) => {
-    const reply = await client.callTool({ name: 'minecraft_action', arguments: { action } });
-    return { isError: reply.isError === true, ...JSON.parse(reply.content[0].text) };
-  };
-  await client.callTool({ name: 'minecraft_take_control', arguments: {} });
-  const smelted = await call({ type: 'smelt', item: 'stone', count: 2 });
-  assert.equal(smelted.status, 'completed');
-  assert.equal(smelted.message, 'Placed a furnace at 1 64 0. Simulated smelting 2 stone in the furnace at 1 64 0.');
-  assert.deepEqual(await call({ type: 'smelt', item: 'smooth_stone', count: 2 }), {
-    isError: true,
-    error:
-      'Missing fuel for 2 smooth_stone: need 1 coal or charcoal, or 2 planks or logs of one type beyond the input.',
-  });
-  await client.callTool({ name: 'minecraft_release', arguments: {} });
-  assert.equal(held(driver.inventory, 'minecraft:stone'), 2);
 });

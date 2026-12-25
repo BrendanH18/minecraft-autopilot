@@ -26,7 +26,7 @@ The 25 additions are:
 14. `block-types`: counts of observed entries by block type.
 15. `block-bounds`: bounding box of located observed blocks, or null when none are located. This is not the backend's search radius.
 16. `block-levels`: observed block counts grouped by block Y, ascending.
-17. `block-directions`: observed block counts grouped by compass direction.
+17. `block-directions`: observed block counts grouped by compass direction from the player's block.
 18. `logs`: observed vanilla logs and Nether stems, nearest known distances first. No claim that all nearby trees are reported.
 19. `ores`: observed standard ores, deepslate variants, Nether ores, and ancient debris, nearest first.
 20. `hazards`: observed potentially harmful block types, including lava, fire, cactus, and powder snow. Block state, falls, and unseen dangers are not assessed.

@@ -1,4 +1,4 @@
-import { wholeFloor, wholeCeil } from './resource-rounding.js';
+import { wholeFloor, wholeCeil, budgetFits, excess, fitCeil } from './resource-rounding.js';
 import { checked, demand, read, same, sum } from './resource-inputs.js';
 // Pure offline calculations. All quantities and rates are supplied by the caller.
 
@@ -124,12 +124,12 @@ export function fuelplanCalculation(command, args = []) {
       const [a, b, c] = values;
       const required = a * b,
         fuel = wholeCeil(required / c);
-      result = { fuel, requiredSeconds: required, wastedSeconds: Math.max(0, fuel * c - required) };
+      result = { fuel, requiredSeconds: required, wastedSeconds: excess(fuel * c, required) };
       break;
     }
     case 'capacity': {
       const [a, b, c] = values;
-      result = { items: wholeFloor((a * b) / c), leftoverSeconds: Math.max(0, a * b - wholeFloor((a * b) / c) * c) };
+      result = { items: wholeFloor((a * b) / c), leftoverSeconds: excess(a * b, wholeFloor((a * b) / c) * c) };
       break;
     }
     case 'furnace-split': {
@@ -155,8 +155,10 @@ export function fuelplanCalculation(command, args = []) {
     }
     case 'burn-credit': {
       const [a, b, c, d] = values;
-      const needed = Math.max(0, a * b - c);
-      result = { newFuel: wholeCeil(needed / d), creditedSeconds: Math.min(c, a * b), uncoveredSeconds: needed };
+      const required = a * b,
+        needed = excess(required, c),
+        newFuel = fitCeil(needed / d, (n) => budgetFits(required, c + n * d));
+      result = { newFuel, creditedSeconds: Math.min(c, required), uncoveredSeconds: needed };
       break;
     }
     case 'fuel-cost': {
@@ -232,7 +234,7 @@ export function fuelplanCalculation(command, args = []) {
     case 'substitute': {
       const [a, b, c] = values;
       const count = wholeCeil((a * b) / c);
-      result = { count, excessSeconds: Math.max(0, count * c - a * b) };
+      result = { count, excessSeconds: excess(count * c, a * b) };
       break;
     }
     case 'restart-loss': {

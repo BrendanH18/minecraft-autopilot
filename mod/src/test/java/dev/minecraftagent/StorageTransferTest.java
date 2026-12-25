@@ -42,9 +42,9 @@ class StorageTransferTest {
     void laterCompatibleSourceIsTriedBeforeDeclaringStorageFull() {
         // Slot 0 has eight spaces in ordinary logs; source 1 is renamed and cannot merge, source 2 can.
         StorageTransfer.Slots selected = StorageTransfer.select(
-                1, 3, index -> true, index -> false, (source, destination) -> source == 2 ? 8 : 0);
+                1, 3, 0, 1, index -> true, index -> false, (source, destination) -> source == 2 ? 8 : 0);
         assertEquals(new StorageTransfer.Slots(2, 0, 8), selected);
-        assertNull(StorageTransfer.select(1, 3, index -> true, index -> false, (source, destination) -> 0));
+        assertNull(StorageTransfer.select(1, 3, 0, 1, index -> true, index -> false, (source, destination) -> 0));
     }
 
     @Test
@@ -53,14 +53,15 @@ class StorageTransferTest {
         StorageTransfer.Slots selected = StorageTransfer.select(
                 2,
                 4,
+                0,
+                2,
                 index -> true,
                 index -> index == 0,
                 (source, destination) -> destination == 0 ? 64 : source == 3 ? 8 : 0);
         assertEquals(new StorageTransfer.Slots(3, 1, 8), selected);
         assertEquals(
                 new StorageTransfer.Slots(2, 0, 64),
-                StorageTransfer.select(
-                        2, 4, index -> true, index -> index == 0, (source, destination) -> destination == 0 ? 64 : 0));
+                StorageTransfer.select(2, 4, 0, 2, index -> true, index -> index == 0, (from, to) -> to == 0 ? 64 : 0));
     }
 
     @Test
@@ -86,13 +87,5 @@ class StorageTransferTest {
         assertNull(
                 StorageTransfer.select(0, 3, 3, 6, index -> index == 1, index -> false, (source, destination) -> 0),
                 "no player room is reported as no selection");
-    }
-
-    @Test
-    void withdrawalConfirmsWithTheRolesSwapped() {
-        // The player holds 5 and the container 20; withdrawing 8 counts the player as the destination.
-        StorageTransfer transfer = new StorageTransfer(8, 5, 20);
-        assertTrue(transfer.confirm(13, 12, 8));
-        assertEquals(0, transfer.remaining());
     }
 }

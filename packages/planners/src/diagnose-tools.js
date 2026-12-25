@@ -38,6 +38,22 @@ export const DIAGNOSE_COMMANDS = [
   ['deposit-demand <file>', 'Summarize explicit deposit requests and unbounded deposit-all requests.'],
   ['wait-demand <file>', 'Sum requested wait durations, not elapsed waiting.'],
 ];
+function streaks(data, event, resets) {
+  const found = [];
+  for (const run of data.runs) {
+    let streak = [];
+    const flush = () => {
+      if (streak.length) found.push({ run: run.run, lines: streak, length: streak.length });
+      streak = [];
+    };
+    for (const row of run.rows) {
+      if (row.data.event === event) streak.push(row.line);
+      else if (resets(row)) flush();
+    }
+    flush();
+  }
+  return found;
+}
 function pairs(data) {
   const pairs = [];
   for (const run of data.runs) {
@@ -275,43 +291,18 @@ export function diagnoseReport(content, command) {
         }),
       };
       break;
-    case 'failure-streaks': {
-      const streaks = [];
-      for (const run of data.runs) {
-        let streak = [];
-        const flush = () => {
-          if (streak.length) streaks.push({ run: run.run, lines: streak, length: streak.length });
-          streak = [];
-        };
-        for (const row of run.rows) {
-          if (row.data.event === 'error') streak.push(row.line);
-          else if (row.data.event === 'result') flush();
-        }
-        flush();
-      }
-      result = { streaks };
+    case 'failure-streaks':
+      result = { streaks: streaks(data, 'error', (row) => row.data.event === 'result') };
       break;
-    }
     case 'rejection-streaks': {
-      const streaks = [],
-        rejected = new Set(
-          pairs(data)
-            .filter((p) => p.outcome?.data.event === 'rejection')
-            .map((p) => p.row.line),
-        );
-      for (const run of data.runs) {
-        let streak = [];
-        const flush = () => {
-          if (streak.length) streaks.push({ run: run.run, lines: streak, length: streak.length });
-          streak = [];
-        };
-        for (const row of run.rows) {
-          if (row.data.event === 'rejection') streak.push(row.line);
-          else if (row.data.event === 'decision' && !rejected.has(row.line)) flush();
-        }
-        flush();
-      }
-      result = { streaks };
+      const rejected = new Set(
+        pairs(data)
+          .filter((p) => p.outcome?.data.event === 'rejection')
+          .map((p) => p.row.line),
+      );
+      result = {
+        streaks: streaks(data, 'rejection', (row) => row.data.event === 'decision' && !rejected.has(row.line)),
+      };
       break;
     }
     case 'repeated-decisions':

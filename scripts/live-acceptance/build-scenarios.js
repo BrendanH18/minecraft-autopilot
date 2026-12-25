@@ -4,11 +4,10 @@
 // checks the player's Inventory and Pos and the job's `placed` cells against those reads. Kept apart from
 // scenarios.js, which spreads them in.
 import { buildMessages } from '../../src/building.js';
-import { bridgeItemTotals, distance, itemTotals, sameTotals } from './nbt-parse.js';
+import { distance, itemTotals, sameTotals } from './nbt-parse.js';
+import { center, forceload, killDrops, laneOrigin, point, resetPlayer, STAND, teleport } from './lane.js';
+import { bridgeAgrees } from './vitals.js';
 
-// Superflat 1.21.1 and lane spacing as in scenarios.js: the grass block at y -61 is the ground.
-const STAND = -60;
-const laneOrigin = (lane) => ({ x: 96 + 64 * lane, z: 0 });
 const COBBLESTONE = 'minecraft:cobblestone';
 const STONE = 'minecraft:stone';
 const AIR = 'minecraft:air';
@@ -17,14 +16,8 @@ const RELEASE =
 // The interrupted build: a row long enough that the player is still walking along it when the interrupt lands.
 const ROW = 12;
 
-const point = (o, dx, y, dz) => ({ x: o.x + dx, y, z: o.z + dz });
-const center = (p) => ({ x: p.x + 0.5, y: p.y, z: p.z + 0.5 });
 const xyz = ({ x, y, z }) => `${x} ${y} ${z}`;
 const key = ({ x, y, z }) => `${x},${y},${z}`;
-const forceload = (o, verb) => `forceload ${verb} ${o.x - 16} ${o.z - 16} ${o.x + 16} ${o.z + 16}`;
-const killDrops = (o) => `kill @e[type=item,x=${o.x},y=${STAND},z=${o.z},distance=..32]`;
-const resetPlayer = (bot) => [`clear ${bot}`, `effect clear ${bot}`];
-const teleport = (bot, p) => `tp ${bot} ${p.x} ${p.y} ${p.z}`;
 const NEIGHBOURS = [
   [0, -1, 0],
   [1, 0, 0],
@@ -136,11 +129,6 @@ const baseline = (ctx, plan, before, occupied = []) => {
     { before, held: plan.held },
   );
 };
-const bridgeAgrees = (ctx, state, server) =>
-  ctx.check('bridge inventory agrees with the server', sameTotals(bridgeItemTotals(state.inventory), server), {
-    bridge: bridgeItemTotals(state.inventory),
-    server,
-  });
 const sameCells = (a, b) =>
   Array.isArray(a) && a.length === b.length && a.every((cell, index) => key(cell) === key(b[index]));
 /** Whether each cell, in order, rests on the ground or touches a fixture block or a cell placed before it. */

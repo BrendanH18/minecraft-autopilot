@@ -1,4 +1,5 @@
-import { playerPosition, headingBetween, uniqueContainers } from '../../../src/cli-views.js';
+import { countBy, playerPosition, headingBetween, uniqueContainers } from '../../../src/cli-views.js';
+import { axes, cuboid } from './navigation.js';
 
 // Reports describe the backend's partial observation, never a complete world scan.
 export const SURVEY_REPORTS = {
@@ -29,20 +30,10 @@ export const SURVEY_REPORTS = {
   'observation-coverage': 'Show which optional observation collections are reported.',
 };
 
-const located = (entry) => entry && ['x', 'y', 'z'].every((axis) => Number.isFinite(entry[axis]));
-const floor = (point) => Object.fromEntries(['x', 'y', 'z'].map((axis) => [axis, Math.floor(point[axis])]));
+const located = (entry) => entry && axes.every((axis) => Number.isFinite(entry[axis]));
+const floor = (point) => Object.fromEntries(axes.map((axis) => [axis, Math.floor(point[axis])]));
 const local = (value, size) => ((value % size) + size) % size;
 const nameOf = (entry) => entry.type ?? entry.name ?? 'unknown';
-const group = (entries, key) => {
-  const counts = new Map();
-  for (const entry of entries) {
-    const name = key(entry);
-    counts.set(name, (counts.get(name) ?? 0) + 1);
-  }
-  return [...counts]
-    .map(([name, count]) => ({ name, count }))
-    .sort((a, b) => b.count - a.count || String(a.name).localeCompare(String(b.name)));
-};
 const LOG = /^minecraft:(?:(?:oak|spruce|birch|jungle|acacia|dark_oak|mangrove|cherry)_log|(?:crimson|warped)_stem)$/;
 const ORE =
   /^minecraft:(?:(?:deepslate_)?(?:coal|iron|copper|gold|redstone|emerald|lapis|diamond)_ore|nether_gold_ore|nether_quartz_ore|ancient_debris)$/;
@@ -79,10 +70,10 @@ export function surveyView(state, report, { now = Date.now() } = {}) {
       }))
       .sort((a, b) => (a.distance ?? Infinity) - (b.distance ?? Infinity));
   const observed = (field, data) => ({ supported: Array.isArray(state[field]), scope: 'partial_observation', ...data });
-  const directions = (field) => {
+  const directions = (field, heading) => {
     const entries = collection(field).filter(located);
     return observed(field, {
-      groups: group(entries, (entry) => headingBetween(position, entry).compass ?? 'same_column'),
+      groups: countBy(entries, (entry) => heading(entry).compass ?? 'same_column'),
       unlocated: collection(field).length - entries.length,
     });
   };
@@ -110,8 +101,8 @@ export function surveyView(state, report, { now = Date.now() } = {}) {
       };
     case 'section':
       return {
-        section: Object.fromEntries(['x', 'y', 'z'].map((axis) => [axis, Math.floor(block[axis] / 16)])),
-        local: Object.fromEntries(['x', 'y', 'z'].map((axis) => [axis, local(block[axis], 16)])),
+        section: Object.fromEntries(axes.map((axis) => [axis, Math.floor(block[axis] / 16)])),
+        local: Object.fromEntries(axes.map((axis) => [axis, local(block[axis], 16)])),
       };
     case 'region': {
       const x = Math.floor(block.x / 512),
@@ -167,7 +158,7 @@ export function surveyView(state, report, { now = Date.now() } = {}) {
       };
     }
     case 'threat-types':
-      return observed('threats', { types: group(collection('threats'), nameOf) });
+      return observed('threats', { types: countBy(collection('threats'), nameOf) });
     case 'nearest-threat': {
       const threats = measured('threats');
       return observed('threats', {
@@ -186,7 +177,7 @@ export function surveyView(state, report, { now = Date.now() } = {}) {
       });
     }
     case 'threat-directions':
-      return directions('threats');
+      return directions('threats', (entry) => headingBetween(position, entry));
     case 'threat-elevation': {
       const threats = collection('threats');
       return observed('threats', {
@@ -197,33 +188,25 @@ export function surveyView(state, report, { now = Date.now() } = {}) {
       });
     }
     case 'block-types':
-      return observed('blocks', { types: group(collection('blocks'), nameOf) });
+      return observed('blocks', { types: countBy(collection('blocks'), nameOf) });
     case 'block-bounds': {
       const blocks = collection('blocks').filter(located);
       return observed('blocks', {
         count: blocks.length,
-        bounds: blocks.length
-          ? {
-              min: Object.fromEntries(
-                ['x', 'y', 'z'].map((axis) => [axis, Math.min(...blocks.map((entry) => entry[axis]))]),
-              ),
-              max: Object.fromEntries(
-                ['x', 'y', 'z'].map((axis) => [axis, Math.max(...blocks.map((entry) => entry[axis]))]),
-              ),
-            }
-          : null,
+        bounds: blocks.length ? cuboid(blocks) : null,
         unlocated: collection('blocks').length - blocks.length,
       });
     }
     case 'block-levels':
       return observed('blocks', {
-        levels: group(collection('blocks').filter(located), (entry) => Math.floor(entry.y))
+        levels: countBy(collection('blocks').filter(located), (entry) => Math.floor(entry.y))
           .map(({ name, count }) => ({ y: name, count }))
           .sort((a, b) => a.y - b.y),
         unlocated: collection('blocks').filter((entry) => !located(entry)).length,
       });
     case 'block-directions':
-      return directions('blocks');
+      // Blocks are reported by corner, so compare block with block.
+      return directions('blocks', (entry) => headingBetween(block, floor(entry)));
     case 'logs':
       return selectedBlocks((name) => LOG.test(name));
     case 'ores':
@@ -237,7 +220,7 @@ export function surveyView(state, report, { now = Date.now() } = {}) {
       return selectedBlocks((name) => name === 'minecraft:water' || name === 'minecraft:lava');
     case 'container-types':
       return observed('containers', {
-        types: group(uniqueContainers(collection('containers')), nameOf),
+        types: countBy(uniqueContainers(collection('containers')), nameOf),
         contents: 'last_observed',
       });
     case 'container-coverage': {
@@ -252,7 +235,6 @@ export function surveyView(state, report, { now = Date.now() } = {}) {
       });
     }
     case 'container-age': {
-      if (!Number.isFinite(now)) throw new Error('Current time must be finite.');
       return observed('containers', {
         contents: 'last_observed',
         containers: uniqueContainers(collection('containers')).map((entry) => ({
@@ -290,5 +272,4 @@ export function registerSurvey(program, { view }) {
       .command(name)
       .description(description)
       .action(() => view((state) => surveyView(state, name)));
-  return command;
 }

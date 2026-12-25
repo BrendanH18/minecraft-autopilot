@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { calculateOffline } from '../src/offline-kit.js';
 import { muralGroup } from '../src/planning-mural.js';
-import { testStudyWorkflows } from './planning-study-workflow-checks.js';
+import { close } from './assert-close.js';
 
 const raster = (width, height, pixels) => ({ width, height, pixels });
 // 1 1 0
@@ -99,7 +99,7 @@ test('mural fixtures cover every command in catalog order', () => {
   );
 });
 for (const [name, args, expected] of cases) {
-  testStudyWorkflows('mural', name, [...base, ...args], expected);
+  test(`mural ${name}`, () => close(calculateOffline(muralGroup, name, [...base, ...args]).result, expected));
 }
 test('mural rejects incomplete rows, bad bounds and oversized transforms', () => {
   const run = (name, ...args) => calculateOffline(muralGroup, name, args).result;

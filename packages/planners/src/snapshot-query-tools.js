@@ -1,4 +1,3 @@
-import { parseSnapshot } from '../../../src/cli-views.js';
 import { readLedgerSnapshot, ledgerNumber } from './ledger-tools.js';
 // Paths are JSON Pointers (RFC 6901), so keys containing dots remain addressable.
 export function pointerParts(pointer) {
@@ -34,12 +33,13 @@ export function pointerGet(value, pointer) {
 const escape = (s) => s.replace(/~/g, '~0').replace(/\//g, '~1');
 function walkEvidence(input) {
   const nodes = [];
-  const visit = (value, path, depth) => {
+  const visit = (value, path, depth, field = null) => {
     if (typeof value === 'number' && !Number.isFinite(value)) throw new Error('Evidence numbers must be finite.');
-    if (depth > 40 || nodes.length >= 20000) throw new Error('Evidence traversal limited to depth40 and20000 nodes.');
-    nodes.push({ path, value, depth });
+    if (depth > 40 || nodes.length >= 20000) throw new Error('Evidence traversal limited to depth 40 and 20000 nodes.');
+    nodes.push({ path, value, depth, field });
     if (value !== null && typeof value === 'object')
-      for (const [key, v] of Object.entries(value)) visit(v, `${path}/${escape(key)}`, depth + 1);
+      for (const [key, v] of Object.entries(value))
+        visit(v, `${path}/${escape(key)}`, depth + 1, Array.isArray(value) ? null : key);
   };
   visit(input, '', 0);
   return nodes;
@@ -82,20 +82,19 @@ function canonical(value) {
     .join(',')}}`;
 }
 export function snapshotQueryReport(value, command, args = []) {
-  parseSnapshot(JSON.stringify(value));
   const nodes = walkEvidence(value),
     leaves = nodes.filter((n) => n.value === null || typeof n.value !== 'object'),
     view = (n) => ({ path: n.path, type: kind(n.value), value: n.value });
   const get = (p) => pointerGet(value, p);
   const listArgs = () => {
     const ps = args.flat();
-    if (!ps.length || ps.length > 100) throw new Error('Give 1 to100 pointers.');
+    if (!ps.length || ps.length > 100) throw new Error('Give 1 to 100 pointers.');
     ps.forEach(pointerParts);
     return ps;
   };
   const text = () => {
     if (typeof args[0] !== 'string' || !args[0].length || args[0].length > 1000)
-      throw new Error('Give 1 to1000 text characters.');
+      throw new Error('Give 1 to 1000 text characters.');
     return args[0];
   };
   let result;
@@ -152,10 +151,7 @@ export function snapshotQueryReport(value, command, args = []) {
       break;
     case 'key-frequency': {
       const counts = new Map();
-      for (const n of nodes.filter((n) => n.path)) {
-        const k = pointerParts(n.path).at(-1);
-        counts.set(k, (counts.get(k) ?? 0) + 1);
-      }
+      for (const { field } of nodes) if (field !== null) counts.set(field, (counts.get(field) ?? 0) + 1);
       result = Object.fromEntries(counts);
       break;
     }

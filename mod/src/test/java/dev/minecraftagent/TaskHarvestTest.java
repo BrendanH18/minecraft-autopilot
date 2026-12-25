@@ -16,6 +16,22 @@ class TaskHarvestTest {
     }
 
     @Test
+    void aSweepAfterAnotherCutGetsItsOwnTime() {
+        long second = 1_000_000_000L;
+        var sweep = new TaskHarvest.Sweep();
+        assertTrue(sweep.advance(second));
+        assertTrue(sweep.settling(second));
+        assertTrue(sweep.advance(16 * second));
+        assertFalse(sweep.settling(16 * second));
+        assertFalse(sweep.advance(16 * second + 1));
+        sweep.end();
+        assertTrue(sweep.advance(40 * second));
+        assertTrue(sweep.settling(40 * second));
+        assertTrue(sweep.advance(55 * second));
+        assertFalse(sweep.advance(55 * second + 1));
+    }
+
+    @Test
     void floatingOrHoveringHasToLastLongerThanTheTopOfAJump() {
         var cut = new TaskHarvest.CutWindow(0);
         assertTrue(cut.advance(0));

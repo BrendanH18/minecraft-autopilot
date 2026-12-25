@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import { execFile } from 'node:child_process';
-import { readFile, readdir, lstat } from 'node:fs/promises';
+import { readFile, readdir, lstat, rm } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import { promisify } from 'node:util';
 
@@ -20,6 +20,16 @@ export const FABRIC_API_JAR = {
 export const modBundleFiles = [{ name: AGENT_JAR_NAME }, BARITONE_JAR, FABRIC_API_JAR];
 
 const execFileAsync = promisify(execFile);
+
+/** Reads one archive entry. Only the mod jars may be larger than 64 KiB. */
+export async function readArchiveEntry(archivePath, name) {
+  const { stdout } = await execFileAsync('unzip', ['-p', resolve(archivePath), name], {
+    encoding: 'buffer',
+    maxBuffer: name.startsWith('mods/') ? 32 * 1024 * 1024 : 64 * 1024,
+    timeout: 30_000,
+  });
+  return stdout;
+}
 
 async function regularFile(path) {
   if (!(await lstat(path)).isFile()) throw new Error(`Bundle entry must be a regular file: ${path}`);
@@ -48,6 +58,18 @@ async function verifyBundleContents(readEntry, expectedFiles) {
     if (file.sha256 && digest !== file.sha256) throw new Error(`Pinned dependency checksum mismatch: ${file.name}`);
   }
   return { verified: true, files: names };
+}
+
+/** Deletes bundle jars that packaging left under another version's name; any other file stays for the entry check. */
+export async function removeOldModJars(modsDirectory) {
+  const current = modBundleFiles.map(({ name }) => name);
+  for (const entry of await readdir(modsDirectory, { withFileTypes: true }))
+    if (
+      entry.isFile() &&
+      !current.includes(entry.name) &&
+      /^(?:minecraft-agent|fabric-api|baritone[a-z-]*)-[0-9][\w.+-]*\.jar$/.test(entry.name)
+    )
+      await rm(join(modsDirectory, entry.name), { force: true });
 }
 
 async function checkLooseEntries(directory, expectedFiles) {
@@ -103,11 +125,7 @@ export async function verifyModArchive(directory, { expectedFiles = modBundleFil
     throw new Error('Archive bundle files must be regular files.');
   }
   const readEntry = async (name) => {
-    const { stdout: packed } = await execFileAsync('unzip', ['-p', archivePath, name], {
-      encoding: 'buffer',
-      maxBuffer: name.startsWith('mods/') ? 32 * 1024 * 1024 : 64 * 1024,
-      timeout: 10_000,
-    });
+    const packed = await readArchiveEntry(archivePath, name);
     if (compareLoose && !packed.equals(await regularFile(join(directory, name))))
       throw new Error(`Archive entry differs from loose bundle: ${name}`);
     return packed;

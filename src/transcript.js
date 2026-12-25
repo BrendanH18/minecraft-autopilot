@@ -24,6 +24,39 @@ export async function readTranscript(path) {
   }
 }
 
+/** Splits a transcript into runs. Lines that are not JSON objects with a string `event` count as invalid. */
+export function transcriptData(content) {
+  if (typeof content !== 'string') throw new Error('The transcript must be text.');
+  const rows = [],
+    invalid = [],
+    runs = [];
+  let run = null;
+  content.split('\n').forEach((text, i) => {
+    if (!text.trim()) return;
+    let data;
+    try {
+      data = JSON.parse(text);
+    } catch {}
+    const valid = data !== null && typeof data === 'object' && !Array.isArray(data) && typeof data.event === 'string';
+    // A run ends at its finish; a later finish without its own start (an attempt that failed early) is a separate run.
+    if (!run || (valid && (data.event === 'start' || run.finished))) {
+      run = { run: runs.length + 1, rows: [], invalid: [], finished: false };
+      runs.push(run);
+    }
+    if (!valid) {
+      const row = { line: i + 1, run: run.run, text };
+      invalid.push(row);
+      run.invalid.push(row);
+      return;
+    }
+    const row = { line: i + 1, run: run.run, data };
+    rows.push(row);
+    run.rows.push(row);
+    if (data.event === 'finish') run.finished = true;
+  });
+  return { rows, invalid, runs };
+}
+
 const text = (value) => (typeof value === 'string' ? value : null);
 
 /**
@@ -31,30 +64,12 @@ const text = (value) => (typeof value === 'string' ? value : null);
  * Lines that are not JSON objects with a string `event` count as invalid, never as an error.
  */
 export function summarizeTranscript(content, { run } = {}) {
-  if (typeof content !== 'string') throw new Error('The transcript must be text.');
-  const runs = [];
-  let current = null;
-  for (const line of content.split('\n')) {
-    if (!line.trim()) continue;
-    let event;
-    try {
-      event = JSON.parse(line);
-    } catch {
-      event = null;
-    }
-    const valid = event && typeof event === 'object' && !Array.isArray(event) && typeof event.event === 'string';
-    // A run ends at its finish; a later finish without its own start (an attempt that failed early) is a separate run.
-    if (!current || (valid && (event.event === 'start' || current.finished)))
-      runs.push((current = { events: [], invalidLines: 0, finished: false }));
-    if (valid) {
-      current.events.push(event);
-      if (event.event === 'finish') current.finished = true;
-    } else current.invalidLines++;
-  }
+  const { runs } = transcriptData(content);
   if (run !== undefined && !(Number.isInteger(run) && run >= 1 && run <= runs.length))
     throw new Error(`Choose a run from 1 to ${runs.length}.`);
   const index = run === undefined ? runs.length - 1 : run - 1;
-  const { events, invalidLines } = runs[index] ?? { events: [], invalidLines: 0 };
+  const { rows, invalid } = runs[index] ?? { rows: [], invalid: [] };
+  const events = rows.map((row) => row.data);
   const start = events.find((event) => event.event === 'start');
   const finish = events.findLast((event) => event.event === 'finish');
   const count = (name) => events.filter((event) => event.event === name).length;
@@ -76,7 +91,7 @@ export function summarizeTranscript(content, { run } = {}) {
     rejections: count('rejection'),
     errors: count('error'),
     results: count('result'),
-    invalidLines,
+    invalidLines: invalid.length,
     goal: text(start?.goal),
     model: text(start?.model),
     started,

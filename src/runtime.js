@@ -49,14 +49,17 @@ export async function claimBridge(discoveryPath) {
   throw new Error('Could not claim bridge ownership.');
 }
 
-export async function assertBridgeNotRunning(path) {
+export async function assertBridgeNotRunning(
+  path,
+  message = `A bridge is already running for ${path}. Close it before starting another.`,
+) {
   let lock;
   try {
     lock = JSON.parse(await readFile(`${path}.lock`, 'utf8'));
   } catch (error) {
     if (error.code !== 'ENOENT') throw new Error(`Cannot verify bridge ownership at ${path}.lock`);
   }
-  if (lock && processIsAlive(lock.pid)) throw new Error('Close the game/bridge process before cleaning runtime files.');
+  if (lock && processIsAlive(lock.pid)) throw new Error(message);
   let config;
   try {
     config = await readBridge(path);
@@ -70,8 +73,7 @@ export async function assertBridgeNotRunning(path) {
     });
     if (response.ok) throw new Error('LIVE_BRIDGE');
   } catch (error) {
-    if (error.message === 'LIVE_BRIDGE')
-      throw new Error('Close the game/bridge process before cleaning runtime files.');
+    if (error.message === 'LIVE_BRIDGE') throw new Error(message);
   }
 }
 
@@ -91,7 +93,10 @@ export async function cleanupRuntime({
   caches = false,
   dryRun = false,
 } = {}) {
-  await assertBridgeNotRunning(join(directory, 'bridge.json'));
+  await assertBridgeNotRunning(
+    join(directory, 'bridge.json'),
+    'Close the game/bridge process before cleaning runtime files.',
+  );
   const paths = ['bridge.json', 'bridge.json.lock', 'profile.json', 'tests', 'tmp'].map((name) =>
     join(directory, name),
   );

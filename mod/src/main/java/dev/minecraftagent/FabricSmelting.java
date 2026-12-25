@@ -25,7 +25,7 @@ final class FabricSmelting {
     private final TaskLimits limits;
     private final Item output;
     private ScreenHandler handler;
-    private SmeltingRecipes.At at;
+    private BuildingRules.Cell at;
     /** Set once clicks went into the furnace. */
     private SmeltProgress progress;
 
@@ -83,7 +83,7 @@ final class FabricSmelting {
     }
 
     /** The opened furnace's handler and block position; the next tick loads it. */
-    void use(ScreenHandler handler, SmeltingRecipes.At at) {
+    void use(ScreenHandler handler, BuildingRules.Cell at) {
         this.handler = handler;
         this.at = at;
     }
@@ -97,7 +97,7 @@ final class FabricSmelting {
      * What an interrupted smelt had done, from state captured before any cleanup. The count is read again from the
      * inventory only while the acting player is still alive in the same world: a death or a new world replaces it.
      */
-    String interrupted(SmeltingRecipes.At placed, boolean samePlayer) {
+    String interrupted(BuildingRules.Cell placed, boolean samePlayer) {
         if (progress != null && samePlayer && !client.player.isDead()) progress.observe(held(), System.nanoTime());
         return SmeltingRecipes.interrupted(
                 placed, progress != null, progress == null ? 0 : progress.taken(), count, recipe.output(), at);
@@ -214,12 +214,7 @@ final class FabricSmelting {
 
     /** How many of the output the hotbar and main inventory hold. */
     private int held() {
-        int total = 0;
-        for (int index = 0; index < InventoryRoom.MAIN_SLOTS; index++) {
-            ItemStack stack = client.player.getInventory().getStack(index);
-            if (stack.isOf(output)) total += stack.getCount();
-        }
-        return total;
+        return FabricStorage.count(client.player.getInventory().main, output);
     }
 
     private void click(int slot, int button, SlotActionType action) {

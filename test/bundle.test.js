@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { mkdir, writeFile, unlink, symlink, rm, readFile } from 'node:fs/promises';
+import { mkdir, writeFile, unlink, symlink, rm, readFile, readdir } from 'node:fs/promises';
 import { join } from 'node:path';
 import {
   MOD_VERSION,
@@ -9,6 +9,7 @@ import {
   ARCHIVE_NAME,
   BARITONE_JAR,
   FABRIC_API_JAR,
+  removeOldModJars,
   verifyModArchive,
   verifyModBundle,
 } from '../src/bundle.js';
@@ -68,6 +69,15 @@ test('altering a dependency and its manifest cannot override the pinned upstream
   await writeFile(join(directory, 'mods/dependency.jar'), 'modified');
   await writeFile(join(directory, 'SHA256SUMS'), `${digest('app')}  app.jar\n${digest('modified')}  dependency.jar\n`);
   await assert.rejects(verifyModBundle(directory, expected), /Pinned dependency checksum mismatch/);
+});
+
+test('packaging clears its own jars of other versions and leaves the current and foreign files', async (t) => {
+  const directory = await testDirectory(t, 'bundle-old-');
+  const kept = [AGENT_JAR_NAME, BARITONE_JAR.name, FABRIC_API_JAR.name, 'extra.jar', 'minecraft-agent-notes.txt'];
+  const old = ['minecraft-agent-0.0.9.jar', 'baritone-api-fabric-1.11.2.jar', 'fabric-api-0.115.0+1.21.1.jar'];
+  for (const name of [...kept, ...old]) await writeFile(join(directory, name), name);
+  await removeOldModJars(directory);
+  assert.deepEqual((await readdir(directory)).sort(), kept.sort());
 });
 
 test('extra jars, duplicate entries, and path traversal invalidate the bundle', async (t) => {

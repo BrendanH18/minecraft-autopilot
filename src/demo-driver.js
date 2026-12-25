@@ -1,13 +1,12 @@
 import { setTimeout as delay } from 'node:timers/promises';
-import { RECIPES, craftsFor, describeMissing, planCraft } from './recipes.js';
+import { RECIPES, craftsFor, describeMissing, planCraft, short } from './recipes.js';
 import { FUELS, SMELTS, SMELT_TICKS, planSmelt, smeltMessages, smeltRoom } from './smelting.js';
-import { EMPTY_BLOCKS, buildMessages, heldCount, overlapsPlayer, planBuild } from './building.js';
+import { EMPTY_BLOCKS, buildMessages, cellKey, heldCount, overlapsPlayer, planBuild } from './building.js';
 import { harvestCells, sameBlock, smeltingStock } from './task-area.js';
 
 export const demoScenarios = ['default', 'hungry', 'hostile', 'stocked', 'full', 'workshop'];
 const MAIN_SLOTS = 36;
 const STACK_SIZE = 64;
-const short = (name) => name.replace('minecraft:', '');
 // Tools do not stack; every other demo item stacks to 64.
 const stackSize = (name) => (/_(?:pickaxe|axe|shovel)$/.test(name) ? 1 : STACK_SIZE);
 /** Room for `name` in the 36 main slots: empty slots plus partial stacks of it. */
@@ -36,7 +35,7 @@ function addItems(inventory, name, count) {
   }
   return count - remaining;
 }
-/** Removes `count` of `name` from the inventory's stacks in slot order. */
+/** Removes `count` of `name` from the inventory's stacks in slot order; returns the inventory without emptied stacks. */
 function removeItems(inventory, name, count) {
   let remaining = count;
   for (const stack of inventory.filter((stack) => stack.name === name)) {
@@ -44,10 +43,10 @@ function removeItems(inventory, name, count) {
     stack.count -= taken;
     remaining -= taken;
   }
+  return inventory.filter((stack) => stack.count > 0);
 }
 // The one block the demo world starts with besides its chest.
 const OAK_LOG = Object.freeze({ name: 'minecraft:oak_log', x: 5, y: 64, z: 5 });
-const cellKey = ({ x, y, z }) => `${x},${y},${z}`;
 // Build pacing: each block is placed this long after the last, so a cancel, stop, or expiry can land between blocks.
 const BUILD_STEP_MS = 40;
 const FULL_STACKS = [
@@ -61,7 +60,6 @@ export class DemoDriver {
   constructor({ scenario = 'default' } = {}) {
     if (!demoScenarios.includes(scenario))
       throw new Error(`Unknown demo scenario: ${scenario}. Use ${demoScenarios.join(', ')}.`);
-    this.scenario = scenario;
     this.player = {
       name: 'DemoPlayer',
       uuid: 'demo',
@@ -113,11 +111,7 @@ export class DemoDriver {
       });
   }
   observe() {
-    const { x, y, z } = this.player.position;
-    const threats = this.threats.map((threat) => ({
-      ...threat,
-      distance: Math.hypot(threat.x - x, threat.y - y, threat.z - z),
-    }));
+    const threats = this.threats.map((threat) => ({ ...threat, distance: this.distanceTo(threat) }));
     return structuredClone({
       backend: 'demo',
       connected: true,
@@ -178,16 +172,14 @@ export class DemoDriver {
     }
     if (action.type === 'eat') {
       await delay(100, undefined, { signal });
-      const food = this.inventory.find((item) => item.name === 'minecraft:bread' && item.count > 0);
-      if (!food) throw new Error('No food.');
-      food.count--;
+      if (!heldCount(this.inventory, 'minecraft:bread')) throw new Error('No food.');
+      this.inventory = removeItems(this.inventory, 'minecraft:bread', 1);
       this.player.hunger = 20;
       return;
     }
     if (action.type === 'collect') {
       await delay(200, undefined, { signal });
       // Like the server bot: partial stacks of the target fill first, then empty main slots; what was collected stays.
-      this.inventory = this.inventory.filter((stack) => stack.count > 0);
       let added = 0;
       if (area) {
         for (const cell of harvestCells(area)) {
@@ -206,18 +198,10 @@ export class DemoDriver {
     }
     if (action.type === 'deposit') {
       await delay(200, undefined, { signal });
-      const held = this.inventory
-        .filter((item) => item.name === action.item)
-        .reduce((sum, item) => sum + item.count, 0);
+      const held = heldCount(this.inventory, action.item);
       if (held === 0 || action.count > held) throw new Error(`Only ${held} ${action.item} in inventory.`);
-      let remaining = action.count ?? held;
-      const amount = remaining;
-      for (const item of this.inventory.filter((item) => item.name === action.item)) {
-        const moved = Math.min(item.count, remaining);
-        item.count -= moved;
-        remaining -= moved;
-      }
-      this.inventory = this.inventory.filter((item) => item.count > 0);
+      const amount = action.count ?? held;
+      this.inventory = removeItems(this.inventory, action.item, amount);
       const items = this.chest.items || [];
       const before = structuredClone(items);
       this.chest.firstSeen ??= structuredClone(items);
@@ -259,9 +243,10 @@ export class DemoDriver {
   async withdraw(action, signal) {
     const name = short(action.item);
     const known = this.chest.items;
-    const at = this.player.position;
-    const inRange = Math.hypot(this.chest.x - at.x, this.chest.y - at.y, this.chest.z - at.z) <= 16;
-    if (!inRange || (known && !known.some((item) => item.name === action.item && item.count > 0)))
+    if (
+      this.distanceTo(this.chest) > 16 ||
+      (known && !known.some((item) => item.name === action.item && item.count > 0))
+    )
       throw new Error(
         `No chest or barrel within 16 blocks is known to hold ${name}, and none nearby is unopened. Move near storage that holds it first.`,
       );
@@ -271,7 +256,6 @@ export class DemoDriver {
     this.chest.firstSeen ??= structuredClone(items);
     const stored = items.find((item) => item.name === action.item)?.count || 0;
     const requested = action.count ?? stored;
-    this.inventory = this.inventory.filter((stack) => stack.count > 0);
     const withdrawn = addItems(this.inventory, action.item, Math.min(requested, stored));
     const left = stored - withdrawn;
     this.chest.items = items
@@ -298,23 +282,18 @@ export class DemoDriver {
   async craft(action, signal, onProgress) {
     const recipe = RECIPES[action.item];
     const name = short(action.item);
-    if (!recipe) throw new Error(`${name} is not a supported crafting output.`);
     const crafts = craftsFor(recipe, action.count);
-    this.inventory = this.inventory.filter((stack) => stack.count > 0);
     const plan = planCraft(recipe, crafts, this.inventory);
     if (!plan.ok) throw new Error(`Missing ingredients for ${action.count} ${name}: ${describeMissing(plan.missing)}.`);
     let placed = '';
     if (recipe.table) {
-      const { x, y, z } = this.player.position;
-      const table = this.craftingTable;
-      if (!table || Math.hypot(table.x - x, table.y - y, table.z - z) > 16) {
+      if (!this.craftingTable || this.distanceTo(this.craftingTable) > 16) {
         if (!this.inventory.some((stack) => stack.name === 'minecraft:crafting_table'))
           throw new Error(`Crafting ${name} needs a crafting table; none is within 16 blocks and none is held.`);
         // Built blocks can fill every spot beside the player; nothing is used up when there is no room.
         const spot = this.freeBlockBeside();
         if (!spot) throw new Error('No free block beside the player to place a crafting table on.');
-        removeItems(this.inventory, 'minecraft:crafting_table', 1);
-        this.inventory = this.inventory.filter((stack) => stack.count > 0);
+        this.inventory = removeItems(this.inventory, 'minecraft:crafting_table', 1);
         this.craftingTable = spot;
         placed = `Placed a crafting table at ${this.craftingTable.x} ${this.craftingTable.y} ${this.craftingTable.z}. `;
         onProgress(placed.trim());
@@ -325,11 +304,11 @@ export class DemoDriver {
       // Cancellation, takeover, expiry, and stop land between crafts; completed crafts stay.
       await delay(50, undefined, { signal });
       const once = planCraft(recipe, 1, this.inventory);
-      const after = structuredClone(this.inventory);
-      for (const { name: item, count } of once.consume) removeItems(after, item, count);
+      let after = structuredClone(this.inventory);
+      for (const { name: item, count } of once.consume) after = removeItems(after, item, count);
       if (roomFor(after, recipe.output) < recipe.yield)
         throw new Error(`${placed}Inventory full; crafted ${made} of ${action.count} ${name}.`);
-      this.inventory = after.filter((stack) => stack.count > 0);
+      this.inventory = after;
       made += addItems(this.inventory, recipe.output, recipe.yield);
     }
     return { message: `${placed}Simulated crafting ${made} ${name}.` };
@@ -355,10 +334,9 @@ export class DemoDriver {
     const built = this.built.get(cellKey(cell));
     if (built) return { name: built, solid: true };
     if (this.hasLog && sameBlock(cell, OAK_LOG)) return { name: OAK_LOG.name, solid: true };
-    const same = (block) => block && block.x === cell.x && block.y === cell.y && block.z === cell.z;
-    if (same(this.chest)) return { name: this.chest.name, solid: false };
-    if (same(this.craftingTable)) return { name: 'minecraft:crafting_table', solid: false };
-    if (this.furnaces.some(same)) return { name: 'minecraft:furnace', solid: false };
+    if (sameBlock(this.chest, cell)) return { name: this.chest.name, solid: false };
+    if (sameBlock(this.craftingTable, cell)) return { name: 'minecraft:crafting_table', solid: false };
+    if (this.furnaces.some((furnace) => sameBlock(furnace, cell))) return { name: 'minecraft:furnace', solid: false };
     if (cell.y < 63) return { name: 'minecraft:stone', solid: true };
     if (cell.y === 63) return { name: 'minecraft:grass_block', solid: true };
     return { name: 'minecraft:air', solid: false };
@@ -384,11 +362,9 @@ export class DemoDriver {
         }
     return false;
   }
-  // Follows the shared build rules and sentences in building.js: plan first, then one block every 40 ms, each cell
-  // checked again just before it is filled.
+  // Follows the shared build rules and sentences in building.js: plan first, then one block every 40 ms.
   async build(action, signal, onProgress) {
     const { block, cells } = action;
-    this.inventory = this.inventory.filter((stack) => stack.count > 0);
     const plan = planBuild({ block, cells, inventory: this.inventory, position: this.player.position }, (cell) =>
       this.blockAt(cell),
     );
@@ -406,24 +382,16 @@ export class DemoDriver {
     for (const [index, entry] of plan.order.entries()) {
       try {
         await delay(BUILD_STEP_MS, undefined, { signal });
-      } catch (error) {
-        if (!signal.aborted) throw error;
+      } catch {
         // Cancellation, takeover, expiry, and stop land between blocks; placed blocks stay.
-        const reason = signal.reason instanceof Error ? signal.reason : new Error('Aborted.', { cause: signal.reason });
-        throw Object.assign(reason, { progress: progress(index), placed: [...placed] });
+        throw Object.assign(signal.reason, { progress: progress(index), placed: [...placed] });
       }
       const cell = { x: entry.x, y: entry.y, z: entry.z };
-      const fail = (message) => {
-        throw Object.assign(new Error(`${message} ${progress(index)}`), { placed: [...placed] });
-      };
-      if (heldCount(this.inventory, block) < 1) fail(buildMessages.ranOut(block));
-      const found = this.blockAt(cell);
-      if (!EMPTY_BLOCKS.includes(found.name)) fail(buildMessages.filled(cell, found.name));
-      if (!this.blockAt(entry.against).solid) fail(buildMessages.supportGone(cell));
       if (overlapsPlayer(cell, this.player.position) && !this.stepAside(plan.order.slice(index)))
-        fail(buildMessages.unreachable(cell));
-      removeItems(this.inventory, block, 1);
-      this.inventory = this.inventory.filter((stack) => stack.count > 0);
+        throw Object.assign(new Error(`${buildMessages.unreachable(cell)} ${progress(index)}`), {
+          placed: [...placed],
+        });
+      this.inventory = removeItems(this.inventory, block, 1);
       this.built.set(cellKey(cell), block);
       placed.push(cell);
       onProgress(buildMessages.progress(placed.length, count, block));
@@ -433,19 +401,15 @@ export class DemoDriver {
   // Follows the shared smelt rules and sentences in smelting.js; the furnace turns out one item every 50 ms.
   async smelt(action, signal, onProgress, area) {
     const recipe = SMELTS[action.item];
-    if (!recipe) throw new Error(`${short(action.item)} is not a supported smelting output.`);
     const { item, count } = action;
-    this.inventory = this.inventory.filter((stack) => stack.count > 0);
     const plan = planSmelt(recipe, count, area ? smeltingStock(this.inventory, {}, area.fuel, count) : this.inventory);
     if (area && plan.ok && plan.fuel.name !== area.fuel) throw new Error('The approved fuel is no longer available.');
     if (!plan.ok) throw new Error(plan.message);
     if (smeltRoom(plan, recipe.output, this.inventory) < count)
       throw new Error(smeltMessages.inventoryFull(0, count, item));
-    const { x, y, z } = this.player.position;
-    const distance = (block) => Math.hypot(block.x - x, block.y - y, block.z - z);
     let furnace = this.furnaces
-      .filter((block) => distance(block) <= 16 && (!area || sameBlock(area.station, block)))
-      .sort((a, b) => distance(a) - distance(b))[0];
+      .filter((block) => this.distanceTo(block) <= 16 && (!area || sameBlock(area.station, block)))
+      .sort((a, b) => this.distanceTo(a) - this.distanceTo(b))[0];
     if (area && !furnace) throw new Error('The selected furnace is missing or too far away.');
     const placed = !furnace;
     if (placed) {
@@ -453,7 +417,7 @@ export class DemoDriver {
         throw new Error(smeltMessages.noFurnace(item));
       const spot = this.freeBlockBeside();
       if (!spot) throw new Error('No free block beside the player to place a furnace on.');
-      removeItems(this.inventory, 'minecraft:furnace', 1);
+      this.inventory = removeItems(this.inventory, 'minecraft:furnace', 1);
       furnace = { ...spot, slots: { input: null, fuel: null, output: null } };
       this.furnaces.push(furnace);
     }
@@ -463,8 +427,8 @@ export class DemoDriver {
     const { slots } = furnace;
     const inside = [slots.input, slots.fuel, slots.output].filter(Boolean);
     if (inside.length) throw new Error(smeltMessages.inUse(at, inside));
-    for (const { name, count: moved } of [plan.input, plan.fuel]) removeItems(this.inventory, name, moved);
-    this.inventory = this.inventory.filter((stack) => stack.count > 0);
+    for (const { name, count: moved } of [plan.input, plan.fuel])
+      this.inventory = removeItems(this.inventory, name, moved);
     slots.input = { ...plan.input };
     slots.fuel = { ...plan.fuel };
     onProgress(prefix + smeltMessages.started(count, item, at));
@@ -475,10 +439,8 @@ export class DemoDriver {
     while (taken < count) {
       try {
         await delay(50, undefined, { signal });
-      } catch (error) {
-        if (!signal.aborted) throw error;
+      } catch {
         // Cancellation, takeover, expiry, and stop land between items; what is in the furnace stays there.
-        const reason = signal.reason instanceof Error ? signal.reason : new Error('Aborted.', { cause: signal.reason });
         const progress = smeltMessages.interrupted({
           placed: placed ? at : null,
           loaded: true,
@@ -487,7 +449,7 @@ export class DemoDriver {
           item,
           at,
         });
-        throw Object.assign(reason, { progress });
+        throw Object.assign(signal.reason, { progress });
       }
       // A furnace lights the next fuel item only when the last one has burned out.
       while (burning < SMELT_TICKS) {
@@ -501,12 +463,8 @@ export class DemoDriver {
       taken++;
       onProgress(prefix + smeltMessages.progress(taken, count, item));
     }
-    // Whole fuel items the furnace never lit come back. A plan loads exactly what the smelt burns, so none are left.
-    if (slots.fuel) {
-      const back = addItems(this.inventory, slots.fuel.name, slots.fuel.count);
-      slots.fuel = back < slots.fuel.count ? { ...slots.fuel, count: slots.fuel.count - back } : null;
-    }
-    const done = smeltMessages.done(count, item, at, Boolean(slots.fuel));
+    // A plan loads exactly the fuel the smelt burns, so none is left.
+    const done = smeltMessages.done(count, item, at, false);
     return { message: prefix + done.replace(/^Smelted/, 'Simulated smelting') };
   }
   stop() {

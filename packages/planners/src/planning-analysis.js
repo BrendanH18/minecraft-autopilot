@@ -1,12 +1,16 @@
 import { demand, sum, same, sequence, compensatedAdder } from './offline-kit.js';
-import { wholeCeil, budgetFits } from './resource-rounding.js';
+import { wholeCeil, budgetFits, difference, differenceFits, fitFloor } from './resource-rounding.js';
 
 // Pure calculations on caller-supplied measurements. No data is fetched.
 const mean = (a) => a[0] + sum(a.map((v) => v - a[0])) / a.length;
 const sorted = (a) => [...a].sort((x, y) => x - y);
 function quantile(a, p) {
   const s = sorted(a),
-    at = (s.length - 1) * p,
+    last = s.length - 1,
+    position = last * p,
+    nearest = Math.round(position),
+    // A fraction such as 1 - 0.7 can miss a whole position by roundoff.
+    at = differenceFits(Math.abs(position - nearest), 0, last) ? nearest : position,
     lo = Math.floor(at);
   return s[lo] + (s[Math.ceil(at)] - s[lo]) * (at - lo);
 }
@@ -45,6 +49,28 @@ function fit(a, b) {
   const slope = divide(covariance(a, b), variance(a));
   return { slope, intercept: mean(b) - slope * mean(a) };
 }
+function residuals(a, b) {
+  const f = fit(a, b);
+  return b.map((v, i) => v - f.intercept - f.slope * a[i]);
+}
+function minus(a, b) {
+  same(a, b);
+  return a.map((v, i) => v - b[i]);
+}
+function dot(a, b) {
+  same(a, b);
+  return sum(a.map((v, i) => v * b[i]));
+}
+const tied = (a, value) => ({ value, indices: a.flatMap((v, i) => (v === value ? [i] : [])) });
+// Estimated variance of the sample mean.
+function meanVariance(a) {
+  demand(a.length >= 2);
+  return variance(a) / (a.length - 1);
+}
+function pooledVariance(a, b) {
+  demand(a.length >= 2 && b.length >= 2);
+  return (a.length * variance(a) + b.length * variance(b)) / (a.length + b.length - 2);
+}
 function distinct(a) {
   return [...new Set(a)];
 }
@@ -64,12 +90,8 @@ function entropy(a) {
       .map((v) => v * Math.log2(v)),
   );
 }
-function boundedCount(n) {
-  demand(n <= 1000, 'Use at most 1000 iterations.');
-  return n;
-}
 function binomial(n, k, p) {
-  boundedCount(n);
+  demand(n <= 1000, 'Use at most 1000 iterations.');
   demand(k <= n, 'Successes exceed trials.');
   if (p === 0) return k === 0 ? 1 : 0;
   if (p === 1) return k === n ? 1 : 0;
@@ -287,12 +309,16 @@ export const ANALYSIS_GROUPS = [
       'l s',
       'Count equal-width empirical bins spanning nonconstant sample extrema.',
       (a, k) => {
-        boundedCount(k);
         const lo = Math.min(...a),
           hi = Math.max(...a);
         demand(hi > lo);
         const counts = sequence(k, () => 0);
-        for (const v of a) counts[Math.min(k - 1, Math.floor(((v - lo) / (hi - lo)) * k))]++;
+        for (const v of a) {
+          // A reading on a bin's lower edge belongs to that bin despite roundoff.
+          const reached = (v - lo) * k;
+          const bin = fitFloor(reached / (hi - lo), (n) => differenceFits(n * (hi - lo), reached, lo * k, hi * k));
+          counts[Math.min(k - 1, bin)]++;
+        }
         return { lower: lo, width: (hi - lo) / k, counts };
       },
     ),
@@ -446,10 +472,9 @@ export const ANALYSIS_GROUPS = [
       'Compute Pearson linear correlation; constant sides are rejected.',
       (a, b) => correlation(a, b),
     ),
-    command('spearman <first> <second>', 'l l', 'Compute correlation of average ranks with tie handling.', (a, b) => {
-      paired(a, b);
-      return correlation(ranks(a), ranks(b));
-    }),
+    command('spearman <first> <second>', 'l l', 'Compute correlation of average ranks with tie handling.', (a, b) =>
+      correlation(ranks(a), ranks(b)),
+    ),
     command('kendall <first> <second>', 'l l', 'Compute Kendall tau-b accounting for ties in either side.', (a, b) => {
       paired(a, b);
       let c = 0,
@@ -485,10 +510,7 @@ export const ANALYSIS_GROUPS = [
       'residuals <predictors> <responses>',
       'l l',
       'Subtract fitted response from every observed response.',
-      (a, b) => {
-        const f = fit(a, b);
-        return b.map((v, i) => v - f.intercept - f.slope * a[i]);
-      },
+      residuals,
     ),
     command(
       'r-squared <predictors> <responses>',
@@ -500,19 +522,13 @@ export const ANALYSIS_GROUPS = [
       'squared-error <predictors> <responses>',
       'l l',
       'Sum squared residuals of the least-squares intercept model.',
-      (a, b) => {
-        const f = fit(a, b);
-        return sum(b.map((v, i) => (v - f.intercept - f.slope * a[i]) ** 2));
-      },
+      (a, b) => sum(residuals(a, b).map((v) => v ** 2)),
     ),
     command(
       'root-error <predictors> <responses>',
       'l l',
       'Compute residual root mean squared error with population denominator.',
-      (a, b) => {
-        const f = fit(a, b);
-        return Math.sqrt(mean(b.map((v, i) => (v - f.intercept - f.slope * a[i]) ** 2)));
-      },
+      (a, b) => Math.sqrt(mean(residuals(a, b).map((v) => v ** 2))),
     ),
     command(
       'leverage <predictors>',
@@ -531,40 +547,26 @@ export const ANALYSIS_GROUPS = [
       'Fit slope with the intercept explicitly constrained to zero.',
       (a, b) => {
         paired(a, b);
-        return divide(sum(a.map((v, i) => v * b[i])), sum(a.map((v) => v * v)));
+        return divide(dot(a, b), dot(a, a));
       },
     ),
-    command('cosine <first> <second>', 'l l', 'Compute vector cosine similarity without centering.', (a, b) => {
-      same(a, b);
-      return divide(sum(a.map((v, i) => v * b[i])), Math.hypot(...a) * Math.hypot(...b));
-    }),
+    command('cosine <first> <second>', 'l l', 'Compute vector cosine similarity without centering.', (a, b) =>
+      divide(dot(a, b), Math.hypot(...a) * Math.hypot(...b)),
+    ),
     command(
       'concordance <first> <second>',
       'l l',
       'Compute Lin concordance correlation using population moments.',
       (a, b) => divide(2 * covariance(a, b), variance(a) + variance(b) + (mean(a) - mean(b)) ** 2),
     ),
-    command(
-      'mean-bias <reference> <measured>',
-      'l l',
-      'Average measured-minus-reference paired differences.',
-      (a, b) => {
-        same(a, b);
-        return mean(b.map((v, i) => v - a[i]));
-      },
+    command('mean-bias <reference> <measured>', 'l l', 'Average measured-minus-reference paired differences.', (a, b) =>
+      mean(minus(b, a)),
     ),
-    command('absolute-error <reference> <measured>', 'l l', 'Average absolute paired measurement error.', (a, b) => {
-      same(a, b);
-      return mean(b.map((v, i) => Math.abs(v - a[i])));
-    }),
-    command(
-      'maximum-error <reference> <measured>',
-      'l l',
-      'Find largest absolute paired measurement error.',
-      (a, b) => {
-        same(a, b);
-        return Math.max(...b.map((v, i) => Math.abs(v - a[i])));
-      },
+    command('absolute-error <reference> <measured>', 'l l', 'Average absolute paired measurement error.', (a, b) =>
+      mean(minus(b, a).map(Math.abs)),
+    ),
+    command('maximum-error <reference> <measured>', 'l l', 'Find largest absolute paired measurement error.', (a, b) =>
+      Math.max(...minus(b, a).map(Math.abs)),
     ),
     command(
       'percentage-error <reference> <measured>',
@@ -615,15 +617,7 @@ export const ANALYSIS_GROUPS = [
         return correlation(a.slice(0, a.length - k), b.slice(k));
       },
     ),
-    command(
-      'difference-series <first> <second>',
-      'l l',
-      'Return signed first-minus-second paired differences.',
-      (a, b) => {
-        same(a, b);
-        return a.map((v, i) => v - b[i]);
-      },
-    ),
+    command('difference-series <first> <second>', 'l l', 'Return signed first-minus-second paired differences.', minus),
     command('pair-midpoints <first> <second>', 'l l', 'Return paired means for agreement plotting.', (a, b) => {
       same(a, b);
       return a.map((v, i) => (v + b[i]) / 2);
@@ -633,8 +627,7 @@ export const ANALYSIS_GROUPS = [
       'l l q',
       'Report paired mean difference plus/minus a caller-supplied population SD multiplier.',
       (a, b, k) => {
-        same(a, b);
-        const d = a.map((v, i) => v - b[i]),
+        const d = minus(a, b),
           m = mean(d),
           s = sd(d);
         return { mean: m, lower: m - k * s, upper: m + k * s };
@@ -650,7 +643,7 @@ export const ANALYSIS_GROUPS = [
         const m = mean(a),
           s = sd(a);
         demand(s > 0);
-        return a.map((v) => Math.abs((v - m) / s) > t);
+        return a.map((v) => !differenceFits(Math.abs(v - m), t * s, ...a));
       },
     ),
     command(
@@ -663,7 +656,7 @@ export const ANALYSIS_GROUPS = [
             a.map((v) => Math.abs(v - m)),
             0.5,
           );
-        return a.map((v) => Math.abs(v - m) > t * d);
+        return a.map((v) => !differenceFits(Math.abs(v - m), t * d, v, m));
       },
     ),
     command(
@@ -684,7 +677,7 @@ export const ANALYSIS_GROUPS = [
         const l = quantile(a, 0.25),
           h = quantile(a, 0.75),
           d = h - l;
-        return a.map((v) => v < l - k * d || v > h + k * d);
+        return a.map((v) => !differenceFits(l - k * d, v, l, h) || !differenceFits(v, h + k * d, l, h));
       },
     ),
     command(
@@ -700,13 +693,13 @@ export const ANALYSIS_GROUPS = [
       'jump-flags <values> <maximum-jump>',
       'l q',
       'Flag adjacent absolute changes strictly greater than a supplied limit.',
-      (a, t) => a.slice(1).map((v, i) => Math.abs(v - a[i]) > t),
+      (a, t) => a.slice(1).map((v, i) => !differenceFits(Math.abs(v - a[i]), t, v, a[i])),
     ),
     command(
       'relative-jumps <values> <fraction>',
       'P q',
       'Flag adjacent relative changes strictly greater than a supplied fraction.',
-      (a, t) => a.slice(1).map((v, i) => Math.abs(v - a[i]) / a[i] > t),
+      (a, t) => a.slice(1).map((v, i) => !differenceFits(Math.abs(v - a[i]), t * a[i], v, a[i])),
     ),
     command(
       'flat-runs <values> <minimum-length>',
@@ -760,7 +753,7 @@ export const ANALYSIS_GROUPS = [
               w.map((x) => Math.abs(x - m)),
               0.5,
             );
-          return Math.abs(v - m) > k * d;
+          return !differenceFits(Math.abs(v - m), k * d, v, m);
         }),
     ),
     command(
@@ -1020,16 +1013,13 @@ export const ANALYSIS_GROUPS = [
       let v = -Infinity;
       return a.map((x) => (v = Math.max(v, x)));
     }),
-    command('detrend <values>', 'l', 'Subtract a fitted intercept and linear sample-index trend.', (a) => {
-      demand(a.length >= 2);
-      const x = a.map((_, i) => i),
-        f = fit(x, a);
-      return a.map((v, i) => v - f.intercept - f.slope * i);
-    }),
-    command('residual <values> <baseline>', 'l l', 'Subtract an explicitly supplied baseline series.', (a, b) => {
-      same(a, b);
-      return a.map((v, i) => v - b[i]);
-    }),
+    command('detrend <values>', 'l', 'Subtract a fitted intercept and linear sample-index trend.', (a) =>
+      residuals(
+        a.map((_, i) => i),
+        a,
+      ),
+    ),
+    command('residual <values> <baseline>', 'l l', 'Subtract an explicitly supplied baseline series.', minus),
     command(
       'median-replace <values> <radius> <limit>',
       'l c q',
@@ -1037,7 +1027,7 @@ export const ANALYSIS_GROUPS = [
       (a, r, t) =>
         a.map((v, i) => {
           const m = quantile(a.slice(Math.max(0, i - r), i + r + 1), 0.5);
-          return Math.abs(v - m) > t ? m : v;
+          return differenceFits(Math.abs(v - m), t, v, m) ? v : m;
         }),
     ),
     command(
@@ -1062,7 +1052,8 @@ export const ANALYSIS_GROUPS = [
         return q.map((t) => {
           demand(t >= x[0] && t <= x.at(-1));
           let best = 0;
-          for (let i = 1; i < x.length; i++) if (Math.abs(x[i] - t) < Math.abs(x[best] - t)) best = i;
+          for (let i = 1; i < x.length; i++)
+            if (!differenceFits(Math.abs(x[best] - t), Math.abs(x[i] - t), x[best], x[i], t)) best = i;
           return y[best];
         });
       },
@@ -1126,7 +1117,7 @@ export const ANALYSIS_GROUPS = [
           const l = a.slice(0, i),
             r = a.slice(i),
             error = l.length * variance(l) + r.length * variance(r);
-          if (!best || error < best.error) best = { split: i, error };
+          if (!best || !differenceFits(best.error, error, ...a)) best = { split: i, error };
         }
         return best;
       },
@@ -1335,8 +1326,6 @@ export const ANALYSIS_GROUPS = [
       'c c r',
       'Sum binomial mass from zero through the supplied success count.',
       (n, k, p) => {
-        boundedCount(n);
-        demand(k <= n);
         let total = 0;
         for (let i = 0; i <= k; i++) total += binomial(n, i, p);
         return Math.min(1, total);
@@ -1347,7 +1336,6 @@ export const ANALYSIS_GROUPS = [
       'c c r',
       'Sum binomial mass from the supplied count through all trials.',
       (n, k, p) => {
-        boundedCount(n);
         demand(k <= n);
         let total = 0;
         for (let i = k; i <= n; i++) total += binomial(n, i, p);
@@ -1408,11 +1396,7 @@ export const ANALYSIS_GROUPS = [
       'expected-value <outcomes> <probabilities>',
       'l L',
       'Compute weighted expectation for explicit probabilities summing to one.',
-      (a, p) => {
-        same(a, p);
-        probabilityWeights(p);
-        return sum(a.map((v, i) => v * p[i]));
-      },
+      (a, p) => dot(a, probabilityWeights(p)),
     ),
     command(
       'outcome-variance <outcomes> <probabilities>',
@@ -1421,7 +1405,7 @@ export const ANALYSIS_GROUPS = [
       (a, p) => {
         same(a, p);
         probabilityWeights(p);
-        const m = sum(a.map((v, i) => v * p[i]));
+        const m = dot(a, p);
         return sum(a.map((v, i) => p[i] * (v - m) ** 2));
       },
     ),
@@ -1478,21 +1462,19 @@ export const ANALYSIS_GROUPS = [
       'L L',
       'Compute weighted mixture probability using normalized nonnegative weights.',
       (w, p) => {
-        same(w, p);
         demand(p.every((v) => v <= 1));
-        const n = normalize(w);
-        return sum(p.map((v, i) => v * n[i]));
+        return dot(p, normalize(w));
       },
     ),
     command(
       'bounded-loss <losses> <probabilities> <cap>',
       'L L q',
       'Compute expected loss after capping each outcome at a supplied amount.',
-      (a, p, c) => {
-        same(a, p);
-        probabilityWeights(p);
-        return sum(a.map((v, i) => Math.min(v, c) * p[i]));
-      },
+      (a, p, c) =>
+        dot(
+          a.map((v) => Math.min(v, c)),
+          probabilityWeights(p),
+        ),
     ),
   ]),
   group('experiment', 'descriptive comparisons of supplied trial and measurement batches', [
@@ -1513,8 +1495,7 @@ export const ANALYSIS_GROUPS = [
       'l l',
       'Report mean, population SD, and sample count of paired after-minus-before changes.',
       (a, b) => {
-        same(a, b);
-        const d = b.map((v, i) => v - a[i]);
+        const d = minus(b, a);
         return { mean: mean(d), standardDeviation: sd(d), count: d.length };
       },
     ),
@@ -1531,22 +1512,13 @@ export const ANALYSIS_GROUPS = [
       'pooled-variance <first> <second>',
       'l l',
       'Compute pooled within-batch sample variance; both batches need at least two readings.',
-      (a, b) => {
-        demand(a.length >= 2 && b.length >= 2);
-        return (a.length * variance(a) + b.length * variance(b)) / (a.length + b.length - 2);
-      },
+      pooledVariance,
     ),
     command(
       'cohen-d <first> <second>',
       'l l',
       'Compute second-minus-first mean change divided by pooled sample standard deviation.',
-      (a, b) => {
-        demand(a.length >= 2 && b.length >= 2);
-        return divide(
-          mean(b) - mean(a),
-          Math.sqrt((a.length * variance(a) + b.length * variance(b)) / (a.length + b.length - 2)),
-        );
-      },
+      (a, b) => divide(mean(b) - mean(a), Math.sqrt(pooledVariance(a, b))),
     ),
     command(
       'glass-delta <baseline> <treatment>',
@@ -1581,28 +1553,19 @@ export const ANALYSIS_GROUPS = [
       'standard-error <values>',
       'l',
       'Compute sample standard deviation divided by square root of count, without a confidence claim.',
-      (a) => {
-        demand(a.length >= 2);
-        return Math.sqrt(variance(a) / (a.length - 1));
-      },
+      (a) => Math.sqrt(meanVariance(a)),
     ),
     command(
       'difference-error <first> <second>',
       'l l',
       'Compute square root of summed independent mean variance estimates.',
-      (a, b) => {
-        demand(a.length >= 2 && b.length >= 2);
-        return Math.sqrt(variance(a) / (a.length - 1) + variance(b) / (b.length - 1));
-      },
+      (a, b) => Math.sqrt(meanVariance(a) + meanVariance(b)),
     ),
     command(
       'welch-statistic <first> <second>',
       'l l',
       'Compute signed second-minus-first mean difference divided by its independent estimated standard error.',
-      (a, b) => {
-        demand(a.length >= 2 && b.length >= 2);
-        return divide(mean(b) - mean(a), Math.sqrt(variance(a) / (a.length - 1) + variance(b) / (b.length - 1)));
-      },
+      (a, b) => divide(mean(b) - mean(a), Math.sqrt(meanVariance(a) + meanVariance(b))),
     ),
     command(
       'paired-statistic <before> <after>',
@@ -1610,8 +1573,8 @@ export const ANALYSIS_GROUPS = [
       'Compute mean paired change divided by its estimated standard error.',
       (a, b) => {
         paired(a, b);
-        const d = b.map((v, i) => v - a[i]);
-        return divide(mean(d), Math.sqrt(variance(d) / (d.length - 1)));
+        const d = minus(b, a);
+        return divide(mean(d), Math.sqrt(meanVariance(d)));
       },
     ),
     command(
@@ -1619,9 +1582,8 @@ export const ANALYSIS_GROUPS = [
       'l q',
       'Report mean plus/minus caller multiplier times estimated standard error; no inferred confidence level.',
       (a, k) => {
-        demand(a.length >= 2);
         const m = mean(a),
-          e = Math.sqrt(variance(a) / (a.length - 1));
+          e = Math.sqrt(meanVariance(a));
         return { mean: m, lower: m - k * e, upper: m + k * e };
       },
     ),
@@ -1682,10 +1644,7 @@ export const ANALYSIS_GROUPS = [
       'weighted-mean <batch-means> <batch-counts>',
       'l C',
       'Combine batch means weighted by their observed sample counts.',
-      (m, n) => {
-        same(m, n);
-        return divide(sum(m.map((v, i) => v * n[i])), sum(n));
-      },
+      (m, n) => divide(dot(m, n), sum(n)),
     ),
     command(
       'combined-variance <means> <population-variances> <counts>',
@@ -1695,7 +1654,7 @@ export const ANALYSIS_GROUPS = [
         same(m, v, n);
         const total = sum(n);
         demand(total > 0);
-        const avg = sum(m.map((x, i) => x * n[i])) / total;
+        const avg = dot(m, n) / total;
         return sum(m.map((x, i) => n[i] * (v[i] + (x - avg) ** 2))) / total;
       },
     ),
@@ -1704,8 +1663,7 @@ export const ANALYSIS_GROUPS = [
       'l l',
       'Count positive, negative, and tied paired changes; no p-value.',
       (a, b) => {
-        same(a, b);
-        const d = b.map((v, i) => v - a[i]);
+        const d = minus(b, a);
         return {
           positive: d.filter((v) => v > 0).length,
           negative: d.filter((v) => v < 0).length,
@@ -1731,30 +1689,19 @@ export const ANALYSIS_GROUPS = [
       'weighted-sum <scores> <weights>',
       'l L',
       'Compute weighted sum without normalizing explicitly supplied criterion weights.',
-      (a, w) => {
-        same(a, w);
-        return sum(a.map((v, i) => v * w[i]));
-      },
+      dot,
     ),
     command(
       'weighted-average <scores> <weights>',
       'l L',
       'Normalize positive-total criterion weights and average supplied scores.',
-      (a, w) => {
-        same(a, w);
-        const p = normalize(w);
-        return sum(a.map((v, i) => v * p[i]));
-      },
+      (a, w) => dot(a, normalize(w)),
     ),
     command(
       'weighted-geometric <scores> <weights>',
       'P L',
       'Compute weighted geometric score for strictly positive criteria.',
-      (a, w) => {
-        same(a, w);
-        const p = normalize(w);
-        return Math.exp(sum(a.map((v, i) => p[i] * Math.log(v))));
-      },
+      (a, w) => Math.exp(dot(a.map(Math.log), normalize(w))),
     ),
     command(
       'weighted-harmonic <scores> <weights>',
@@ -1770,19 +1717,13 @@ export const ANALYSIS_GROUPS = [
       'minimum-score <scores>',
       'l',
       'Report the weakest supplied criterion and all tied zero-based criterion indices.',
-      (a) => {
-        const value = Math.min(...a);
-        return { value, indices: a.flatMap((v, i) => (v === value ? [i] : [])) };
-      },
+      (a) => tied(a, Math.min(...a)),
     ),
     command(
       'maximum-score <scores>',
       'l',
       'Report the strongest supplied criterion and all tied zero-based criterion indices.',
-      (a) => {
-        const value = Math.max(...a);
-        return { value, indices: a.flatMap((v, i) => (v === value ? [i] : [])) };
-      },
+      (a) => tied(a, Math.max(...a)),
     ),
     command(
       'target-attainment <values> <targets>',
@@ -1914,10 +1855,7 @@ export const ANALYSIS_GROUPS = [
         return a.map((v, i) => v / c[i]);
       },
     ),
-    command('net-benefit <benefits> <costs>', 'l L', 'Subtract per-candidate costs from supplied benefits.', (a, c) => {
-      same(a, c);
-      return a.map((v, i) => v - c[i]);
-    }),
+    command('net-benefit <benefits> <costs>', 'l L', 'Subtract per-candidate costs from supplied benefits.', minus),
     command(
       'rank-candidates <scores>',
       'l',
@@ -1940,10 +1878,7 @@ export const ANALYSIS_GROUPS = [
       'weight-sensitivity <first> <second>',
       'l l',
       'Return criterion score differences, the margin derivative with respect to each unnormalized weight.',
-      (a, b) => {
-        same(a, b);
-        return a.map((v, i) => v - b[i]);
-      },
+      minus,
     ),
     command(
       'two-criterion-switch <first> <second>',
@@ -2042,7 +1977,7 @@ export const ANALYSIS_GROUPS = [
       'depletion <stock> <consumption-rate> <times>',
       'q q L',
       'Project remaining stock under fixed use, floored at zero.',
-      (s, r, t) => t.map((v) => Math.max(0, s - r * v)),
+      (s, r, t) => t.map((v) => Math.max(0, difference(s, r * v))),
     ),
     command(
       'time-to-target <start> <target> <rate>',
@@ -2145,7 +2080,7 @@ export const ANALYSIS_GROUPS = [
           const available = funds(v),
             used = uses(u[i]);
           demand(budgetFits(used, available), 'Scenario exhausts available stock.');
-          return Math.max(0, available - used);
+          return Math.max(0, difference(available, used));
         });
       },
     ),
@@ -2154,8 +2089,7 @@ export const ANALYSIS_GROUPS = [
       'l l',
       'Report signed errors, MAE, RMSE, and bias for aligned observed and predicted readings.',
       (a, p) => {
-        same(a, p);
-        const e = a.map((v, i) => v - p[i]);
+        const e = minus(a, p);
         return {
           errors: e,
           meanAbsoluteError: mean(e.map(Math.abs)),

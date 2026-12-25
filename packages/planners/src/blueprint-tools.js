@@ -1,16 +1,10 @@
+import { registerCommandTable } from './command-table.js';
+import { quantity } from './logistics-tools.js';
+
 const NOTE =
   'Offline block-count estimates only. Dimensions count occupied blocks, not coordinate spans. No blocks are placed; terrain, support, access, recipes, orientation, and build feasibility are not checked.';
 const MAX = 1_000_000;
-function integer(value, minimum = 1, maximum = MAX) {
-  if (
-    !/^\d+$/.test(String(value)) ||
-    !Number.isSafeInteger(Number(value)) ||
-    Number(value) < minimum ||
-    Number(value) > maximum
-  )
-    throw new Error(`Use an integer from ${minimum} to ${maximum}.`);
-  return Number(value);
-}
+const integer = (value, minimum = 1, maximum = MAX) => quantity(value, minimum, maximum);
 function number(value, minimum, maximum) {
   if (!['string', 'number'].includes(typeof value) || String(value).trim() === '')
     throw new Error('Use a finite number.');
@@ -28,7 +22,7 @@ const interior = (size, thickness) => Math.max(0, size - 2 * thickness);
 const volume = (width, depth, height) => product(width, depth, height);
 const border = (width, depth, thickness) =>
   product(width, depth) - product(interior(width, thickness), interior(depth, thickness));
-function positions(length, gap) {
+export function positions(length, gap) {
   const intervals = Math.ceil((length - 1) / gap);
   if (intervals > 999) throw new Error('Position output is limited to 1000 entries; increase spacing.');
   return Array.from({ length: intervals + 1 }, (_, i) => (intervals ? Math.floor((i * (length - 1)) / intervals) : 0));
@@ -395,12 +389,6 @@ export function registerBlueprintTools(program, { print }) {
   const group = program
     .command('blueprint')
     .description('Offline construction material estimates; never builds or connects to Minecraft.');
-  for (const [signature, description] of BLUEPRINT_COMMANDS) {
-    const name = signature.split(' ')[0];
-    group
-      .command(signature)
-      .description(description)
-      .action((...values) => print(blueprintCalculation(name, values.slice(0, -2))));
-  }
+  registerCommandTable(group, BLUEPRINT_COMMANDS, (name, args) => print(blueprintCalculation(name, args)));
   return group;
 }

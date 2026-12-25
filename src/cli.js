@@ -1,10 +1,10 @@
 #!/usr/bin/env node
 import { Command, Option, InvalidArgumentError } from 'commander';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdir, mkdtemp, rm } from 'node:fs/promises';
 import { setTimeout as delay } from 'node:timers/promises';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
 import { FabricAdapter } from './fabric-adapter.js';
-import { bridgeFile, dataDirectory } from './config.js';
+import { bridgeFile, dataDirectory, profileFile, resolveBridgePath } from './config.js';
 import { attachBridge, cleanupRuntime, assertBridgeNotRunning } from './runtime.js';
 import { Harness } from './harness.js';
 import { startBridge } from './bridge-server.js';
@@ -12,11 +12,9 @@ import { DemoDriver, demoScenarios } from './demo-driver.js';
 import {
   parseCollectionCriterion,
   parseDepositCriterion,
-  parseWithdrawCriterion,
   parseCraftCriterion,
   parseSmeltCriterion,
   parseBuildCriterion,
-  parseInventoryCriterion,
   parseDestinationCriterion,
   parseMaxInventoryCriterion,
   parseTimeBudgetCriterion,
@@ -38,8 +36,6 @@ import {
   playerPosition,
   healthView,
   itemName,
-} from './cli-views.js';
-import {
   summaryView,
   jobView,
   findItemView,
@@ -51,8 +47,6 @@ import {
   snapshotView,
   parseSnapshot,
   compareView,
-} from './cli-views.js';
-import {
   watchSample,
   busyReasons,
   riskView,
@@ -75,7 +69,6 @@ import {
   assertSameDimension,
 } from './waypoints.js';
 import { chmodSync, existsSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
-import { resolve } from 'node:path';
 
 const program = new Command();
 program
@@ -135,6 +128,12 @@ function positiveNumber(value) {
   if (parsed <= 0) throw new InvalidArgumentError('Must be greater than zero.');
   return parsed;
 }
+const numberIn = (min, max, integer) => (value) => {
+  const parsed = number(value);
+  if (parsed < min || parsed > max || (integer && !Number.isInteger(parsed)))
+    throw new InvalidArgumentError(`Must be ${integer ? 'an integer' : 'a number'} from ${min} to ${max}.`);
+  return parsed;
+};
 function print(value) {
   console.log(JSON.stringify(value, null, 2));
 }
@@ -154,6 +153,14 @@ async function perform(action) {
       onProgress: (job) => log(job.message),
     });
     print(result);
+  } finally {
+    await adapter.close();
+  }
+}
+async function observeOnce() {
+  const adapter = await connect();
+  try {
+    return await adapter.observe();
   } finally {
     await adapter.close();
   }
@@ -194,13 +201,7 @@ program
   .option('--relative', 'treat X Y Z as offsets from the current position')
   .action(async (x, y, z, options) => {
     if (options.relative) {
-      const adapter = await connect();
-      let position;
-      try {
-        position = playerPosition(await adapter.observe());
-      } finally {
-        await adapter.close();
-      }
+      const position = playerPosition(await observeOnce());
       const target = { x: position.x + x, y: position.y + y, z: position.z + z };
       if (!positionSchema.safeParse(target).success)
         throw new Error(
@@ -238,11 +239,7 @@ program
 program
   .command('eat')
   .description('Eat supported food from inventory.')
-  .option('--until <hunger>', 'repeat until hunger reaches 1–20, at most 10 meals', (value) => {
-    const parsed = positiveInteger(value);
-    if (parsed > 20) throw new InvalidArgumentError('Must be an integer from 1 to 20.');
-    return parsed;
-  })
+  .option('--until <hunger>', 'repeat until hunger reaches 1–20, at most 10 meals', numberIn(1, 20, true))
   .action(async ({ until: target }) => {
     if (target === undefined) return perform({ type: 'eat' });
     const adapter = await connect();
@@ -312,11 +309,7 @@ program
     if (!RECIPES[item]) throw new InvalidArgumentError(`Not craftable. Use one of: ${CRAFTABLE_ITEMS.join(', ')}.`);
     return item;
   })
-  .argument('<count>', `items wanted, 1 to ${MAX_CRAFT_COUNT}`, (value) => {
-    const parsed = positiveInteger(value);
-    if (parsed > MAX_CRAFT_COUNT) throw new InvalidArgumentError(`Must be an integer from 1 to ${MAX_CRAFT_COUNT}.`);
-    return parsed;
-  })
+  .argument('<count>', `items wanted, 1 to ${MAX_CRAFT_COUNT}`, numberIn(1, MAX_CRAFT_COUNT, true))
   .option('--dry-run', 'preview whole batches and missing ingredients from the current inventory')
   .action((item, count, options) => {
     if (!options.dryRun) return perform({ type: 'craft', item, count });
@@ -336,11 +329,7 @@ program
     if (!SMELTS[item]) throw new InvalidArgumentError(`Not smeltable. Use one of: ${SMELTABLE_ITEMS.join(', ')}.`);
     return item;
   })
-  .argument('<count>', `items wanted, 1 to ${MAX_SMELT_COUNT}`, (value) => {
-    const parsed = positiveInteger(value);
-    if (parsed > MAX_SMELT_COUNT) throw new InvalidArgumentError(`Must be an integer from 1 to ${MAX_SMELT_COUNT}.`);
-    return parsed;
-  })
+  .argument('<count>', `items wanted, 1 to ${MAX_SMELT_COUNT}`, numberIn(1, MAX_SMELT_COUNT, true))
   .action((item, count) => perform({ type: 'smelt', item, count }));
 // Each shape's dimensions, in the order the build command takes them.
 const SHAPE_DIMENSIONS = Object.freeze({
@@ -435,12 +424,7 @@ program
     );
   });
 async function view(select) {
-  const adapter = await connect();
-  try {
-    print(select(await adapter.observe()));
-  } finally {
-    await adapter.close();
-  }
+  print(select(await observeOnce()));
 }
 program
   .command('inventory')
@@ -560,26 +544,14 @@ program
   .description('Compare a saved snapshot with the current observation without taking control.')
   .argument('<file>', 'snapshot JSON file from the snapshot command')
   .action((file) => {
-    let text;
-    try {
-      text = readFileSync(file, 'utf8');
-    } catch (error) {
-      throw new Error(`Cannot read snapshot ${file}: ${error.code || error.message}.`);
-    }
-    const snapshot = parseSnapshot(text);
+    const snapshot = readSnapshotFile(file);
     return view((state) => compareView(snapshot, state));
   });
-const within = (min, max, integer) => (value) => {
-  const parsed = number(value);
-  if (parsed < min || parsed > max || (integer && !Number.isInteger(parsed)))
-    throw new InvalidArgumentError(`Must be ${integer ? 'an integer' : 'a number'} from ${min} to ${max}.`);
-  return parsed;
-};
 program
   .command('watch')
   .description('Print one compact JSON observation line per interval without taking control; Ctrl+C stops.')
-  .option('--interval <seconds>', 'seconds between samples, 1 to 60', within(1, 60), 5)
-  .option('--count <n>', 'stop after 1 to 10000 samples; default runs until Ctrl+C', within(1, 10_000, true))
+  .option('--interval <seconds>', 'seconds between samples, 1 to 60', numberIn(1, 60), 5)
+  .option('--count <n>', 'stop after 1 to 10000 samples; default runs until Ctrl+C', numberIn(1, 10_000, true))
   .action(async (options) => {
     const adapter = await connect();
     try {
@@ -596,7 +568,7 @@ program
 program
   .command('wait-idle')
   .description('Wait until no job is running or stopping, without taking control.')
-  .option('--timeout <seconds>', 'give up after 1 to 3600 seconds', within(1, 3600), 60)
+  .option('--timeout <seconds>', 'give up after 1 to 3600 seconds', numberIn(1, 3600), 60)
   .option('--manual', 'also wait until control has returned to the player')
   .action(async (options) => {
     const adapter = await connect();
@@ -687,15 +659,9 @@ waypoint
       throw new Error(`Waypoint ${name} already exists; pass --force to replace it.`);
     let dimension = options.dimension;
     if (!given || !dimension) {
-      const adapter = await connect();
-      let state;
-      try {
-        state = await adapter.observe();
-      } finally {
-        await adapter.close();
-      }
+      const state = await observeOnce();
       if (!given) ({ x, y, z } = playerPosition(state));
-      dimension = state.player.dimension;
+      dimension = state.player?.dimension;
       if (typeof dimension !== 'string')
         throw new Error('The backend did not report a dimension; pass X Y Z with --dimension.');
     }
@@ -710,13 +676,7 @@ waypoint
   .action(async (options) => {
     let waypoints = await readWaypoints();
     if (options.distance) {
-      const adapter = await connect();
-      let state;
-      try {
-        state = await adapter.observe();
-      } finally {
-        await adapter.close();
-      }
+      const state = await observeOnce();
       waypoints = waypoints.map((entry) => ({
         ...entry,
         distance: entry.dimension === state.player?.dimension ? distanceTo(state, entry).distance : null,
@@ -790,8 +750,14 @@ program
       await adapter.acquire();
       while (Date.now() < until) {
         abortController.signal.throwIfAborted();
-        if ((await adapter.observe()).mode !== 'agent' || adapter.leaseError)
-          throw new Error('Control returned to the player.');
+        const before = await adapter.observe();
+        if (before.mode !== 'agent' || adapter.leaseError) throw new Error('Control returned to the player.');
+        // A retreat or meal can start between waits. A new action is refused until it ends, except that
+        // Fabric reports a meal only in `survival` and would cut it short.
+        if (before.recovering || before.stopping || before.survival === 'Eating') {
+          await delay(500, undefined, { signal: abortController.signal });
+          continue;
+        }
         try {
           await adapter.execute(
             { type: 'wait', seconds: Math.max(1, Math.min(60, (until - Date.now()) / 1000)) },
@@ -802,7 +768,7 @@ program
             throw error;
           log(error.message);
           const state = await adapter.observe();
-          if (state.player.health <= 8)
+          if (state.player.health <= 8 && !state.recovering)
             throw new Error('Health remains low after survival response. Take control and check your shelter.');
         }
       }
@@ -868,9 +834,7 @@ program
   .command('paths')
   .description('Show local data and discovery file locations without contacting the bridge or printing credentials.')
   .action(async () => {
-    const { profileFile, resolveBridgePath } = await import('./config.js');
     const bridge = await resolveBridgePath(program.opts().bridge);
-    const waypointsFile = waypointFile;
     print({
       dataDirectory,
       defaultBridgeFile: bridgeFile,
@@ -878,8 +842,8 @@ program
       profileExists: existsSync(profileFile),
       bridgeFile: bridge,
       bridgeExists: existsSync(bridge),
-      waypointsFile,
-      waypointsExists: existsSync(waypointsFile),
+      waypointsFile: waypointFile,
+      waypointsExists: existsSync(waypointFile),
     });
   });
 program
@@ -887,12 +851,6 @@ program
   .description('Cancel all agent actions and return control, including another CLI session.')
   .action(async () => print(await (await connect()).emergencyStop()));
 
-const numberIn = (min, max, integer) => (value) => {
-  const parsed = number(value);
-  if (parsed < min || parsed > max || (integer && !Number.isInteger(parsed)))
-    throw new InvalidArgumentError(`Must be ${integer ? 'an integer' : 'a number'} from ${min} to ${max}.`);
-  return parsed;
-};
 const ollamaOption = () =>
   new Option('--ollama <url>', 'local Ollama URL').env('MC_AGENT_OLLAMA').default('http://127.0.0.1:11434');
 const repeatValue = (value, list) => [...list, value];
@@ -1017,7 +975,7 @@ program
   .option(
     '--verify-withdraw <item:count>',
     'verify additional items held after taking them from storage, for example cobblestone:3',
-    parseWithdrawCriterion,
+    parseDepositCriterion,
   )
   .option(
     '--withdraw-limit <n>',
@@ -1043,7 +1001,7 @@ program
   .option('--verify-health <n>', 'minimum final health, from 1 to 20', number)
   .option('--verify-hunger <n>', 'minimum final hunger, from 0 to 20', number)
   .option('--verify-at <x,y,z[,radius]>', 'verify a destination; radius defaults to 2', parseDestinationCriterion)
-  .option('--verify-inventory <item:count>', 'verify total items held at completion', parseInventoryCriterion)
+  .option('--verify-inventory <item:count>', 'verify total items held at completion', parseDepositCriterion)
   .option('--verify-max-threats <n>', 'maximum observed threats at completion', number)
   .option('--verify-home-radius <n>', 'home verification radius from 0 to 64; requires --verify-home', number)
   .option('--model-timeout <seconds>', 'maximum seconds to wait for each model decision', positiveInteger, 120)
@@ -1256,7 +1214,6 @@ program
   .action(async (options) => {
     let directory;
     if (options.smoke) {
-      const { mkdir } = await import('node:fs/promises');
       await mkdir(join(dataDirectory, 'tmp'), { recursive: true });
       directory = await mkdtemp(join(dataDirectory, 'tmp', 'demo-'));
     }
@@ -1392,7 +1349,10 @@ try {
   }
   await program.parseAsync();
 } catch (error) {
-  console.error(program.opts().json ? JSON.stringify({ error: error.message }) : `Error: ${error.message}`);
+  // A timer cut short by a signal rejects with its own AbortError; report why the command stopped instead.
+  const { signal } = abortController;
+  const { message } = error.name === 'AbortError' && signal.aborted ? signal.reason : error;
+  console.error(program.opts().json ? JSON.stringify({ error: message }) : `Error: ${message}`);
   await shutdown();
   process.exitCode = 1;
 }

@@ -1,4 +1,5 @@
 import { numeric, positive, count, size, radians, sequence, checked } from './spatial-inputs.js';
+import { budgetFits, wholeCeil } from './resource-rounding.js';
 
 const NOTE =
   'Offline abstract railway planning. Speeds, spacing, deceleration, recipes, rates, and capacities are supplied assumptions, not Minecraft physics or recipe guarantees. Candidate placement uses zero-based track-cell indices. Does not build track or implement signaling.';
@@ -119,7 +120,7 @@ export function railplanCalculation(command, args = []) {
     }
     case 'grade-check': {
       const g = (100 * Math.abs(numeric(a[1]))) / positive(a[0]);
-      result = { gradePercent: g, withinLimit: g <= numeric(a[2], 0) };
+      result = { gradePercent: g, withinLimit: budgetFits(g, numeric(a[2], 0)) };
       break;
     }
     case 'ramp-run': {
@@ -145,7 +146,7 @@ export function railplanCalculation(command, args = []) {
       break;
     }
     case 'fleet-size': {
-      result = Math.ceil(numeric(a[0], 0) / positive(a[1]));
+      result = wholeCeil(numeric(a[0], 0) / positive(a[1]));
       break;
     }
     case 'throughput': {
@@ -165,12 +166,12 @@ export function railplanCalculation(command, args = []) {
       break;
     }
     case 'signal-blocks': {
-      result = Math.ceil(numeric(a[0], 0) / positive(a[1]));
+      result = wholeCeil(numeric(a[0], 0) / positive(a[1]));
       break;
     }
     case 'signal-boundaries': {
       const l = numeric(a[0], 0),
-        n = Math.ceil(l / positive(a[1]));
+        n = wholeCeil(l / positive(a[1]));
       result = sequence(n + 1, (i) => (n ? (l * i) / n : 0));
       break;
     }

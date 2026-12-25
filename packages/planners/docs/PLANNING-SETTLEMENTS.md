@@ -2,7 +2,7 @@
 
 For a signed list beginning with a minus sign, place `--` after the command name and before its arguments.
 
-These 75 offline commands calculate from the dimensions, counts and designs you supply. Run `mc-agent <group> <command> <args...>` to print the result as JSON. Numeric lists are comma-separated. For an optional list, pass an empty shell argument (`''`). Each list accepts up to 1,000 entries. In the tables, `s`, `c` and `i` denote positive, nonnegative and signed integers. `S` and `C` denote nonempty lists of the corresponding integers, `l` is a list of signed numbers, and `indexes` allows an empty list.
+These 75 offline commands calculate from the dimensions, counts and designs you supply. Run `mc-agent <group> <command> <args...>` to print the result as JSON. Numeric lists are comma-separated. For an optional list, pass an empty shell argument (`''`). Each list accepts up to 1,000 entries. In the tables, `s`, `c` and `i` denote positive, nonnegative and signed integers. `S` and `C` denote nonempty lists of the corresponding integers, `l` is a list of signed numbers, and `indexes` and `ids` are nonnegative and positive integer lists that may be empty.
 
 ## `maproom`
 
@@ -60,7 +60,7 @@ Pages, chapters, shelves, slots and serials start at one. Page budgets and print
 | `chiseled-slot <book> <slots-per-shelf> <shelves-per-row>` | `s,s,s` | Address a one-based book number by rack row, shelf column and slot. |
 | `lectern-signals <pages> <page>` | `s,s` | Estimate the lectern comparator signal for a specified page of a nonempty book. |
 | `reading-clocks <pages-per-reader> <ticks-per-page> <start>` | `C,s,c` | Schedule successive readers sharing one lectern. |
-| `copy-collation <observed-pages> <expected-count>` | `indexes,s` | Report the first out-of-order, missing or excess page in an observed sequence. |
+| `copy-collation <observed-pages> <expected-count>` | `ids,s` | Report the first out-of-order, missing or excess page in an observed sequence. |
 | `revised-pagination <old-pages> <new-pages>` | `S,S` | Measure chapter start shifts and the total change in pages after revision. |
 | `citation-remap <old-chapters> <new-chapters> <old-page>` | `S,C,s` | Map a citation by chapter and local page when pages are added or removed at chapter ends. |
 | `serial-range <first> <run-sizes>` | `s,S` | Reserve consecutive inclusive copy serials per edition run. |
@@ -81,7 +81,7 @@ Use positive numeric IDs for dye colors, templates and designs. Supply pattern l
 | `material-cuts <colors-in-stock> <wool-per-banner> <sticks>` | `C,s,c` | Count craftable plain banners with color-separated wool and shared sticks. |
 | `layer-capacity <existing-layers> <requested-layers> <limit>` | `C,C,s` | Find requested layer additions that fit on each banner and the rejected excess. |
 | `layer-prefix <first-pattern> <second-pattern>` | `S,S` | Measure the common bottom-to-top prefix of two pattern recipes and the unique steps. |
-| `wash-down <current-pattern> <target-prefix>` | `S,indexes` | Count top layers to remove to reach the specified lower-layer recipe, or null if impossible. |
+| `wash-down <current-pattern> <target-prefix>` | `S,ids` | Count top layers to remove to reach the specified lower-layer recipe, or null if impossible. |
 | `dye-budget <layer-color-ids> <copies> <dye-stocks>` | `S,c,C` | Return remaining dye and shortages per numbered color for repeated recipe layers. |
 | `motif-frequency <layer-ids> <motif>` | `S,S` | Count all contiguous motif matches in a recipe, including overlapping occurrences. |
 | `palette-remap <layers> <old-ids> <new-ids>` | `S,S,S` | Substitute dye IDs in a layer sequence in a single pass. |
@@ -95,7 +95,7 @@ Use positive numeric IDs for dye colors, templates and designs. Supply pattern l
 | `visibility-runs <visible-flags>` | `C` | Report consecutive runs of visible positions on a one-based banner wall. |
 | `rotation-match <mounted-colors> <target-colors>` | `S,S` | Find the smallest left rotation of a cyclic display that reproduces the target order. |
 | `batch-changeovers <design-order> <setup-ticks>` | `S,c` | Budget setup ticks for design switches after the first loom job. |
-| `template-checkout <pattern-ids> <available-ids>` | `S,indexes` | List distinct missing reusable template IDs in recipe order. |
+| `template-checkout <pattern-ids> <available-ids>` | `S,ids` | List distinct missing reusable template IDs in recipe order. |
 | `packing-stacks <design-ids> <quantities> <stack-limit>` | `S,C,s` | Count slots for stackable identical banners, consolidating repeated design IDs. |
-| `replacement-plan <mounted-designs> <desired-designs> <spare-designs>` | `S,S,indexes` | Allocate removed banners and spare copies to mismatched positions, then list designs still needed. |
-| `layer-diff <mounted-layers> <desired-layers>` | `indexes,indexes` | List one-based differing layer positions including added and removed layers. |
+| `replacement-plan <mounted-designs> <desired-designs> <spare-designs>` | `S,S,ids` | Allocate removed banners and spare copies to mismatched positions, then list designs still needed. |
+| `layer-diff <mounted-layers> <desired-layers>` | `ids,ids` | List one-based differing layer positions including added and removed layers. |

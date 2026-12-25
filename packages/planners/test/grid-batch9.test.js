@@ -1,10 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { spawnSync } from 'node:child_process';
-import { Command } from 'commander';
-import { gridCalculation, registerGridTools, GRID_COMMANDS } from '../src/grid-tools.js';
-import { close } from './assert-close.js';
-import { CLI_PATH } from './cli-path.js';
+import { gridCalculation, registerGridTools } from '../src/grid-tools.js';
+import { testGeometryCalculator } from './calculator-suite.js';
 const cases = [
   [
     'block-address',
@@ -137,44 +134,7 @@ const cases = [
     },
   ],
 ];
-test('grid: 25 documented and distinct commands', () => {
-  assert.equal(GRID_COMMANDS.length, 25);
-  assert.equal(new Set(GRID_COMMANDS.map(([s]) => s.split(' ')[0])).size, 25);
-});
-for (const [command, args, expected] of cases) {
-  test(`grid ${command}: direct expected result and Commander behavior`, async () => {
-    const result = gridCalculation(command, args);
-    close(result.result, expected, 1e-8);
-    assert.match(result.note, /Offline|Continuous|Abstract/);
-    const program = new Command().exitOverride();
-    let printed;
-    registerGridTools(program, {
-      print: (value) => {
-        printed = value;
-      },
-    });
-    await program.parseAsync(['grid', command, ...args], { from: 'user' });
-    close(printed.result, expected, 1e-8);
-  });
-  test(`grid ${command}: real CLI`, () => {
-    const run = spawnSync(process.execPath, [CLI_PATH, 'grid', command, ...args], {
-      encoding: 'utf8',
-      timeout: 15000,
-    });
-    assert.equal(run.status, 0, run.stderr);
-    close(JSON.parse(run.stdout).result, expected, 1e-8);
-  });
-  test(`grid ${command}: malformed input rejected`, () => {
-    assert.throws(() => gridCalculation(command, []));
-    assert.throws(() =>
-      gridCalculation(
-        command,
-        args.map((v, i) => (i === 0 ? 'NaN' : v)),
-      ),
-    );
-  });
-}
-test('grid: unknown command rejected', () => assert.throws(() => gridCalculation('unknown', [])));
+testGeometryCalculator('grid', gridCalculation, registerGridTools, cases);
 test('grid rejects fractional blocks and invalid local indices', () => {
   assert.throws(() => gridCalculation('block-address', ['0.5', '0']));
   assert.throws(() => gridCalculation('chunk-reconstruct', ['0', '16']));

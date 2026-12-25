@@ -21,7 +21,7 @@ import org.slf4j.LoggerFactory;
 
 public final class AgentClient implements ClientModInitializer {
     public static final Logger LOGGER = LoggerFactory.getLogger("minecraft-agent");
-    private static final String TAKE_BACK = "Control returned to the player with F8.";
+    private static final String TAKEN_BACK = "Control returned to the player with the takeover binding.";
     private static AgentController controller;
     private static KeyBinding takeBack;
     private static KeyBinding tasks;
@@ -29,6 +29,15 @@ public final class AgentClient implements ClientModInitializer {
     private static int takenBackKey = GLFW.GLFW_KEY_UNKNOWN;
     private static int takenBackButton = -1;
     private BridgeServer bridge;
+
+    /** The key or button the player bound to taking control back, F8 unless rebound. */
+    static String takeBackName() {
+        return takeBack.getBoundKeyLocalizedText().getString();
+    }
+
+    private static String takenBack() {
+        return takeBack.isDefault() ? "Control returned to the player with F8." : TAKEN_BACK;
+    }
 
     public static boolean taskActive() {
         return controller != null && controller.taskActive();
@@ -44,14 +53,14 @@ public final class AgentClient implements ClientModInitializer {
      */
     public static void takeBackKey(long window, int key, int scancode, int action) {
         if (action == GLFW.GLFW_PRESS && pressedInGame(window) && takeBack.matchesKey(key, scancode)) {
-            controller.release(TAKE_BACK);
+            controller.release(takenBack());
             takenBackKey = key;
         }
     }
 
     public static void takeBackButton(long window, int button, int action) {
         if (action == GLFW.GLFW_PRESS && pressedInGame(window) && takeBack.matchesMouse(button)) {
-            controller.release(TAKE_BACK);
+            controller.release(takenBack());
             takenBackButton = button;
         }
     }
@@ -75,7 +84,7 @@ public final class AgentClient implements ClientModInitializer {
             if (status.isEmpty()) return;
             String info = "Autopilot   HP " + (int) Math.ceil(client.player.getHealth()) + "   Food "
                     + client.player.getHungerManager().getFoodLevel() + "   "
-                    + takeBack.getBoundKeyLocalizedText().getString() + " to stop";
+                    + takeBackName() + " to stop";
             int width = Math.min(315, draw.getScaledWindowWidth() - 18);
             draw.fill(6, 6, width + 12, 34, 0xb5121e29);
             draw.fill(6, 6, 8, 34, 0xff73d8b8);
@@ -102,13 +111,13 @@ public final class AgentClient implements ClientModInitializer {
             ScreenKeyboardEvents.allowKeyPress(screen).register((current, key, scan, modifiers) -> {
                 if (key == takenBackKey) return false;
                 if (!controller.canTakeBack() || !takeBack.matchesKey(key, scan)) return true;
-                controller.release("Control returned to the player with the takeover binding.");
+                controller.release(TAKEN_BACK);
                 return false;
             });
             ScreenMouseEvents.allowMouseClick(screen).register((current, x, y, button) -> {
                 if (button == takenBackButton) return false;
                 if (!controller.canTakeBack() || !takeBack.matchesMouse(button)) return true;
-                controller.release("Control returned to the player with the takeover binding.");
+                controller.release(TAKEN_BACK);
                 return false;
             });
         });
@@ -116,7 +125,7 @@ public final class AgentClient implements ClientModInitializer {
             takenBackKey = GLFW.GLFW_KEY_UNKNOWN;
             takenBackButton = -1;
             while (takeBack.wasPressed()) {
-                controller.release(TAKE_BACK);
+                controller.release(takenBack());
                 if (game.player != null)
                     game.player.sendMessage(Text.literal("Minecraft Agent: you have control."), true);
             }

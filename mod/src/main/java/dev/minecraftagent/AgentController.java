@@ -18,7 +18,8 @@ import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
-import net.minecraft.block.Block;
+import java.util.stream.Stream;
+import net.minecraft.block.BlockState;
 import net.minecraft.client.MinecraftClient;
 import net.minecraft.client.gui.screen.DeathScreen;
 import net.minecraft.client.gui.screen.GameMenuScreen;
@@ -29,7 +30,7 @@ import net.minecraft.client.option.KeyBinding;
 import net.minecraft.client.world.ClientWorld;
 import net.minecraft.component.DataComponentTypes;
 import net.minecraft.entity.ItemEntity;
-import net.minecraft.entity.mob.HostileEntity;
+import net.minecraft.entity.mob.MobEntity;
 import net.minecraft.item.Item;
 import net.minecraft.item.ItemStack;
 import net.minecraft.registry.Registries;
@@ -59,22 +60,13 @@ public final class AgentController {
             "cooked_salmon",
             "melon_slice",
             "beetroot");
-    private static final Map<String, String> COLLECT_DROPS = Map.ofEntries(
-            Map.entry("oak_log", "oak_log"),
-            Map.entry("birch_log", "birch_log"),
-            Map.entry("spruce_log", "spruce_log"),
-            Map.entry("jungle_log", "jungle_log"),
-            Map.entry("acacia_log", "acacia_log"),
-            Map.entry("dark_oak_log", "dark_oak_log"),
-            Map.entry("cherry_log", "cherry_log"),
-            Map.entry("mangrove_log", "mangrove_log"),
-            Map.entry("dirt", "dirt"),
-            Map.entry("cobblestone", "cobblestone"),
-            Map.entry("sand", "sand"));
+    private static final List<String> COLLECTABLE = Stream.concat(
+                    CraftingRecipes.WOODS.stream().map(wood -> wood + "_log"), Stream.of("dirt", "cobblestone", "sand"))
+            .toList();
     private static final String BARITONE_DROP_LOADER = "baritone.api.utils.BlockOptionalMeta$ServerLevelStub";
     private static final String BUILD_STOPPING = "Previous build placement is still awaiting the server.";
     private final MinecraftClient client;
-    private final ControlLease lease = new ControlLease();
+    private final ControlLease lease = new ControlLease(System::nanoTime, AgentClient::takeBackName);
     private final Map<String, Object> savedSettings = new HashMap<>();
     private final SavedHomes homes;
     private final SavedTasks savedTasks;
@@ -82,7 +74,7 @@ public final class AgentController {
     private final FabricBuilding building;
     private TaskArea taskArea;
     private TaskHarvest harvest;
-    final TaskInbox inbox = new TaskInbox(System::nanoTime);
+    final TaskInbox inbox = new TaskInbox(System::nanoTime, AgentClient::takeBackName);
     private final ClientHandoff handoff = new ClientHandoff();
     private ClientWorld taskWorld;
     private ClientPlayerEntity taskPlayer;
@@ -112,12 +104,11 @@ public final class AgentController {
     private int previousSlot = -1;
     private boolean recovering;
     private boolean resumeAfterEating;
-    private String survivalMessage = "Idle";
+    private final ReflexStatus reflex = new ReflexStatus();
     /** Terrain stuck detection for the current walk, and where that walk is headed. */
     private StuckWatch stuckWatch;
 
     private BlockPos watchedTarget;
-    private String messageBeforeEscape;
 
     public AgentController(MinecraftClient client) {
         this.client = client;
@@ -191,6 +182,7 @@ public final class AgentController {
                         inbox.requireApproval(ticket, area != null ? body.getAsJsonObject("task") : null);
                         lease.acquire(id);
                         inbox.acquired(ticket);
+                        reflex.sessionStarted();
                         taskArea = area;
                         storage.restrict(area, inbox.limits());
                         controlledWorld = client.world;
@@ -200,8 +192,7 @@ public final class AgentController {
                         if (focusPaused) client.setScreen(null);
                         conservativeSettings();
                         if (area != null) stopMotion();
-                        client.player.sendMessage(
-                                Text.literal("Minecraft Agent has control. Press F8 to take it back."), true);
+                        client.player.sendMessage(Text.literal(lease.notice()), true);
                         break;
                     }
                     case "heartbeat":
@@ -261,16 +252,13 @@ public final class AgentController {
                             homes.loadFailure() != null
                                     ? homes.loadFailure().getMessage()
                                     : "No usable home is saved for this world, player, and dimension. Use set-home first.");
-                goal = new BlockPos(
-                        home.get("x").getAsInt(),
-                        home.get("y").getAsInt(),
-                        home.get("z").getAsInt());
+                goal = FabricStorage.pos(home);
                 break;
             }
             case "collect": {
                 block = string(requested, "block").replaceFirst("^minecraft:", "");
-                if (!COLLECT_DROPS.containsKey(block))
-                    throw new IllegalArgumentException("Supported collection targets: " + COLLECT_DROPS.keySet());
+                if (!COLLECTABLE.contains(block))
+                    throw new IllegalArgumentException("Supported collection targets: " + COLLECTABLE);
                 if (block.equals("cobblestone") && !hasPickaxe())
                     throw new IllegalStateException("A pickaxe is required to collect cobblestone.");
                 if (taskArea == null && !baritoneDropsReady())
@@ -296,8 +284,6 @@ public final class AgentController {
                 break;
             case "craft": {
                 String name = string(requested, "item");
-                if (!name.matches("(?:minecraft:)?[a-z0-9_]{1,100}"))
-                    throw new IllegalArgumentException("Invalid item identifier.");
                 recipe = CraftingRecipes.get(name);
                 if (recipe == null)
                     throw new IllegalArgumentException("Not a supported crafting output. Craftable: "
@@ -307,8 +293,6 @@ public final class AgentController {
             }
             case "smelt": {
                 String name = string(requested, "item");
-                if (!name.matches("(?:minecraft:)?[a-z0-9_]{1,100}"))
-                    throw new IllegalArgumentException("Invalid item identifier.");
                 smelt = SmeltingRecipes.get(name);
                 if (smelt == null)
                     throw new IllegalArgumentException("Not a supported smelting output. Smeltable: "
@@ -317,12 +301,11 @@ public final class AgentController {
                 break;
             }
             case "inspect_storage":
-                if (requested.has("containers")) inspectTargets = containerPositions(requested.get("containers"));
+                if (requested.has("containers"))
+                    inspectTargets = positions(requested.get("containers"), "containers", StorageTargets.MAX_REQUESTED);
                 break;
             case "build": {
                 String name = string(requested, "block");
-                if (!name.matches("(?:minecraft:)?[a-z0-9_]{1,100}"))
-                    throw new IllegalArgumentException("Invalid block identifier.");
                 block = name.contains(":") ? name : "minecraft:" + name;
                 if (!BuildingRules.isBuildable(block))
                     throw new IllegalArgumentException(BuildingRules.notBuildable(block));
@@ -378,7 +361,7 @@ public final class AgentController {
                     baritone().getCustomGoalProcess().setGoalAndPath(travelGoal());
                     break;
                 case "collect":
-                    targetCount = inventoryCount(COLLECT_DROPS.get(block)) + count;
+                    targetCount = inventoryCount(block) + count;
                     collectRequested = count;
                     collectStart = client.player.getBlockPos();
                     action.addProperty("block", block);
@@ -514,7 +497,7 @@ public final class AgentController {
             stopMotion();
             endEating();
             recovering = false;
-            survivalMessage = "Retreat timed out";
+            reflex.report("Retreat timed out");
             if (running()) finish("failed", "Survival retreat timed out. Check your health and shelter.");
             return;
         }
@@ -540,7 +523,7 @@ public final class AgentController {
                 timing.eatingFailed(now);
                 if (running() && string(action, "type").equals("eat")) finish("failed", "Eating timed out.");
                 else if (resumeAfterEating) resumeMotion();
-                survivalMessage = "Could not eat.";
+                reflex.report("Could not eat.");
             }
             return;
         }
@@ -549,8 +532,7 @@ public final class AgentController {
                 && timing.canAutoEat(now, storage.active() || building.active())
                 && beginEating()) {
             resumeAfterEating = running() || recovering;
-            if (running()) job.addProperty("message", "Paused to eat.");
-            survivalMessage = "Eating";
+            if (running()) coverJobMessage("Paused to eat.");
             return;
         }
         if (client.player.getHealth() <= 8 && !recovering && timing.canRetreat(now)) {
@@ -571,27 +553,24 @@ public final class AgentController {
             timing.retreatAttempted(now);
             JsonObject home = homes.get(identity());
             if (home != null) {
-                destination = new BlockPos(
-                        home.get("x").getAsInt(),
-                        home.get("y").getAsInt(),
-                        home.get("z").getAsInt());
+                destination = FabricStorage.pos(home);
                 // Mining can leave the player in a pit; a collection session already permits breaking to get out.
                 BaritoneAPI.getSettings().allowBreak.value = taskArea == null && collecting();
                 baritone().getCustomGoalProcess().setGoalAndPath(new GoalNear(destination, 1));
                 timing.startRetreat(now);
                 recovering = true;
-                survivalMessage = "Low health: retreating home";
-                if (running()) job.addProperty("message", survivalMessage);
+                reflex.report(ReflexStatus.RETREATING);
+                if (running()) job.addProperty("message", ReflexStatus.RETREATING);
             } else {
-                survivalMessage = "Low health; no saved shelter. Take control or save a home.";
-                if (running()) finish("failed", survivalMessage);
+                reflex.report("Low health; no saved shelter. Take control or save a home.");
+                if (running()) finish("failed", reflex.survival());
             }
         }
         if (recovering) {
             if (nearDestination()) {
                 stopMotion();
                 recovering = false;
-                survivalMessage = "Retreat ended";
+                reflex.report("Retreat ended");
                 if (running()) finish("failed", "Action interrupted for survival. Check your health and shelter.");
             }
             return;
@@ -640,7 +619,7 @@ public final class AgentController {
                         finishCollectionReturn(false, "Could not return to the starting point.");
                     break;
                 }
-                String drop = COLLECT_DROPS.get(string(action, "block"));
+                String drop = string(action, "block");
                 int have = inventoryCount(drop);
                 job.addProperty("message", "Inventory: " + have + "/" + targetCount);
                 if (have >= targetCount) beginReturn(now, CollectionReturn.quotaReached());
@@ -758,9 +737,8 @@ public final class AgentController {
     }
 
     private void beginEscape(Vec3d position, BlockPos target) {
-        messageBeforeEscape = job.get("message").getAsString();
         stopMotion();
-        job.addProperty("message", StuckWatch.escapingMessage(position.x, position.y, position.z));
+        coverJobMessage(StuckWatch.escapingMessage(position.x, position.y, position.z));
         AgentClient.LOGGER.info("Not making progress toward {}; trying to get free.", target.toShortString());
         pressEscapeKeys(target);
     }
@@ -793,7 +771,7 @@ public final class AgentController {
 
     private void endEscape(String type) {
         stopMotion();
-        job.addProperty("message", messageBeforeEscape);
+        uncoverJobMessage();
         AgentClient.LOGGER.info("Free again; continuing.");
         switch (type) {
             case "goto", "home" -> {
@@ -812,6 +790,15 @@ public final class AgentController {
         if (type.equals("collect"))
             finishCollectionReturn(false, StuckWatch.returnStuck(position.x, position.y, position.z));
         else finish("failed", interruptionMessage(StuckWatch.stuck(position.x, position.y, position.z)));
+    }
+
+    /** Shows a meal's or an escape's message until {@link #uncoverJobMessage} brings the job's own back. */
+    private void coverJobMessage(String message) {
+        job.addProperty("message", reflex.cover(job.get("message").getAsString(), message));
+    }
+
+    private void uncoverJobMessage() {
+        job.addProperty("message", reflex.uncover(job.get("message").getAsString()));
     }
 
     private boolean beginEating() {
@@ -835,6 +822,7 @@ public final class AgentController {
             client.interactionManager.interactItem(client.player, Hand.MAIN_HAND);
             client.options.useKey.setPressed(true);
             eating = true;
+            reflex.eating();
             eatStarted = System.nanoTime();
             return true;
         }
@@ -857,6 +845,7 @@ public final class AgentController {
             }
         } finally {
             eating = false;
+            reflex.settle(recovering);
             foodSlot = -1;
             previousSlot = -1;
         }
@@ -864,6 +853,7 @@ public final class AgentController {
 
     private void resumeMotion() {
         resumeAfterEating = false;
+        if (running()) uncoverJobMessage();
         if (recovering || (running() && Set.of("goto", "home").contains(string(action, "type")))) {
             BaritoneAPI.getSettings().allowBreak.value = taskArea == null && recovering && collecting();
             baritone().getCustomGoalProcess().setGoalAndPath(travelGoal());
@@ -926,7 +916,7 @@ public final class AgentController {
     }
 
     private void finishCollectionReturn(boolean returned, String message) {
-        int have = inventoryCount(COLLECT_DROPS.get(string(action, "block")));
+        int have = inventoryCount(string(action, "block"));
         CollectionReturn.Outcome outcome = collectionReturn.finish(returned, have, targetCount, message);
         if (outcome.success() && harvest != null && !harvest.confirmed(have - targetCount)) {
             finish("failed", "Harvest inconclusive. Loose logs may have counted. Check the plot and inventory.");
@@ -999,6 +989,7 @@ public final class AgentController {
                 } finally {
                     resumeAfterEating = false;
                     recovering = false;
+                    reflex.settle(false);
                     if (running()) finishWithoutStopping("cancelled", message);
                 }
             }
@@ -1045,12 +1036,12 @@ public final class AgentController {
     boolean taskHomeWouldMove() {
         requireLivingPlayer();
         var previous = homes.get(identity());
-        return previous != null && !previous.equals(position(client.player.getBlockPos()));
+        return previous != null && !previous.equals(FabricStorage.at(client.player.getBlockPos()));
     }
 
     private void saveHome() throws IOException {
         boolean moved = taskHomeWouldMove();
-        homes.save(identity(), position(client.player.getBlockPos()));
+        homes.save(identity(), FabricStorage.at(client.player.getBlockPos()));
         // Both F7 and set_home can move home. Discard the previous location's open form only after a successful save.
         if (moved) inbox.reset();
     }
@@ -1078,7 +1069,7 @@ public final class AgentController {
         if (handoff.active()) return "Server handoff in progress. Follow the terminal instructions.";
         if (inbox.phase() == TaskInbox.Phase.QUEUED) return inbox.status();
         if (!taskActive()) return "";
-        if (eating || recovering) return survivalMessage;
+        if (eating || recovering) return reflex.survival();
         if (running()) return job.get("message").getAsString();
         return inbox.progress().isEmpty() ? "Autopilot is checking the task" : inbox.progress();
     }
@@ -1121,7 +1112,7 @@ public final class AgentController {
         else inbox.released(message);
         if (!lease.active()) return; // Do not interfere with manual play or a user's own Baritone session.
         lease.release();
-        survivalMessage = message;
+        reflex.report(message);
         try {
             cancel(message);
         } finally {
@@ -1215,17 +1206,14 @@ public final class AgentController {
 
     private boolean hasRoomFor(String item) {
         Item drop = Registries.ITEM.get(Identifier.of("minecraft", item));
-        return InventoryRoom.hasRoom(FabricCrafting.mainSlots(client.player.getInventory(), new ItemStack(drop)));
+        return InventoryRoom.capacity(
+                        FabricCrafting.mainSlots(client.player.getInventory(), new ItemStack(drop)), drop.getMaxCount())
+                > 0;
     }
 
     private int inventoryCount(String item) {
         Item target = Registries.ITEM.get(Identifier.of("minecraft", item));
-        int count = 0;
-        for (int i = 0; i < 36; i++) {
-            ItemStack stack = client.player.getInventory().getStack(i);
-            if (stack.isOf(target)) count += stack.getCount();
-        }
-        return count;
+        return FabricStorage.count(client.player.getInventory().main, target);
     }
 
     private String identity() {
@@ -1257,10 +1245,7 @@ public final class AgentController {
     // The helper sees at most 16 threats. Check the whole area at preview and again on the ticket tick.
     private void requireSafeHandoff() {
         var player = client.player;
-        var threats = client.world.getEntitiesByClass(
-                HostileEntity.class,
-                player.getBoundingBox().expand(5),
-                mob -> mob.isAlive() && mob.distanceTo(player) <= 5 && player.canSee(mob));
+        var threats = Threats.near(player, 5, mob -> mob.distanceTo(player) <= 5 && player.canSee(mob));
         if (player.getHealth() < 12 || player.getHungerManager().getFoodLevel() < 7 || !threats.isEmpty())
             throw new IllegalStateException("Move to safety, eat and recover before handoff.");
     }
@@ -1285,7 +1270,7 @@ public final class AgentController {
         state.addProperty("mode", lease.active() ? "agent" : "manual");
         state.addProperty("paused", client.isPaused() || (client.currentScreen != null && !storage.ownsScreen()));
         state.addProperty("focusPaused", focusPaused());
-        state.addProperty("survival", survivalMessage);
+        state.addProperty("survival", reflex.survival());
         state.addProperty("recovering", recovering);
         state.addProperty("stopping", (storage.pendingOpen() && !storage.active()) || building.stopping());
         state.add("job", job == null ? null : job.deepCopy());
@@ -1318,8 +1303,7 @@ public final class AgentController {
             state.add("containers", storage.observe(identity()));
             state.add("home", homes.get(identity()));
             JsonArray threats = new JsonArray();
-            for (HostileEntity entity : client.world.getEntitiesByClass(
-                    HostileEntity.class, client.player.getBoundingBox().expand(16), entity -> entity.isAlive())) {
+            for (MobEntity entity : Threats.near(client.player, 16, entity -> true)) {
                 JsonObject threat = new JsonObject();
                 threat.addProperty(
                         "type", Registries.ENTITY_TYPE.getId(entity.getType()).toString());
@@ -1333,26 +1317,33 @@ public final class AgentController {
             }
             state.add("threats", threats);
             JsonArray blocks = new JsonArray();
-            Map<String, Integer> found = new HashMap<>();
-            for (BlockPos pos : BlockPos.iterate(
-                    client.player.getBlockPos().add(-12, -4, -12),
-                    client.player.getBlockPos().add(12, 8, 12))) {
-                if (!client.world.isChunkLoaded(pos)) continue;
-                Block block = client.world.getBlockState(pos).getBlock();
-                String name = Registries.BLOCK.getId(block).getPath();
-                // Crafting tables and furnaces are reported too, so a planner can see where table recipes will be
-                // crafted and where a smelt will run. A lit furnace is the same block; blast furnaces and smokers
-                // are not used.
-                if (!(COLLECT_DROPS.containsKey(name) || name.equals("crafting_table") || name.equals("furnace"))
-                        || found.getOrDefault(name, 0) >= 3) continue;
-                JsonObject entry = position(pos);
-                entry.addProperty("name", "minecraft:" + name);
+            for (NearestBlocks.Found found : nearestBlocks()) {
+                JsonObject entry = FabricStorage.at(FabricBuilding.pos(found.cell()));
+                entry.addProperty("name", "minecraft:" + found.name());
                 blocks.add(entry);
-                found.merge(name, 1, Integer::sum);
             }
             state.add("blocks", blocks);
         }
         return state;
+    }
+
+    private List<NearestBlocks.Found> nearestBlocks() {
+        NearestBlocks nearest = new NearestBlocks();
+        Vec3d player = client.player.getPos();
+        for (BlockPos pos : BlockPos.iterate(
+                client.player.getBlockPos().add(-12, -4, -12),
+                client.player.getBlockPos().add(12, 8, 12))) {
+            if (!client.world.isChunkLoaded(pos)) continue;
+            BlockState state = client.world.getBlockState(pos);
+            if (state.isAir()) continue;
+            String name = Registries.BLOCK.getId(state.getBlock()).getPath();
+            // Crafting tables and furnaces are reported too, so a planner can see where table recipes will be
+            // crafted and where a smelt will run. A lit furnace is the same block; blast furnaces and smokers
+            // are not used.
+            if (COLLECTABLE.contains(name) || name.equals("crafting_table") || name.equals("furnace"))
+                nearest.add(name, pos.getX(), pos.getY(), pos.getZ(), pos.getSquaredDistance(player));
+        }
+        return nearest.sorted();
     }
 
     private void conservativeSettings() {
@@ -1385,14 +1376,6 @@ public final class AgentController {
         savedSettings.clear();
     }
 
-    private static JsonObject position(BlockPos pos) {
-        JsonObject json = new JsonObject();
-        json.addProperty("x", pos.getX());
-        json.addProperty("y", pos.getY());
-        json.addProperty("z", pos.getZ());
-        return json;
-    }
-
     private static JsonObject ok() {
         JsonObject result = new JsonObject();
         result.addProperty("ok", true);
@@ -1407,13 +1390,14 @@ public final class AgentController {
             throw new IllegalArgumentException("Missing or invalid " + key);
         return object.get(key).getAsString();
     }
-    /** A scoped inspect_storage's integer block positions; the client validates them too, but the bridge does not rely on it. */
-    private static List<BlockPos> containerPositions(JsonElement value) {
-        if (!value.isJsonArray()
+
+    /** Bounded integer block positions. The Node adapter validates them too, but the bridge does not rely on it. */
+    private static List<BlockPos> positions(JsonElement value, String key, int max) {
+        if (value == null
+                || !value.isJsonArray()
                 || value.getAsJsonArray().size() == 0
-                || value.getAsJsonArray().size() > StorageTargets.MAX_REQUESTED)
-            throw new IllegalArgumentException(
-                    "containers must list 1 to " + StorageTargets.MAX_REQUESTED + " block positions.");
+                || value.getAsJsonArray().size() > max)
+            throw new IllegalArgumentException(key + " must list 1 to " + max + " block positions.");
         List<BlockPos> positions = new ArrayList<>();
         for (JsonElement element : value.getAsJsonArray()) {
             JsonObject position = element.isJsonObject() ? element.getAsJsonObject() : null;
@@ -1425,26 +1409,13 @@ public final class AgentController {
         return positions;
     }
 
-    /**
-     * A build's or inspect_blocks' cells: 1 to 64 integer block positions, each listed once for a build. The Node adapter
-     * validates them too, but the bridge does not rely on it.
-     */
+    /** A build's or inspect_blocks' cells, each listed once for a build. */
     private static List<BuildingRules.Cell> cells(JsonElement value, boolean unique) {
-        if (value == null
-                || !value.isJsonArray()
-                || value.getAsJsonArray().size() == 0
-                || value.getAsJsonArray().size() > BuildingRules.MAX_CELLS)
-            throw new IllegalArgumentException("cells must list 1 to " + BuildingRules.MAX_CELLS + " block positions.");
-        List<BuildingRules.Cell> cells = new ArrayList<>();
-        for (JsonElement element : value.getAsJsonArray()) {
-            JsonObject position = element.isJsonObject() ? element.getAsJsonObject() : null;
-            BuildingRules.Cell cell = new BuildingRules.Cell(
-                    integer(position, "x", -29_999_984, 29_999_984),
-                    integer(position, "y", -64, 320),
-                    integer(position, "z", -29_999_984, 29_999_984));
-            if (unique && cells.contains(cell)) throw new IllegalArgumentException("Each cell may appear once.");
-            cells.add(cell);
-        }
+        var cells = positions(value, "cells", BuildingRules.MAX_CELLS).stream()
+                .map(TaskHarvest::cell)
+                .toList();
+        if (unique && Set.copyOf(cells).size() < cells.size())
+            throw new IllegalArgumentException("Each cell may appear once.");
         return cells;
     }
 
@@ -1453,7 +1424,7 @@ public final class AgentController {
         JsonArray blocks = new JsonArray();
         for (BuildingRules.Cell cell : cells) {
             BlockPos pos = new BlockPos(cell.x(), cell.y(), cell.z());
-            JsonObject entry = position(pos);
+            JsonObject entry = FabricStorage.at(pos);
             if (taskArea != null)
                 entry.addProperty(
                         "solid",

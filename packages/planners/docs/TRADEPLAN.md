@@ -39,5 +39,3 @@ mc-agent tradeplan buy 17 4 3
 mc-agent tradeplan sell 17 3 2
 mc-agent tradeplan budget 17 3 4
 ```
-
-These calculations do not read inventory, acquire control, or execute a routine. They do not infer recipes, prices, fuel properties, stack sizes, or world conditions. Review assumptions before acting.

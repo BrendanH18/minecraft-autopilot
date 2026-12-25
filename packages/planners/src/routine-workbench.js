@@ -1,6 +1,7 @@
 import { actionSchema } from '../../../src/protocol.js';
 import { parseRoutine, loadRoutine } from '../../../src/routine.js';
 import { itemName } from '../../../src/cli-views.js';
+import { cuboid } from './navigation.js';
 
 const TYPES = new Set(actionSchema.options.map((schema) => schema.shape.type.value));
 const axes = ['x', 'y', 'z'];
@@ -124,12 +125,7 @@ export function workbench(actions, command, ...args) {
       const points = actions.filter((a) => a.type === 'goto');
       return {
         points: points.length,
-        bounds: points.length
-          ? {
-              min: Object.fromEntries(axes.map((axis) => [axis, Math.min(...points.map((p) => p[axis]))])),
-              max: Object.fromEntries(axes.map((axis) => [axis, Math.max(...points.map((p) => p[axis]))])),
-            }
-          : null,
+        bounds: points.length ? cuboid(points) : null,
       };
     }
     case 'only': {
@@ -222,7 +218,7 @@ export const WORKBENCH_COMMANDS = [
   ['collect-balance <file>', 'Compare requested collection with explicit deposits by item.'],
   ['travel-segments <file>', 'Measure straight-line legs between adjacent goto actions.'],
   ['wait-timeline <file>', 'Show cumulative explicit wait time around each step.'],
-  ['item-uses <file>', 'Locate every collect/deposit use of each item.'],
+  ['item-uses <file>', 'Locate every step that names each item.'],
   ['bounds <file>', 'Find the bounding cuboid of goto destinations.'],
   ['only <file> <type>', 'Keep only one action type; refuse empty output.'],
   ['without <file> <type>', 'Remove one action type; refuse empty output.'],
@@ -236,7 +232,7 @@ export const WORKBENCH_COMMANDS = [
   ['cap-waits <file> <seconds>', 'Limit each explicit wait duration.'],
   ['explicit-deposits <file> <count>', 'Replace deposit-all actions with an explicit count.'],
   ['translate <file> <dx> <dy> <dz>', 'Translate goto destinations; reject world-bound violations.'],
-  ['replace-item <file> <old> <replacement>', 'Replace an item in collect and deposit actions.'],
+  ['replace-item <file> <old> <replacement>', 'Replace an item in every action that names it.'],
   ['pause-after <file> <type> <seconds>', 'Insert a wait after each occurrence of an action type.'],
   ['bookend-home <file>', 'Add a home action before and after a routine.'],
 ];

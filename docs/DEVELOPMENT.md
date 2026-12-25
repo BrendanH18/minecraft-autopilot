@@ -364,26 +364,28 @@ against the server with `execute if block`: a floor, a wall placed bottom layer
 first, a bridge supported sideways, the three refusals (an occupied cell, too
 few blocks, a floating cell) with the world unchanged, and cancel and stop
 part-way, where the job's placed count matched the server and every other cell
-stayed air. The five build takeover items (`f8-build`, `menu-build`,
-`stop-build`, `cancel-build`, `expiry-build`) passed on the development client.
-`craft-bootstrap` and `smelt-exact` passed again on both backends. No model was
-involved. Build has no release gate; the real-model run and a normal launcher
-session are still open.
+stayed air. The bot run took 71 s; its interrupted builds stopped at 4 of 12
+blocks and settled 0.9 and 1.3 s after the request. The five build takeover
+items (`f8-build`, `menu-build`, `stop-build`, `cancel-build`, `expiry-build`)
+passed on the development client. `craft-bootstrap` and `smelt-exact` passed
+again on both backends. No model was involved. Build has no release gate; the
+real-model run and a normal launcher session are still open.
 
 **Smelt pre-checks (12 December 2026).** On Minecraft 1.21.1 in Boat (Node
 24.22.1, Java 21.0.13.1), the eight `smelt-*` runner scenarios passed on
 Mineflayer 4.39.0 and on the Fabric development client, checked against server
 reads of the inventory and the furnace: exact counts, logs as input and fuel, a
 placed furnace, the three refusals, and cancel and stop after the first item.
-The five smelt takeover items (`f8-smelt`, `menu-smelt-close`, `stop-smelt`,
+The bot run took 2 min 37 s, and its interrupted jobs settled within 0.4 s. The
+five smelt takeover items (`f8-smelt`, `menu-smelt-close`, `stop-smelt`,
 `cancel-smelt`, `expiry-smelt`) passed on the development client. Each
 interrupted job reported what it had taken, the furnace finished its next item
 on its own, and nothing more reached the inventory. `smelt-exact`,
 `smelt-place-furnace`, `smelt-furnace-in-use`, `f8-smelt` and
 `menu-smelt-close` also passed on the packaged jars in Fabric Loader production
 mode, with `craft-bootstrap` and `deposit-barrel-exact`. No model was involved.
-Smelt has no release gate; the real-model run and a normal launcher session
-are still open.
+Smelt has no release gate; the real-model run and a normal launcher session are
+still open.
 
 **Collection and pickaxe setup (11 December 2026).** On Minecraft 1.21.1 in Boat
 (Node 24.22.1, Java 21.0.13.1), the Fabric development client and Mineflayer
@@ -405,6 +407,18 @@ the withdrawn and crafted replacement pickaxes, and partial progress when
 recovery failed. The routine returned control in every case. These checks
 cover the offline server bot only.
 
+**Stuck escapes (8 and 10 December 2026).** On 8 December `stuck-water`,
+`stuck-enclosure` and `f8-goto-stuck` passed in Boat on the development client
+and the packaged jars, and the first two on the bot. In the well, the goto
+finished in 4 s on the bot and 6 s on Fabric. The box failed with the shared
+message after 6.3 s on the bot and 8.4 s on Fabric. `--fast` passed on both
+backends (35 bot, 36 Fabric scenarios) with no other escape, as did the three
+`recovery-*` pits and the Fabric collection-return takeover items. The first
+Fabric `recovery-timeout` run had cut a return short as stuck while Baritone
+dug under mining fatigue; Fabric now counts a swinging hand as working. On
+10 December `stuck-pit` passed on the bot (6.1 s) and the development client
+(8.5 s), with the other two passing again.
+
 **Recovery pre-checks on `81c9461` (9 December 2026).** After the recovery
 changes in #113, #115 and #116, Boat runs of the development client passed 42 of
 42 `acceptance:fabric --fast` scenarios and 36 of 36 `--takeover` scenarios.
@@ -415,6 +429,14 @@ offline bot scenarios that the fast suite leaves out (the three
 `recovery-*` pits, `eat-timeout` and `eat-retreat-timeout`) also passed. No bugs
 turned up. These are pre-checks, not release evidence: the packaged Fabric and
 bot review boxes in [RELEASE.md](RELEASE.md) stay open.
+
+**Collection recovery (7 December 2026).** The three `collect-overflow*` and
+the first three `tool-loss-*` runner scenarios passed in Boat on the bot and
+the Fabric development client, with `collect-full-inventory` and
+`collect-tool-loss`. The recovered commands took 10 to 39 s on the bot and 8 to
+21 s on Fabric. The first Fabric run of `tool-loss-withdraw` lost every drop,
+because the withdrawn pickaxe was outside the hotbar. It passed once the mod
+moved the pickaxe into the hotbar.
 
 **Storage-screen close, scripted (27 November 2026).** The mod has an opt-in
 JVM argument, `-Dminecraftagent.storageStepDelayTicks=<n>` (default 0, clamped
@@ -776,7 +798,7 @@ tail -f console.in | java -Xmx2G -jar server.jar nogui > server.out 2>&1   # run
 | `mod/src/main/java/dev/minecraftagent/` | Fabric controller, client events, bridge, and Java lease/storage helpers |
 | `scripts/` | Dependency setup, offline build wrapper, packaging, syntax checks, Boat checks |
 | `test/`, `mod/src/test/` | Regression tests for the core and the mod |
-| `packages/planners/` | The [`@minecraft-autopilot/planners`](../packages/planners/README.md) workspace package: offline planners, studies, the 44 report and tool groups, their tests and reference docs |
+| `packages/planners/` | The [`@minecraft-autopilot/planners`](../packages/planners/README.md) workspace package: offline planners, studies, the report and tool groups, their tests and reference docs |
 
 The core in `src/` never imports `packages/planners/` statically. `src/cli.js` loads the package with a dynamic import for commands it doesn't define, and runs without it; the package imports the core modules it reuses by relative path. `npm test` runs the core tests and `npm run test:planners` the package's.
 
@@ -792,14 +814,6 @@ All of these directories are ignored by Git:
 - `dist/`: packaged mod jars, install notes, and checksums.
 
 Installed game profiles use their own `config/minecraft-agent/` directory. `attach` stores a reference to its discovery file rather than copying credentials.
-
-## Suggested next work
-
-The next milestone is **validated everyday use**. The [roadmap](ROADMAP.md) sets priorities and the [release checklist](RELEASE.md) is the acceptance record. Complete these checks in order and record the Minecraft/backend/model versions and observed results here:
-
-1. **Normal launcher installation and a real agent task.** Install the three packaged jars in a normal Fabric 1.21.1 profile. Save a home, record starting inventory, then ask a real Ollama or MCP agent to collect eight additional oak logs and return home. With Ollama, use `--verify-collect oak_log:8 --verify-home` to check the inventory increase and original home automatically. Verify released control independently of the agent's explanation. Repeat with partial collection, an unreachable return, and F8 during inference; a failed return must not report success, and no delayed action may resume after handoff.
-2. **Microsoft-authenticated multiplayer handoff.** Record UUID and inventory in the normal client, disconnect, connect the bot, perform a bounded task, disconnect the bot, then reconnect the normal client. Verify the same UUID and server-side inventory, and confirm both clients were never connected simultaneously.
-3. **Remaining gameplay coverage.** Validate cobblestone collection with a pickaxe, hostile-mob observations, and release on dimension change. Include partial collection recovery in a pit for both backends. The collection recovery changes have Node regression coverage but still need fresh live gameplay validation.
 
 ## Continuous integration
 

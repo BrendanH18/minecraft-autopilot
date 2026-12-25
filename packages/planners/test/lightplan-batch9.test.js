@@ -1,10 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { spawnSync } from 'node:child_process';
-import { Command } from 'commander';
-import { lightplanCalculation, registerLightplanTools, LIGHTPLAN_COMMANDS } from '../src/lightplan-tools.js';
-import { close } from './assert-close.js';
-import { CLI_PATH } from './cli-path.js';
+import { lightplanCalculation, registerLightplanTools } from '../src/lightplan-tools.js';
+import { testGeometryCalculator } from './calculator-suite.js';
 const cases = [
   ['falloff', ['15', '4'], 11],
   ['reach', ['15', '8'], 7],
@@ -100,44 +97,7 @@ const cases = [
     },
   ],
 ];
-test('lightplan: 25 documented and distinct commands', () => {
-  assert.equal(LIGHTPLAN_COMMANDS.length, 25);
-  assert.equal(new Set(LIGHTPLAN_COMMANDS.map(([s]) => s.split(' ')[0])).size, 25);
-});
-for (const [command, args, expected] of cases) {
-  test(`lightplan ${command}: direct expected result and Commander behavior`, async () => {
-    const result = lightplanCalculation(command, args);
-    close(result.result, expected, 1e-8);
-    assert.match(result.note, /Offline|Continuous|Abstract/);
-    const program = new Command().exitOverride();
-    let printed;
-    registerLightplanTools(program, {
-      print: (value) => {
-        printed = value;
-      },
-    });
-    await program.parseAsync(['lightplan', command, ...args], { from: 'user' });
-    close(printed.result, expected, 1e-8);
-  });
-  test(`lightplan ${command}: real CLI`, () => {
-    const run = spawnSync(process.execPath, [CLI_PATH, 'lightplan', command, ...args], {
-      encoding: 'utf8',
-      timeout: 15000,
-    });
-    assert.equal(run.status, 0, run.stderr);
-    close(JSON.parse(run.stdout).result, expected, 1e-8);
-  });
-  test(`lightplan ${command}: malformed input rejected`, () => {
-    assert.throws(() => lightplanCalculation(command, []));
-    assert.throws(() =>
-      lightplanCalculation(
-        command,
-        args.map((v, i) => (i === 0 ? 'NaN' : v)),
-      ),
-    );
-  });
-}
-test('lightplan: unknown command rejected', () => assert.throws(() => lightplanCalculation('unknown', [])));
+testGeometryCalculator('lightplan', lightplanCalculation, registerLightplanTools, cases);
 test('lightplan bounds allocations and unreachable source layouts', () => {
   assert.throws(() => lightplanCalculation('diamond-points', ['100']));
   assert.throws(() => lightplanCalculation('square-spacing', ['1', '2']));

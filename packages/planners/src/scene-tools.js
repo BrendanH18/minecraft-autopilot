@@ -1,9 +1,8 @@
 import { playerPosition, itemName, uniqueContainers } from '../../../src/cli-views.js';
-import { navPoint, navNumber } from './navigation.js';
+import { axes, distance, navPoint, navNumber } from './navigation.js';
+import { registerCommandTable } from './command-table.js';
 
-const axes = ['x', 'y', 'z'];
 const located = (p) => p && axes.every((k) => Number.isFinite(p[k]));
-const distance = (a, b) => Math.hypot(...axes.map((k) => a[k] - b[k]));
 const radius = (value) => {
   const n = navNumber(value);
   if (n < 0 || n > 60_000_000) throw new Error('Radius must be from 0 to 60000000.');
@@ -164,12 +163,6 @@ export function registerSceneTools(program, { view }) {
   const group = program
     .command('scene')
     .description('Read-only spatial queries over partial observations; points use x,y,z.');
-  for (const [signature, description] of SCENE_COMMANDS) {
-    const [name, ...args] = signature.split(' ');
-    group
-      .command(signature)
-      .description(description)
-      .action((...values) => view((state) => sceneReport(state, name, values.slice(0, args.length))));
-  }
+  registerCommandTable(group, SCENE_COMMANDS, (name, args) => view((state) => sceneReport(state, name, args)));
   return group;
 }

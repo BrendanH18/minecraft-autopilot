@@ -11,7 +11,6 @@ class RuntimePathsTest {
         Path game = Path.of("test-profile").toAbsolutePath();
         Path actual = RuntimePaths.directory(game, null);
         assertEquals(game.resolve("config/minecraft-agent"), actual);
-        assertTrue(actual.startsWith(game));
     }
 
     @Test

@@ -58,4 +58,3 @@ components and stack restrictions may prevent merging; container capacity,
 terrain, hazards, and reachability are not checked. A balance plan can propose
 putting items in a container without room, and a manifest load can exceed player
 capacity. These are explicit planning estimates, not promised executable actions.
-No report establishes packaged Fabric or authenticated-handoff acceptance.

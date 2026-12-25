@@ -1,4 +1,5 @@
 import { numeric, positive, count, size, sequence, checked } from './spatial-inputs.js';
+import { excess, wholeCeil } from './resource-rounding.js';
 
 const NOTE =
   'Offline continuous material and time estimates using caller-supplied rates. Units must be consistent. No terrain, fluid, geology, support, stability, game mechanics, or construction feasibility is checked. No excavation is executed.';
@@ -74,11 +75,11 @@ export function earthworksCalculation(command, args = []) {
     case 'cut-fill-balance': {
       const usable = (numeric(a[0], 0) * numeric(a[2], 0, 100)) / 100,
         fill = numeric(a[1], 0);
-      result = { usable, borrow: Math.max(0, fill - usable), surplus: Math.max(0, usable - fill) };
+      result = { usable, borrow: excess(fill, usable), surplus: excess(usable, fill) };
       break;
     }
     case 'haul-trips': {
-      result = Math.ceil(numeric(a[0], 0) / positive(a[1]));
+      result = wholeCeil(numeric(a[0], 0) / positive(a[1]));
       break;
     }
     case 'haul-time': {
@@ -94,14 +95,14 @@ export function earthworksCalculation(command, args = []) {
       break;
     }
     case 'lift-count': {
-      result = Math.ceil(numeric(a[0], 0) / positive(a[1]));
+      result = wholeCeil(numeric(a[0], 0) / positive(a[1]));
       break;
     }
     case 'lift-schedule': {
       const h = numeric(a[0], 0),
         l = positive(a[1]),
         ar = numeric(a[2], 0);
-      result = sequence(Math.ceil(h / l), (i) => ({
+      result = sequence(wholeCeil(h / l), (i) => ({
         lift: i + 1,
         height: Math.min(l, h - i * l),
         volume: Math.min(l, h - i * l) * ar,

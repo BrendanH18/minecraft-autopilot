@@ -1,6 +1,7 @@
 import { isDeepStrictEqual } from 'node:util';
 import { itemTotals, sameTotals } from './nbt-parse.js';
 import { laneOrigin, STAND } from './scenarios.js';
+import { settleWithin } from './takeover-scenarios.js';
 
 const emptyRoster = /^There are 0 of a max of \d+ players online: ?$/;
 const STOCK = { 'minecraft:oak_log': 3, 'minecraft:bread': 2 };
@@ -146,15 +147,6 @@ async function runGuided(ctx, plan) {
     ctx.note(`${stage}Left`, roster);
     cli.answer(`left ${code}`);
   }
-  async function waitForExit(ms) {
-    let timer;
-    return Promise.race([
-      cli.exited,
-      new Promise((resolve) => {
-        timer = setTimeout(resolve, ms);
-      }),
-    ]).finally(() => clearTimeout(timer));
-  }
   try {
     await ctx.step('disconnect the client and confirm the roster is empty', async () => {
       await waitFor(/Disconnect in Minecraft now/);
@@ -186,7 +178,7 @@ async function runGuided(ctx, plan) {
       await ctx.step('interrupt the active bot with F8 from the disconnected game', async () => {
         await waitFor(/Guarding at home/);
         await ctx.keys.press('f8');
-        const exit = await waitForExit(10000);
+        const exit = await settleWithin(ctx, cli.exited, 10_000, () => null);
         const roster = await waitForEmptyRoster();
         ctx.check(
           'the helper refused to resume, the bot left and no rejoin was authorized',
@@ -221,7 +213,7 @@ async function runGuided(ctx, plan) {
         }
         return;
       }
-      const exit = await waitForExit(75000);
+      const exit = await settleWithin(ctx, cli.exited, 75_000, () => null);
       if (exit?.code !== 0) throw new Error(`Failed to return to the player. Exit code ${exit?.code ?? 'unknown'}.`);
       const result = JSON.parse(exit.stdout);
       ctx.check(

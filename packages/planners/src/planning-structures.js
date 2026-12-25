@@ -1,37 +1,15 @@
-import { demand, sum, same, sequence } from './offline-kit.js';
-import { wholeCeil, wholeFloor, budgetFits } from './resource-rounding.js';
+import { command, demand, gcd, sum, same, sequence } from './offline-kit.js';
+import { wholeCeil, wholeFloor, budgetFits, difference, fitFloor } from './resource-rounding.js';
 
 // Batch 13 structure planners. Every quantity is caller supplied; nothing here
 // reads a world, encodes a game rule, or executes an action.
-const command = (signature, types, description, run) => ({ signature, types, description, run });
 
-// stairplan helpers. A count derived from a real quotient stays within the
-// kit's scalar range so a tiny divisor fails with a clear message.
-const stairCount = (value) => {
+// A count derived from a real quotient stays within the kit's scalar range so a tiny divisor fails with a clear message.
+const cappedCount = (value) => {
   demand(value <= 1e6, 'Computed counts are limited to 1,000,000.');
   return value;
 };
-// Shared by stairplan and warehouse. Round down a quotient of a difference of
-// inputs, whose subtraction roundoff scales with the inputs rather than the
-// quotient and can leave the floor one unit off. The roundoff-tolerant limit test fits(n) settles that one unit: the
-// count rises by one when the quotient lies within a half below the next whole
-// number and that number fits, and falls by one when the floor does not fit.
-// Moving by at most one unit keeps a divisor below the inputs' roundoff from
-// inventing counts. fits(0) is known to pass.
-function fitFloor(quotient, fits) {
-  const n = wholeFloor(quotient);
-  if (n > 0 && !fits(n)) return n - 1;
-  return quotient > n + 0.5 && fits(n + 1) ? n + 1 : n;
-}
-// Treat only floating-point roundoff at an arithmetic equality as zero.
-const stairGap = (a, b) => (budgetFits(a, b) && budgetFits(b, a) ? 0 : a - b);
-const stairDegrees = (ratio) => (Math.atan(ratio) * 180) / Math.PI;
-// Whole inputs: the fewest flights holding at most `maximum` risers each.
-const stairFlights = (risers, maximum) => Math.ceil(risers / maximum);
-const stairGcd = (a, b) => {
-  while (b) [a, b] = [b, a % b];
-  return a;
-};
+const degrees = (radians) => (radians * 180) / Math.PI;
 
 // roundplan helpers. Cell centers sit at half-cell offsets, so every test runs
 // on doubled offsets u = 2i + 1 - size, which keeps the arithmetic whole and exact.
@@ -51,7 +29,6 @@ const roundAxis = (size, fn) => Array.from({ length: size }, (_, index) => fn(2 
 function roundRoot(numerator, denominator) {
   let root = Math.floor(Math.sqrt(numerator / denominator));
   while (root * root * denominator > numerator) root--;
-  while ((root + 1) * (root + 1) * denominator <= numerator) root++;
   return root;
 }
 // Cells of one row of a size-wide grid whose doubled offset u satisfies
@@ -62,12 +39,21 @@ function roundSpan(size, numerator, denominator = 1) {
   const root = Math.min(roundRoot(numerator, denominator), size - 1);
   return root - ((root - parity) % 2) + 1;
 }
-const roundDiscRows = (diameter) => roundAxis(diameter, (v) => roundSpan(diameter, diameter * diameter - v * v));
+function roundDiscRows(diameter) {
+  roundPlanar(diameter);
+  return roundAxis(diameter, (v) => roundSpan(diameter, diameter * diameter - v * v));
+}
 const roundDisc = (diameter) => sum(roundDiscRows(diameter));
-const roundEllipseRows = (width, depth) =>
-  roundAxis(depth, (v) => roundSpan(width, width * width * (depth * depth - v * v), depth * depth));
-const roundSphere = (diameter) =>
-  roundAxis(diameter, (w) => roundAxis(diameter, (v) => roundSpan(diameter, diameter * diameter - w * w - v * v)));
+function roundEllipseRows(width, depth) {
+  roundPlanar(width, depth);
+  return roundAxis(depth, (v) => roundSpan(width, width * width * (depth * depth - v * v), depth * depth));
+}
+function roundSphere(diameter) {
+  roundSolid(diameter);
+  return roundAxis(diameter, (w) =>
+    roundAxis(diameter, (v) => roundSpan(diameter, diameter * diameter - w * w - v * v)),
+  );
+}
 // Cells per row that keep every orthogonal neighbor. Rows are centered spans of
 // one parity, so the kept cells of a row are the narrowest span among the row
 // less its two end cells, the adjacent rows, and the same row of each cover layer.
@@ -89,7 +75,6 @@ function rampartMerlons(length, merlon, crenel) {
   const merlons = Math.floor((length + crenel) / (merlon + crenel));
   return { merlons, crenels: merlons - 1, leftover: length - merlons * merlon - (merlons - 1) * crenel };
 }
-const rampartDegrees = (radians) => (radians * 180) / Math.PI;
 // Cells in one course of a rectangular ring wall `thickness` cells thick.
 // Equal to width * depth minus the inner rectangle, without the large products
 // that lose whole cells above 2^53.
@@ -97,20 +82,6 @@ const rampartRing = (width, depth, thickness) => 2 * thickness * (width + depth 
 
 // warehouse helpers. Halls are double-loaded aisles of bays and levels; walking
 // inputs are whole, so every distance is an exact multiple of one half.
-const warehouseCount = (value) => {
-  demand(value <= 1e6, 'Computed counts are limited to 1,000,000.');
-  return value;
-};
-// Treat only floating-point roundoff at an arithmetic equality as zero.
-const warehouseGap = (a, b) => (budgetFits(a, b) && budgetFits(b, a) ? 0 : a - b);
-// Exact floor and ceiling quotients of whole numbers (numerator >= 0, divisor > 0).
-function warehouseFloor(numerator, divisor) {
-  let quotient = Math.floor(numerator / divisor);
-  if (quotient * divisor > numerator) quotient--;
-  else if ((quotient + 1) * divisor <= numerator) quotient++;
-  return quotient;
-}
-const warehouseCeil = (numerator, divisor) => warehouseFloor(numerator + divisor - 1, divisor);
 const warehouseIndex = (aisle, side, bay, level, bays, levels) =>
   (((aisle - 1) * 2 + side - 1) * bays + bay - 1) * levels + level;
 // Twice the one-way walk from the door to bay `bay` of aisle `aisle`.
@@ -136,7 +107,7 @@ export const STRUCTURE_GROUPS = [
         ['p', 'p'],
         'Find the fewest equal risers that climb total-rise with no riser taller than maximum-rise, returning {risers, rise} where risers is total-rise divided by maximum-rise rounded up and rise is total-rise divided by risers.',
         (total, maximum) => {
-          const risers = Math.max(1, stairCount(wholeCeil(total / maximum)));
+          const risers = Math.max(1, cappedCount(wholeCeil(total / maximum)));
           return { risers, rise: total / risers };
         },
       ),
@@ -146,8 +117,8 @@ export const STRUCTURE_GROUPS = [
         'Bound the whole numbers of equal risers whose rise lies between minimum-rise and maximum-rise inclusive, returning {fewest, most} where fewest is total-rise divided by maximum-rise rounded up and most is total-rise divided by minimum-rise rounded down, or null when fewest exceeds most.',
         (total, minimum, maximum) => {
           demand(minimum <= maximum, 'Minimum rise must not exceed maximum rise.');
-          const fewest = Math.max(1, stairCount(wholeCeil(total / maximum))),
-            most = stairCount(wholeFloor(total / minimum));
+          const fewest = Math.max(1, cappedCount(wholeCeil(total / maximum))),
+            most = cappedCount(wholeFloor(total / minimum));
           return fewest > most ? null : { fewest, most };
         },
       ),
@@ -164,7 +135,7 @@ export const STRUCTURE_GROUPS = [
             totalRise,
             totalRun,
             stringerLength: Math.hypot(totalRise, totalRun),
-            pitchDegrees: stairDegrees(rise / run),
+            pitchDegrees: degrees(Math.atan(rise / run)),
           };
         },
       ),
@@ -173,7 +144,7 @@ export const STRUCTURE_GROUPS = [
         ['q', 'p', 'p'],
         'Find the tallest flight whose own treads fit in available-run, returning {risers, totalRise} where risers is one more than available-run divided by run rounded down and totalRise is risers times rise.',
         (available, rise, run) => {
-          const risers = stairCount(wholeFloor(available / run) + 1);
+          const risers = cappedCount(wholeFloor(available / run) + 1);
           return { risers, totalRise: risers * rise };
         },
       ),
@@ -193,8 +164,8 @@ export const STRUCTURE_GROUPS = [
         'Solve the stride rule for run, returning {minimumRun, maximumRun} where maximumRun is maximum-stride minus twice rise and minimumRun is minimum-stride minus twice rise but never below zero, or null when maximumRun is not positive.',
         (rise, minimum, maximum) => {
           demand(minimum <= maximum, 'Minimum stride must not exceed maximum stride.');
-          const maximumRun = stairGap(maximum, 2 * rise);
-          return maximumRun <= 0 ? null : { minimumRun: Math.max(0, stairGap(minimum, 2 * rise)), maximumRun };
+          const maximumRun = difference(maximum, 2 * rise);
+          return maximumRun <= 0 ? null : { minimumRun: Math.max(0, difference(minimum, 2 * rise)), maximumRun };
         },
       ),
       command(
@@ -202,7 +173,7 @@ export const STRUCTURE_GROUPS = [
         ['s', 's'],
         'Split risers into the fewest flights of at most maximum-per-flight risers with sizes that differ by at most one, returning {flights, landings, risersPerFlight} where landings is flights minus one and the list runs bottom to top with the larger flights first; at most 1000 flights.',
         (risers, maximum) => {
-          const flights = stairFlights(risers, maximum);
+          const flights = Math.ceil(risers / maximum);
           demand(flights <= 1000, 'Splits are limited to 1000 flights.');
           const base = Math.floor(risers / flights),
             extra = risers % flights;
@@ -227,7 +198,7 @@ export const STRUCTURE_GROUPS = [
         ['s', 's', 'p', 'q'],
         'Measure a straight stair broken by landings into the fewest flights of at most maximum-per-flight risers, returning {flights, landings, treads, totalRun} where landings is flights minus one, treads is risers minus flights, and totalRun is treads times tread-run plus landings times landing-depth.',
         (risers, maximum, run, depth) => {
-          const flights = stairFlights(risers, maximum),
+          const flights = Math.ceil(risers / maximum),
             landings = flights - 1,
             treads = risers - flights;
           return { flights, landings, treads, totalRun: treads * run + landings * depth };
@@ -266,7 +237,7 @@ export const STRUCTURE_GROUPS = [
         'Count the steps from the bottom whose tread surface still has at least headroom below a flat ceiling at ceiling-height above the lower floor, as (ceiling-height minus headroom) divided by rise, rounded down.',
         (ceiling, headroom, rise) => {
           demand(headroom <= ceiling, 'Headroom must not exceed the ceiling height.');
-          return stairCount(fitFloor((ceiling - headroom) / rise, (k) => budgetFits(k * rise + headroom, ceiling)));
+          return cappedCount(fitFloor((ceiling - headroom) / rise, (k) => budgetFits(k * rise + headroom, ceiling)));
         },
       ),
       command(
@@ -299,7 +270,7 @@ export const STRUCTURE_GROUPS = [
         'Place rail posts on step nosings at most maximum-spacing apart horizontally, returning {treadInterval, postsPerRail, posts} where treadInterval is maximum-spacing divided by run rounded down, posts stand on step 1, on every treadInterval-th step after it, and on the top step, and posts is postsPerRail times rails.',
         (risers, run, spacing, rails) => {
           demand(run <= spacing, 'Maximum spacing must be at least one tread run.');
-          const treadInterval = stairCount(wholeFloor(spacing / run)),
+          const treadInterval = cappedCount(wholeFloor(spacing / run)),
             postsPerRail = Math.ceil((risers - 1) / treadInterval) + 1;
           return { treadInterval, postsPerRail, posts: postsPerRail * rails };
         },
@@ -310,9 +281,9 @@ export const STRUCTURE_GROUPS = [
         'Count the walking lanes that fit side by side between rails, returning {clearWidth, lanes, spareWidth} where clearWidth is overall-width minus rails times rail-width, lanes is clearWidth divided by lane-width rounded down, and spareWidth is clearWidth minus lanes times lane-width.',
         (overall, lane, railWidth, rails) => {
           const railTotal = rails * railWidth,
-            clearWidth = stairGap(overall, railTotal);
+            clearWidth = difference(overall, railTotal);
           demand(clearWidth >= 0, 'Rails are wider than the stair.');
-          const lanes = stairCount(fitFloor(clearWidth / lane, (n) => budgetFits(n * lane + railTotal, overall)));
+          const lanes = cappedCount(fitFloor(clearWidth / lane, (n) => budgetFits(n * lane + railTotal, overall)));
           // Spare width is roundoff, hence 0, when lanes and rails fill overall-width.
           const used = lanes * lane + railTotal,
             filled = budgetFits(used, overall) && budgetFits(overall, used);
@@ -325,7 +296,7 @@ export const STRUCTURE_GROUPS = [
         'Count ladder rungs placed at first-rung-height and at every rung-spacing above it up to and including height, returning {rungs, topRungHeight} where topRungHeight is first-rung-height plus (rungs minus one) times rung-spacing.',
         (height, spacing, first) => {
           demand(first <= height, 'The first rung is above the ladder top.');
-          const rungs = stairCount(
+          const rungs = cappedCount(
             fitFloor((height - first) / spacing, (j) => budgetFits(first + j * spacing, height)) + 1,
           );
           return { rungs, topRungHeight: first + (rungs - 1) * spacing };
@@ -352,7 +323,7 @@ export const STRUCTURE_GROUPS = [
         'Set a straight ladder against a wall it touches at height, returning {baseOffset, length, angleDegrees} where baseOffset is height divided by height-per-offset, length is the straight distance from foot to top, and angleDegrees is the arctangent of height-per-offset, measured from the ground.',
         (height, ratio) => {
           const baseOffset = height / ratio;
-          return { baseOffset, length: Math.hypot(height, baseOffset), angleDegrees: stairDegrees(ratio) };
+          return { baseOffset, length: Math.hypot(height, baseOffset), angleDegrees: degrees(Math.atan(ratio)) };
         },
       ),
       command(
@@ -361,7 +332,7 @@ export const STRUCTURE_GROUPS = [
         'Break a ramp whose run is rise times run-per-rise into the fewest equal legs no longer than maximum-leg-run with a level landing between consecutive legs, returning {legs, landings, legRun, legRise, totalLength} where totalLength is the ramp run plus landings times landing-length.',
         (rise, ratio, maximum, landing) => {
           const run = rise * ratio,
-            legs = Math.max(1, stairCount(wholeCeil(run / maximum))),
+            legs = Math.max(1, cappedCount(wholeCeil(run / maximum))),
             landings = legs - 1;
           return { legs, landings, legRun: run / legs, legRise: rise / legs, totalLength: run + landings * landing };
         },
@@ -384,7 +355,7 @@ export const STRUCTURE_GROUPS = [
         ['S', 's'],
         'Find the largest whole rise not above maximum-rise that divides every whole story height exactly, returning {rise, risersPerStory, totalRisers} with risersPerStory in the supplied order and totalRisers their sum.',
         (heights, maximum) => {
-          const shared = heights.reduce(stairGcd);
+          const shared = heights.reduce(gcd);
           let rise = Math.min(shared, maximum);
           while (shared % rise !== 0) rise--;
           const risersPerStory = heights.map((height) => height / rise);
@@ -418,26 +389,19 @@ export const STRUCTURE_GROUPS = [
         'disc-cells <diameter>',
         ['s'],
         'Count the cells inside a disc of the given whole diameter; diameter at most 1000.',
-        (diameter) => {
-          roundPlanar(diameter);
-          return roundDisc(diameter);
-        },
+        (diameter) => roundDisc(diameter),
       ),
       command(
         'disc-outline <diameter>',
         ['s'],
         'Count the outline cells of a disc, meaning its inside cells with at least one of the four orthogonal neighbors not inside; diameter at most 1000.',
-        (diameter) => {
-          roundPlanar(diameter);
-          return roundOutline(roundDiscRows(diameter));
-        },
+        (diameter) => roundOutline(roundDiscRows(diameter)),
       ),
       command(
         'thick-outline <diameter>',
         ['s'],
         'Count the inside cells of a disc with at least one of the eight orthogonal or diagonal neighbors not inside, which is the outline with its diagonal steps filled in; diameter at most 1000.',
         (diameter) => {
-          roundPlanar(diameter);
           const rows = roundDiscRows(diameter);
           return sum(
             rows.map((cells, row) => cells - Math.max(0, Math.min(cells, rows[row - 1] ?? 0, rows[row + 1] ?? 0) - 2)),
@@ -448,11 +412,7 @@ export const STRUCTURE_GROUPS = [
         'disc-rows <diameter>',
         ['s'],
         'List the number of inside cells in each row of a disc, from row 1 to row diameter; diameter at most 1000.',
-        (diameter) => {
-          roundPlanar(diameter);
-          const rows = roundDiscRows(diameter);
-          return sequence(diameter, (row) => rows[row]);
-        },
+        (diameter) => roundDiscRows(diameter),
       ),
       command(
         'row-span <diameter> <row>',
@@ -472,7 +432,6 @@ export const STRUCTURE_GROUPS = [
         ['s'],
         'Group the rows of a disc, from row 1 onward, into maximal runs of consecutive rows holding the same number of inside cells, returning one [cells, rows] pair per run where cells is that number and rows is the length of the run; diameter at most 1000.',
         (diameter) => {
-          roundPlanar(diameter);
           const runs = [];
           for (const cells of roundDiscRows(diameter)) {
             if (runs.length && runs.at(-1)[0] === cells) runs.at(-1)[1]++;
@@ -486,7 +445,6 @@ export const STRUCTURE_GROUPS = [
         ['s'],
         'Split a disc along its two center lines, returning {quadrantCells, armCells, centerCells} where quadrantCells counts the inside cells whose x and z center offsets are both positive, armCells counts the inside cells with a zero x offset and a positive z offset, and centerCells counts the inside cells with both offsets zero, so the disc holds four times quadrantCells plus four times armCells plus centerCells; diameter at most 1000.',
         (diameter) => {
-          roundPlanar(diameter);
           const centerCells = diameter % 2,
             armCells = (centerCells * (diameter - 1)) / 2;
           return { quadrantCells: (roundDisc(diameter) - 4 * armCells - centerCells) / 4, armCells, centerCells };
@@ -497,7 +455,6 @@ export const STRUCTURE_GROUPS = [
         ['s'],
         'Compare a disc with its bounding square of diameter times diameter cells, returning {cornerCells, cellsPerCorner, fillFraction} where cornerCells counts the square cells that are not inside, cellsPerCorner is one quarter of cornerCells, and fillFraction is the inside cells divided by the square cells; diameter at most 1000.',
         (diameter) => {
-          roundPlanar(diameter);
           const square = diameter * diameter,
             inside = roundDisc(diameter),
             cornerCells = square - inside;
@@ -586,19 +543,13 @@ export const STRUCTURE_GROUPS = [
         'ellipse-cells <width> <depth>',
         ['s', 's'],
         'Count the cells inside an ellipse whose bounding grid is width cells along x by depth cells along z; width and depth are each at most 1000.',
-        (width, depth) => {
-          roundPlanar(width, depth);
-          return sum(roundEllipseRows(width, depth));
-        },
+        (width, depth) => sum(roundEllipseRows(width, depth)),
       ),
       command(
         'ellipse-outline <width> <depth>',
         ['s', 's'],
         'Count the outline cells of an ellipse, meaning its inside cells with at least one of the four orthogonal neighbors not inside; width and depth are each at most 1000.',
-        (width, depth) => {
-          roundPlanar(width, depth);
-          return roundOutline(roundEllipseRows(width, depth));
-        },
+        (width, depth) => roundOutline(roundEllipseRows(width, depth)),
       ),
       command(
         'cylinder-parts <diameter> <height>',
@@ -625,46 +576,31 @@ export const STRUCTURE_GROUPS = [
         'sphere-cells <diameter>',
         ['s'],
         'Count the cells inside a sphere of the given whole diameter; diameter at most 120.',
-        (diameter) => {
-          roundSolid(diameter);
-          return sum(roundSphere(diameter).map((rows) => sum(rows)));
-        },
+        (diameter) => sum(roundSphere(diameter).map((rows) => sum(rows))),
       ),
       command(
         'sphere-shell-cells <diameter>',
         ['s'],
         'Count the shell cells of a sphere, meaning its inside cells with at least one of the six orthogonal neighbors not inside; diameter at most 120.',
-        (diameter) => {
-          roundSolid(diameter);
-          return sum(roundShell(roundSphere(diameter)));
-        },
+        (diameter) => sum(roundShell(roundSphere(diameter))),
       ),
       command(
         'sphere-layers <diameter>',
         ['s'],
         'List the number of inside cells in each horizontal layer of a sphere, from the bottom layer to the top layer; diameter at most 120.',
-        (diameter) => {
-          roundSolid(diameter);
-          const layers = roundSphere(diameter);
-          return sequence(diameter, (layer) => sum(layers[layer]));
-        },
+        (diameter) => roundSphere(diameter).map((rows) => sum(rows)),
       ),
       command(
         'shell-layers <diameter>',
         ['s'],
         'List the number of sphere shell cells, counted by the six-neighbor rule, in each horizontal layer of a sphere, from the bottom layer to the top layer; diameter at most 120.',
-        (diameter) => {
-          roundSolid(diameter);
-          const shell = roundShell(roundSphere(diameter));
-          return sequence(diameter, (layer) => shell[layer]);
-        },
+        (diameter) => roundShell(roundSphere(diameter)),
       ),
       command(
         'dome-parts <diameter>',
         ['s'],
         'Break down a dome made of the sphere layers whose cell centers are at or above the sphere center, returning {layers, solidCells, roofCells, floorCells, shellCells} where layers is half of diameter rounded up, solidCells is the inside cells of those layers, roofCells is the sphere shell cells of those layers, floorCells is the inside cells of the lowest dome layer that are not sphere shell cells, and shellCells is roofCells plus floorCells; diameter at most 120.',
         (diameter) => {
-          roundSolid(diameter);
           const sphere = roundSphere(diameter),
             layers = Math.ceil(diameter / 2),
             lowest = diameter - layers;
@@ -719,7 +655,6 @@ export const STRUCTURE_GROUPS = [
         ['S'],
         'Count the cells of a stack of discs with the listed whole diameters, returning {layerCells, totalCells} where layerCells holds the inside cells of each disc in the supplied order and totalCells is their sum; each diameter is at most 1000.',
         (diameters) => {
-          roundPlanar(...diameters);
           const layerCells = diameters.map(roundDisc);
           return { layerCells, totalCells: sum(layerCells) };
         },
@@ -792,7 +727,7 @@ export const STRUCTURE_GROUPS = [
           return {
             batterRun,
             faceLength: Math.hypot(height, batterRun),
-            angleDegrees: rampartDegrees(Math.atan2(height, batterRun)),
+            angleDegrees: degrees(Math.atan2(height, batterRun)),
           };
         },
       ),
@@ -910,7 +845,7 @@ export const STRUCTURE_GROUPS = [
         ['p', 'p', 'q'],
         'Measure the horizontal field of fire through a straight slot slot-width wide in a wall wall-depth thick, bounded by the lines joining opposite edges of the inner and outer openings, returning {fieldDegrees, swathWidth} where fieldDegrees is twice the arctangent of slot-width divided by wall-depth and swathWidth is the width covered at range beyond the outer face, slot-width times (1 plus twice range divided by wall-depth).',
         (width, depth, range) => ({
-          fieldDegrees: 2 * rampartDegrees(Math.atan(width / depth)),
+          fieldDegrees: 2 * degrees(Math.atan(width / depth)),
           swathWidth: width * (1 + (2 * range) / depth),
         }),
       ),
@@ -986,7 +921,7 @@ export const STRUCTURE_GROUPS = [
             volume: (Math.PI * height * (big * big + big * small + small * small)) / 3,
             topArea: Math.PI * small * small,
             slopeLength: Math.hypot(height, run),
-            slopeDegrees: rampartDegrees(Math.atan2(height, run)),
+            slopeDegrees: degrees(Math.atan2(height, run)),
           };
         },
       ),
@@ -1014,7 +949,7 @@ export const STRUCTURE_GROUPS = [
         (span, rise) => {
           const radius = ((span * span) / 4 + rise * rise) / (2 * rise),
             angle = 4 * Math.atan((2 * rise) / span);
-          return { radius, angleDegrees: rampartDegrees(angle), arcLength: radius * angle };
+          return { radius, angleDegrees: degrees(angle), arcLength: radius * angle };
         },
       ),
       command(
@@ -1044,8 +979,8 @@ export const STRUCTURE_GROUPS = [
         'Fit aisle modules across hall-width, each one aisle-width aisle with a rack containers-deep containers of container-depth on both sides, returning {aisles, rowsAcross, leftover} where aisles is hall-width divided by (2 times containers-deep times container-depth plus aisle-width) rounded down, rowsAcross is 2 times aisles times containers-deep, and leftover is hall-width minus aisles times that module width.',
         (width, depth, aisle, deep) => {
           const module = 2 * deep * depth + aisle,
-            aisles = warehouseCount(wholeFloor(width / module));
-          return { aisles, rowsAcross: 2 * aisles * deep, leftover: Math.max(0, warehouseGap(width, aisles * module)) };
+            aisles = cappedCount(wholeFloor(width / module));
+          return { aisles, rowsAcross: 2 * aisles * deep, leftover: Math.max(0, difference(width, aisles * module)) };
         },
       ),
       command(
@@ -1065,7 +1000,7 @@ export const STRUCTURE_GROUPS = [
         (clear, first, height, gap) => {
           if (!budgetFits(first + height, clear)) return 0;
           const step = height + gap;
-          return warehouseCount(
+          return cappedCount(
             fitFloor(Math.max(0, clear - first - height) / step, (k) => budgetFits(first + k * step + height, clear)) +
               1,
           );
@@ -1087,8 +1022,8 @@ export const STRUCTURE_GROUPS = [
           const edges = [0, ...starts.flatMap((start, i) => [start, start + widths[i]]), length];
           const segmentColumns = sequence(starts.length + 1, (i) => {
             const [from, to] = [edges[2 * i], edges[2 * i + 1]];
-            return warehouseCount(
-              fitFloor(Math.max(0, warehouseGap(to, from)) / width, (n) => budgetFits(from + n * width, to)),
+            return cappedCount(
+              fitFloor(Math.max(0, difference(to, from)) / width, (n) => budgetFits(from + n * width, to)),
             );
           });
           const columns = sum(segmentColumns);
@@ -1283,7 +1218,7 @@ export const STRUCTURE_GROUPS = [
           const zonePicks = sequence(zones, () => 0);
           let ahead = 0;
           const zoneOfType = picks.map((count) => {
-            const zone = Math.min(zones, warehouseFloor(zones * (2 * ahead + count), 2 * total) + 1);
+            const zone = Math.min(zones, Math.floor((zones * (2 * ahead + count)) / (2 * total)) + 1);
             ahead += count;
             zonePicks[zone - 1] += count;
             return zone;
@@ -1299,7 +1234,7 @@ export const STRUCTURE_GROUPS = [
           const size = 2 * aisles * levels;
           let used = 0;
           const zones = wanted.map((count) => {
-            const depth = warehouseCeil(count, size),
+            const depth = Math.ceil(count / size),
               zone = { firstBay: used + 1, lastBay: used + depth, locations: depth * size };
             used += depth;
             return zone;
@@ -1314,10 +1249,10 @@ export const STRUCTURE_GROUPS = [
         'Compare dedicated containers, each holding one item type, with shared containers holding any types in separate stacks, returning {perType, dedicated, shared, saving} where a type needs counts divided by stack-sizes rounded up slots, perType lists those slots divided by slots-per-container rounded up, dedicated is their sum, shared is the sum of all needed slots divided by slots-per-container rounded up, and saving is dedicated minus shared.',
         (counts, stacks, slots) => {
           same(counts, stacks);
-          const needed = counts.map((count, i) => warehouseCeil(count, stacks[i]));
-          const perType = needed.map((count) => warehouseCeil(count, slots)),
+          const needed = counts.map((count, i) => Math.ceil(count / stacks[i]));
+          const perType = needed.map((count) => Math.ceil(count / slots)),
             dedicated = sum(perType),
-            shared = warehouseCeil(sum(needed), slots);
+            shared = Math.ceil(sum(needed) / slots);
           return { perType, dedicated, shared, saving: dedicated - shared };
         },
       ),
@@ -1351,7 +1286,7 @@ export const STRUCTURE_GROUPS = [
           same(counts, stacks, assigned);
           const overflowItems = counts.map((count, i) => Math.max(0, count - assigned[i] * slots * stacks[i]));
           const idleSlots = counts.map(
-            (count, i) => assigned[i] * slots - warehouseCeil(count - overflowItems[i], stacks[i]),
+            (count, i) => assigned[i] * slots - Math.ceil((count - overflowItems[i]) / stacks[i]),
           );
           return { overflowItems, idleSlots, totalOverflow: sum(overflowItems), totalIdle: sum(idleSlots) };
         },
@@ -1380,10 +1315,10 @@ export const STRUCTURE_GROUPS = [
         ['s', 's', 's', 'c', 's', 's'],
         'Choose the hall with the least mean-walk mean that holds target-items, where containers is target-items divided by container-items rounded up, positions is containers divided by 2 times levels rounded up, and each aisle count from 1 to positions takes positions divided by that aisle count rounded up as bays per side, breaking ties by fewer locations and then fewer aisles, returning {aisles, baysPerSide, locations, meanWalk}.',
         (target, levels, items, door, aislePitch, bayPitch) => {
-          const positions = warehouseCeil(warehouseCeil(target, items), 2 * levels);
+          const positions = Math.ceil(Math.ceil(target / items) / (2 * levels));
           let best;
           for (let aisles = 1; aisles <= positions; aisles++) {
-            const bays = warehouseCeil(positions, aisles),
+            const bays = Math.ceil(positions / aisles),
               walk = 2 * door + (aisles - 1) * aislePitch + bays * bayPitch,
               locations = aisles * 2 * bays * levels;
             if (!best || walk < best.walk || (walk === best.walk && locations < best.locations))
@@ -1398,11 +1333,11 @@ export const STRUCTURE_GROUPS = [
         'Plan the bays to add to every aisle side for linear growth, returning {futureItems, containersNeeded, addBays} where futureItems is stored-items plus growth-per-period times periods, containersNeeded is futureItems divided by container-items rounded up, and addBays is containersNeeded divided by 2 times aisles times levels rounded up minus bays-per-side, or 0 if that is negative.',
         (stored, growth, periods, aisles, bays, levels, items) => {
           const futureItems = stored + growth * periods,
-            containersNeeded = warehouseCeil(futureItems, items);
+            containersNeeded = Math.ceil(futureItems / items);
           return {
             futureItems,
             containersNeeded,
-            addBays: Math.max(0, warehouseCeil(containersNeeded, 2 * aisles * levels) - bays),
+            addBays: Math.max(0, Math.ceil(containersNeeded / (2 * aisles * levels)) - bays),
           };
         },
       ),

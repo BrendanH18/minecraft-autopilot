@@ -7,6 +7,8 @@ import {
   ledgerNumber,
   ledgerHunger,
   ledgerStacks,
+  rows as deltas,
+  sum as total,
 } from './ledger-tools.js';
 
 const NOTE =
@@ -39,21 +41,8 @@ function pool(containers) {
   const result = new Map();
   for (const c of containers.values())
     for (const [name, count] of c.items) result.set(name, (result.get(name) ?? 0) + count);
-  if (
-    ![...result.values()].every(Number.isSafeInteger) ||
-    !Number.isSafeInteger([...result.values()].reduce((n, c) => n + c, 0))
-  )
-    throw new Error('Pooled storage exceeds safe integer precision.');
   return result;
 }
-const deltas = (a, b) =>
-  [...new Set([...a.keys(), ...b.keys()])].sort().map((name) => ({
-    name,
-    before: a.get(name) ?? 0,
-    after: b.get(name) ?? 0,
-    delta: (b.get(name) ?? 0) - (a.get(name) ?? 0),
-  }));
-const total = (map) => [...map.values()].reduce((n, v) => n + v, 0);
 
 export const DEPOT_COMMANDS = [
   ['coverage <before> <after>', 'Compare opened, unopened, and timed storage evidence counts.'],
@@ -124,6 +113,11 @@ export function depotReport(before, after, command, args = []) {
         full && ib !== null ? count(ib, name) + count(pb, name) : null,
       ),
     };
+  };
+  const quota = (name, target) => {
+    const quantities = combined(name).pooled,
+      missing = (held) => (held === null ? null : Math.max(0, target - held));
+    return { ...quantities, beforeMissing: missing(quantities.before), afterMissing: missing(quantities.after) };
   };
   let result;
   switch (command) {
@@ -303,30 +297,13 @@ export function depotReport(before, after, command, args = []) {
     }
     case 'pooled-quota': {
       const name = itemName(args[0]),
-        target = ledgerNumber(args[1], 0, 1_000_000, true),
-        quantities = combined(name).pooled;
-      result = {
-        name,
-        target,
-        ...quantities,
-        beforeMissing: quantities.before === null ? null : Math.max(0, target - quantities.before),
-        afterMissing: quantities.after === null ? null : Math.max(0, target - quantities.after),
-      };
+        target = ledgerNumber(args[1], 0, 1_000_000, true);
+      result = { name, target, ...quota(name, target) };
       break;
     }
-    case 'kit-pool': {
-      const quotas = parseStockKit(args).map((q) => {
-        const quantities = combined(q.name).pooled;
-        return {
-          ...q,
-          ...quantities,
-          beforeMissing: quantities.before === null ? null : Math.max(0, q.count - quantities.before),
-          afterMissing: quantities.after === null ? null : Math.max(0, q.count - quantities.after),
-        };
-      });
-      result = { quotas };
+    case 'kit-pool':
+      result = { quotas: parseStockKit(args).map((q) => ({ ...q, ...quota(q.name, q.count) })) };
       break;
-    }
     case 'refresh-order': {
       const threshold = ledgerNumber(args[0], 0, 315_360_000);
       result = {

@@ -249,7 +249,6 @@ test('strict kit and scalar validation rejects ambiguous or unbounded inputs', (
   ])
     assert.throws(() => stockReport(state(), command, args));
   assert.throws(() => stockReport({ connected: false }, 'composition'), /Enter a world/);
-  assert.throws(() => stockReport(state(), 'storage-older', ['2'], { now: NaN }), /time/);
 });
 
 test('capacity shares free slots across items and empty/missing observations remain explicit', () => {

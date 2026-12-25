@@ -4,7 +4,11 @@
 
 /** The eight overworld wood types whose logs can be collected. */
 export const WOODS = Object.freeze(['oak', 'birch', 'spruce', 'jungle', 'acacia', 'dark_oak', 'cherry', 'mangrove']);
-const id = (name) => `minecraft:${name}`;
+/** The blocks a collect action mines, without the namespace. */
+export const COLLECTIBLE_BLOCKS = Object.freeze([...WOODS.map((wood) => `${wood}_log`), 'dirt', 'cobblestone', 'sand']);
+export const id = (name) => `minecraft:${name}`;
+export const short = (name) => name.replace('minecraft:', '');
+export const xyz = ({ x, y, z }) => `${x} ${y} ${z}`;
 
 /** Every plank type the shared `#minecraft:planks` recipes accept here. */
 export const PLANKS = Object.freeze([...WOODS, 'bamboo', 'crimson', 'warped'].map((wood) => id(`${wood}_planks`)));
@@ -84,7 +88,7 @@ export function planCraft(recipe, crafts, inventory) {
 export function describeMissing(missing) {
   return missing
     .map(({ items, count }) => {
-      const names = items.map((name) => name.replace('minecraft:', ''));
+      const names = items.map(short);
       return names.length === 1 ? `${count} more ${names[0]}` : `${count} more of ${names.join('/')}`;
     })
     .join(' and ');

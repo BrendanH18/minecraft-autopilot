@@ -39,5 +39,3 @@ mc-agent grid block-address -1 16
 mc-agent grid chunk-address -1 32
 mc-agent grid region-header-entry -1 32
 ```
-
-Fractional volumes and lengths are continuous estimates; round and choose actual game materials separately. No command executes an action.

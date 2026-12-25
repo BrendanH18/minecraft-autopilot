@@ -93,9 +93,7 @@ for (const [name, args, check] of cases) {
     assert.deepEqual(printed, calc(name, ...args));
   });
 }
-test('navigation exposes exactly 25 unique documented commands', () => {
-  assert.equal(NAV_COMMANDS.length, 25);
-  assert.equal(new Set(NAV_COMMANDS.map(([name]) => name)).size, 25);
+test('every navigation command has a case', () => {
   assert.deepEqual(
     cases.map(([name]) => name),
     NAV_COMMANDS.map(([name]) => name),

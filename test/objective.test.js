@@ -4,10 +4,8 @@ import {
   createObjective,
   parseCollectionCriterion,
   parseDepositCriterion,
-  parseInventoryCriterion,
   parseDestinationCriterion,
   parseMaxInventoryCriterion,
-  parseWithdrawCriterion,
   parseCraftCriterion,
 } from '../src/objective.js';
 
@@ -19,6 +17,9 @@ function state() {
     inventory: [{ name: 'minecraft:oak_log', count: 10 }],
   };
 }
+const logs = (count) => [{ name: 'minecraft:oak_log', count }];
+const scopedDeposit = () =>
+  createObjective({ deposit: { item: 'oak_log', count: 8 } }, { ...state(), containers: [] }, { scopedStorage: true });
 
 test('collection verification counts additional inventory across slots', () => {
   const initial = state();
@@ -130,7 +131,6 @@ test('deposit verification counts items added to containers since the task began
 
 test('gather-and-store counts net new items across inventory and storage without counting transfers twice', () => {
   const chest = (items) => ({ x: 1, y: 64, z: 0, items });
-  const logs = (count) => [{ name: 'minecraft:oak_log', count }];
   const initial = { ...state(), containers: [chest(logs(30))] };
   const objective = createObjective(
     { collect: { block: 'oak_log', count: 8 }, deposit: { item: 'oak_log', count: 8 } },
@@ -145,7 +145,6 @@ test('gather-and-store counts net new items across inventory and storage without
 });
 
 test('a missing initial container cannot turn transfers of old stock into a deposit gain', () => {
-  const logs = (count) => [{ name: 'minecraft:oak_log', count }];
   const initial = {
     ...state(),
     containers: [
@@ -193,14 +192,14 @@ test('destination checks use bounded world coordinates and an explicit spherical
 });
 
 test('absolute inventory requirements sum matching slots without requiring new collection', () => {
-  assert.deepEqual(parseInventoryCriterion('oak_log:12'), { item: 'minecraft:oak_log', count: 12 });
+  assert.deepEqual(parseDepositCriterion('oak_log:12'), { item: 'minecraft:oak_log', count: 12 });
   const objective = createObjective({ inventory: { item: 'oak_log', count: 12 } }, state());
   assert.equal(objective.check(state()).met, false);
   const current = state();
   current.inventory.push({ name: 'minecraft:oak_log', count: 2 });
   assert.equal(objective.check(current).met, true);
   assert.equal(objective.check(current).checks.heldInventory.current, 12);
-  assert.throws(() => parseInventoryCriterion('oak_log:0'));
+  assert.throws(() => parseDepositCriterion('oak_log:0'));
 });
 
 test('maximum observed threats checks available observations and never assumes missing means safe', () => {
@@ -238,7 +237,6 @@ test('duplicate initial container coordinates do not inflate the deposit baselin
 });
 
 test('a source baseline freezes when first discovered rather than following later contents', () => {
-  const logs = (count) => [{ name: 'minecraft:oak_log', count }];
   const objective = createObjective({ deposit: { item: 'oak_log', count: 8 } }, { ...state(), containers: [] });
   const chest = (contents, baseline) => ({
     x: 1,
@@ -311,7 +309,6 @@ test('maximum distance is measured from the starting position and needs a final 
 });
 
 test('task-scoped deposit verification counts only tracked containers against their pre-deposit contents', () => {
-  const logs = (count) => [{ name: 'minecraft:oak_log', count }];
   const record = (x, items, id, name = 'minecraft:chest') => ({
     name,
     x,
@@ -384,12 +381,7 @@ test('task-scoped deposit verification counts only tracked containers against th
 });
 
 test('a deposit after a merge with unread storage does not adopt that storage as task baseline', () => {
-  const logs = (count) => [{ name: 'minecraft:oak_log', count }];
-  const objective = createObjective(
-    { deposit: { item: 'oak_log', count: 8 } },
-    { ...state(), containers: [] },
-    { scopedStorage: true },
-  );
+  const objective = scopedDeposit();
   const chest = (items, ids) => ({
     name: 'minecraft:chest',
     x: 1,
@@ -415,12 +407,7 @@ test('a deposit after a merge with unread storage does not adopt that storage as
 });
 
 test('a deposit into storage that split before the task does not count the other half as a gain', () => {
-  const logs = (count) => [{ name: 'minecraft:oak_log', count }];
-  const objective = createObjective(
-    { deposit: { item: 'oak_log', count: 8 } },
-    { ...state(), containers: [] },
-    { scopedStorage: true },
-  );
+  const objective = scopedDeposit();
   // Both halves of a double chest opened earlier keep its source ID after splitting; only one receives the deposit.
   const half = (x, items) => ({
     name: 'minecraft:chest',
@@ -438,7 +425,6 @@ test('a deposit into storage that split before the task does not count the other
 });
 
 test('a replacement chest at a tracked coordinate gets its own baseline from its first deposit', () => {
-  const logs = (count) => [{ name: 'minecraft:oak_log', count }];
   const record = (items, id) => ({
     name: 'minecraft:chest',
     x: 1,
@@ -447,11 +433,7 @@ test('a replacement chest at a tracked coordinate gets its own baseline from its
     items,
     sources: [{ id, items: logs(0) }],
   });
-  const objective = createObjective(
-    { deposit: { item: 'oak_log', count: 8 } },
-    { ...state(), containers: [] },
-    { scopedStorage: true },
-  );
+  const objective = scopedDeposit();
   objective.trackDeposit(
     { name: 'minecraft:chest', x: 1, y: 64, z: 0, before: logs(0) },
     { ...state(), containers: [record(logs(8), 'old')] },
@@ -468,16 +450,29 @@ test('a replacement chest at a tracked coordinate gets its own baseline from its
 });
 
 test('withdraw and craft criteria parse like deposit, and craft accepts only allowlisted outputs', () => {
-  assert.deepEqual(parseWithdrawCriterion('minecraft:cobblestone:100'), { item: 'minecraft:cobblestone', count: 100 });
-  assert.throws(() => parseWithdrawCriterion('oak_log'), /item and count/);
-  assert.throws(() => parseWithdrawCriterion('oak_log:0'));
-  assert.throws(() => parseWithdrawCriterion('oak_log:2305'));
+  assert.deepEqual(parseDepositCriterion('minecraft:cobblestone:100'), { item: 'minecraft:cobblestone', count: 100 });
+  assert.throws(() => parseDepositCriterion('oak_log'), /item and count/);
+  assert.throws(() => parseDepositCriterion('oak_log:0'));
+  assert.throws(() => parseDepositCriterion('oak_log:2305'));
   assert.deepEqual(parseCraftCriterion('stone_pickaxe:1'), { item: 'minecraft:stone_pickaxe', count: 1 });
   assert.deepEqual(parseCraftCriterion('minecraft:oak_planks:8'), { item: 'minecraft:oak_planks', count: 8 });
   for (const value of ['diamond_pickaxe:1', 'oak_log:4', 'stick', 'Stick:4'])
     assert.throws(() => parseCraftCriterion(value), /craftable item and count.*stone_pickaxe/);
   assert.throws(() => parseCraftCriterion('stick:65'));
   assert.throws(() => createObjective({ craft: { item: 'iron_pickaxe', count: 1 } }, state()), /craftable/);
+});
+
+test('an out-of-range criterion is refused in one line that names the limits', () => {
+  const collect = 'Use a supported collection target and count (1 to 64), for example oak_log:8.';
+  for (const [parse, value, message] of [
+    [parseCollectionCriterion, 'oak_log:0', collect],
+    [parseCollectionCriterion, 'oak_log:65', collect],
+    [parseDepositCriterion, 'oak_log:2305', 'Use an item and count (1 to 2304), for example oak_log:8.'],
+    [parseCraftCriterion, 'stick:65', /^Use a craftable item and count \(1 to 64\), for example stone_pickaxe:1\. .*$/],
+    [parseDestinationCriterion, '0,321,0', /^Use a destination inside the world, .*$/],
+  ])
+    assert.throws(() => parse(value), { message }, value);
+  assert.throws(() => createObjective({ minHealth: 21 }, state()), { message: /^Invalid criteria: minHealth: .*$/ });
 });
 
 test('withdraw and craft criteria require a held gain over the starting inventory', () => {

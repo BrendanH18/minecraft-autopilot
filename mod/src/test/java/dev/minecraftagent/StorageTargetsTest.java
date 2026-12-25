@@ -48,4 +48,13 @@ class StorageTargetsTest {
                 StorageTargets.resolve(List.of(new Pos(9, 9, 9)), Map.<Pos, List<Pos>>of())
                         .unknown());
     }
+
+    @Test
+    void anInspectionThatReopenedNothingDoesNotClaimARefresh() {
+        assertEquals("No previously opened storage to refresh.", StorageTargets.refreshed(false, 0));
+        assertEquals(
+                "Refreshed previously opened storage from the server and returned to inspection start.",
+                StorageTargets.refreshed(false, 2));
+        assertEquals("Refreshed the requested storage from the server.", StorageTargets.refreshed(true, 1));
+    }
 }

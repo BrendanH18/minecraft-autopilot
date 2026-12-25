@@ -35,11 +35,12 @@ stop and resume, keepalive, retries, settings) is in
 CI is the gate (owner decision, 2026-11-22). The required `node` check covers
 `quality` (actionlint, Biome, syntax and demo smoke) and every `core-tests`
 shard. The core tests and demo run without the planner package. The required
-`planners` check covers every `planner-tests` shard. The `mod` job runs
-Spotless and the Java tests, builds and verifies the offline bundle and
-compares its jar checksums with the online build. Together these checks
-cover every command in the CONTRIBUTING.md list, so
-don't run the full `scripts/boat-check.sh` before handing work back.
+`planners` check covers every `planner-tests` shard. The required `mod` job
+runs Spotless and the Java tests, builds and verifies the offline bundle and
+compares its jar checksums with the online build. When `node` or `planners`
+fails, open the failed prerequisite for the test output. Together these checks
+cover every command in the CONTRIBUTING.md list, so don't run the full
+`scripts/boat-check.sh` before handing work back.
 
 - While working, run targeted checks on Boat with
   `scripts/boat-check.sh -- <command>`: the tests that cover the code you
@@ -155,9 +156,6 @@ These cover the Mac-only exceptions above; everything else runs on Boat.
 - actionlint (version pinned in `.github/workflows/ci.yml`) checks workflows in
   the CI `quality` job. Pin every external action to a full commit SHA with a `# vX.Y.Z`
   comment, and run jobs on GitHub-hosted standard runners (`ubuntu-24.04`).
-- The main ruleset requires the `node`, `planners` and `mod` CI jobs to pass.
-  The first two report the results of their prerequisites, including every
-  test shard. Inspect the failed prerequisite for the test output.
 
 ## Current implementation scope
 

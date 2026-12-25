@@ -59,14 +59,8 @@ final class FabricCrafting {
 
     /** Fails before anything moves when the held items cannot cover every craft. */
     private void requireIngredients() {
-        Map<String, Integer> held = new LinkedHashMap<>();
-        PlayerInventory inventory = client.player.getInventory();
-        for (int slot = 0; slot < InventoryRoom.MAIN_SLOTS; slot++) {
-            ItemStack stack = inventory.getStack(slot);
-            if (!stack.isEmpty())
-                held.merge(Registries.ITEM.getId(stack.getItem()).toString(), stack.getCount(), Integer::sum);
-        }
-        CraftingRecipes.Plan plan = limits.checkCraft(recipe, requested, held);
+        CraftingRecipes.Plan plan =
+                limits.checkCraft(recipe, requested, FabricStorage.totals(client.player.getInventory().main));
         if (!plan.ok())
             throw new IllegalStateException(CraftingRecipes.missingMessage(recipe, requested, plan.missing()));
     }
@@ -84,16 +78,8 @@ final class FabricCrafting {
         stepStarted = now;
     }
 
-    boolean started() {
-        return handler != null;
-    }
-
     int crafted() {
         return client.player == null ? 0 : Math.max(0, count(output) - initialOutput);
-    }
-
-    int requested() {
-        return requested;
     }
 
     /** A takeover can replace the player or world. Report only batches observed before that transition. */
@@ -228,12 +214,7 @@ final class FabricCrafting {
     }
 
     private int count(Item item) {
-        int total = 0;
-        for (int index = 0; index < InventoryRoom.MAIN_SLOTS; index++) {
-            ItemStack stack = client.player.getInventory().getStack(index);
-            if (stack.isOf(item)) total += stack.getCount();
-        }
-        return total;
+        return FabricStorage.count(client.player.getInventory().main, item);
     }
 
     private void click(int slot, int button, SlotActionType action) {

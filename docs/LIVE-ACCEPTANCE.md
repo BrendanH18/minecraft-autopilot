@@ -51,12 +51,9 @@ which also copies the results back:
 A `--fast` run includes the nine [collection recovery](#collection-recovery) scenarios. Adding `--experimental`
 to a suite also runs its scenarios for experimental actions: the eight [smelting](#smelting) scenarios, which add
 about two and a half minutes, and the eight [building](#building) scenarios. Without it a suite leaves them out, so the
-[release candidate](#prechecking-a-release-candidate) suites and their reviews never depend on them. Before the combined total-and-waypoint
-scenario was added, a run took about 6 minutes in Boat: the 27 before the
-[richer-criteria scenarios](#totals-waypoints-and-time-budgets) took 4 min 12 s on
-26 November 2026, and those four add about 1 min 40 s. A full offline `--all` run took about 13.5 minutes with 28
-scenarios; the four survival scenarios add about a minute to it. The three pit scenarios each wait out the bot's 180-second
-mining deadline; `eat-timeout` and `eat-retreat-timeout` take about 30 and 20
+[release candidate](#prechecking-a-release-candidate) suites and their reviews never depend on them. On the bot in
+Boat, a `--fast` run takes about 6 minutes and a full offline `--all` run about 15. The three pit scenarios each
+wait out the bot's 180-second mining deadline; `eat-timeout` and `eat-retreat-timeout` take about 30 and 20
 seconds on the bot and about 1 and 1.5 minutes on Fabric. See the
 [observed results](DEVELOPMENT.md#validation).
 
@@ -353,25 +350,6 @@ A stall (the pathfinder keeps trying, but the player doesn't move 2 blocks in
 it on both backends (`test/stuck-watch.test.js`, `test/mineflayer-driver.test.js`
 and `StuckWatchTest`).
 
-On 8 December 2026 both scenarios passed in Boat on the bot, the Fabric
-development client and the packaged jars, and so did `f8-goto-stuck`. In the
-well, the bot's escape freed it in about 1 s and the goto finished in 4 s; on
-Fabric, Baritone gave up after its 3 s grace and the goto finished in 6 s. The
-box failed with the shared message after 6.3 s on the bot and 8.4 s on Fabric.
-The same day `--fast` passed on both backends (35 bot, 36 Fabric scenarios),
-with no escape outside the two new scenarios, as did the three `recovery-*`
-pits and the Fabric collection-return takeover items. The first Fabric
-`recovery-timeout` run found a false positive. Baritone digging out under mining
-fatigue stood still for over 10 s while `isBreakingBlock()` read false, so the
-return was cut short as stuck. Fabric now also counts a swinging hand as
-working, and the pit return again gets back to the start.
-
-On 10 December 2026 `stuck-pit` passed in Boat on the bot and the Fabric
-development client, with `stuck-water` and `stuck-enclosure` passing again
-alongside it. Both backends gave up at once and failed after the one escape:
-in 6.1 s on the bot, naming the floor block, and in 8.5 s on Fabric, naming the
-block above it mid-jump.
-
 ### Totals, waypoints and time budgets
 
 These scenarios check the roadmap's month 4 [richer criteria](USAGE.md#totals-waypoints-and-time-budgets)
@@ -404,24 +382,12 @@ supplemental. Their code is in `scripts/live-acceptance/recovery-scenarios.js`.
 | `collect-overflow` | The `collect-full-inventory` inventory (an iron axe, 34 cobblestone stacks and 58 logs: room for six) and log patch, plus an empty chest three blocks east. `collect oak_log 16` with store-when-full, then `inspect_storage` scoped to the reported container. | collect fails "Inventory full; collected 6 of 16 oak_log.", the 64 held logs go to the chest, and a second collect finishes; the report names the chest with empty `before` contents; the server chest holds exactly 64 logs and the inventory the remainder; every mined log is held, stored or on the ground; the scoped inspection agrees with the server chest. |
 | `collect-overflow-no-storage` | The same without a chest. | The deposit fails "No chest or barrel within 16 blocks. Move near storage first." and the command fails with "Progress: collected 6 of 16 oak_log; stored 0 oak_log in 1 trip (no container)."; the server holds 64 logs. |
 | `collect-overflow-storage-full` | The same with the chest full of cobblestone. | The deposit fails "The chest at X Y Z is full; deposited 0 of 64 oak_log." and the command keeps the progress; the chest is unchanged and the server holds 64 logs. |
-| `tool-loss-withdraw` | Eight cobblestone blocks in a row seven blocks west; a wooden pickaxe with two uses left; an unopened chest three blocks east holding a stone pickaxe and five logs. `collect cobblestone 5` with replace-tool. | The pickaxe breaks after two blocks; asking the unopened chest for a wooden pickaxe opens it, then its stone pickaxe is withdrawn. Bot: the command finishes; the server holds the reported 5 or more cobblestone and a used stone pickaxe, the chest keeps its five logs, and no drop vanished. Fabric: see below. |
+| `tool-loss-withdraw` | Eight cobblestone blocks in a row seven blocks west; a wooden pickaxe with two uses left; an unopened chest three blocks east holding a stone pickaxe and five logs. `collect cobblestone 5` with replace-tool. | The pickaxe breaks after two blocks; asking the unopened chest for a wooden pickaxe opens it, then its stone pickaxe is withdrawn. The command finishes; the server holds the reported 5 or more cobblestone and a used stone pickaxe, the chest keeps its five logs, and no drop vanished. |
 | `tool-loss-craft` | The row and worn pickaxe, two oak logs held, and a crafting table three blocks east. | Two cobblestone are too few for a stone pickaxe, so it crafts `oak_planks 8`, `stick 2` and `wooden_pickaxe 1`, then finishes; the server holds the reported cobblestone, a used wooden pickaxe, three planks and two sticks. |
 | `tool-loss-no-replacement` | The row and worn pickaxe only. | The command fails with the no-pickaxe message, "No replacement pickaxe: no chest or barrel is within 16 blocks, and none can be crafted: ..." and the progress; exactly two blocks were mined; the server holds no pickaxe and the reported cobblestone; nothing changes 5 s later. |
 | `tool-loss-return-blocked` | The player drops from a three-block-high bedrock platform to mine the row with a worn pickaxe. A stocked chest is within 16 blocks. | When the pickaxe breaks, the player cannot return. The command fails with the observed count and starts no further actions. The server confirms two blocks mined, the player below the platform and the chest unchanged. |
 | `ensure-pickaxe-withdraw` | Start with no pickaxe and a chest holding a stone pickaxe and five logs. Run `collect cobblestone 5 --ensure-pickaxe`. | The agent withdraws the pickaxe before mining. The server confirms the used tool, the reported quota and five logs left in the chest. |
 | `ensure-pickaxe-craft` | Start with two logs and a nearby crafting table. Run the same command. | The agent crafts planks, sticks and a wooden pickaxe before mining. The server confirms the used tool, the reported quota, three planks and two sticks. |
-
-On 7 December 2026 the first six passed in Boat on both backends, with `collect-full-inventory` and
-`collect-tool-loss` passing alongside them. The recovered commands took 10 to 39 s on the bot and
-8 to 21 s on the Fabric development client.
-
-The first Fabric run of `tool-loss-withdraw` found a Fabric limitation: a withdrawal fills main
-inventory slots (9–35) first, and Fabric collection mined only with a pickaxe in the hotbar (slots
-0–8), so the resumed collect broke the six remaining blocks by hand and lost every drop. A plain
-`collect cobblestone` with the only pickaxe outside the hotbar had the same problem. The mod now
-moves a pickaxe from the main inventory into the hotbar before mining cobblestone and whenever the
-hotbar pickaxe breaks, so the scenario expects the same completed recovery on both backends. With that change, `tool-loss-withdraw` and the other recovery, tool-loss and stuck scenarios passed again
-on the Fabric development client in Boat on 7 December 2026.
 
 ### Smelting
 
@@ -448,11 +414,6 @@ as supplemental. Their code is in
 | `smelt-cancel` | As `smelt-exact`. When the job reports "Smelted 1 of 3 stone.", the runner sends `/v1/cancel`. | The job is `cancelled` with "Cancelled by agent. Smelted 1 of 3 stone. The furnace at X Y Z still holds the other 2, smelted or not, and any unburned fuel." and the bridge settles within 5 s; the server inventory holds one stone and no cobblestone or planks; the inventory plus the furnace's cobblestone and stone account for all three items. The runner then reads the furnace until its next stone appears and once more 2 s later: that stone stays in the furnace, the inventory is unchanged and the job does not restart. |
 | `smelt-stop` | The same, with `mc-agent stop` from a second process instead. | As `smelt-cancel` with "Emergency stop requested." as the reason, and mode `manual`. |
 
-On 12 December 2026 all eight passed in Boat on the bot, in 2 min 37 s. Each output reached the
-inventory 10 s after the one before, and both interrupted jobs settled within 0.4 s of the request;
-the furnace then held 2 cobblestone and 1 plank, and 10 s later 1 cobblestone and 1 stone. They
-have not yet run on the Fabric development client.
-
 ### Building
 
 These scenarios check the experimental [`build` action](protocol.md): a floor, a wall that needs
@@ -476,11 +437,6 @@ supplemental. Their code is in `scripts/live-acceptance/build-scenarios.js`.
 | `build-unsupported` | One cell on the ground and one floating three blocks above it; 2 cobblestone held. | The job fails with "Nothing to place the block at X Y Z against." naming the floating cell; the cell on the ground is still air, so nothing was placed before the refusal. |
 | `build-cancel` | A row of 12 cells on the ground, two blocks south; 12 cobblestone held. When the job first reports "Placed K of 12 cobblestone.", the runner sends `/v1/cancel`. | The job is `cancelled` and the bridge settles within 5 s. With K the cobblestone the server shows: the first K cells of the row hold it and every other cell is air, the message is "Cancelled by agent. Placed K of 12 cobblestone. 12-K cells left: …", `placed` lists those K cells in order, and the inventory lost K. 3 s later nothing more was placed or broken and the job hasn't changed. |
 | `build-stop` | The same, with `mc-agent stop` from a second process instead. | As `build-cancel` with "Emergency stop requested." as the reason, and mode `manual`. |
-
-On 12 December 2026 all eight passed in Boat on the bot, in 71 s together. The floor took 3.9 s
-from request to completion. Both interrupted builds stopped at 4 of 12 blocks and settled 0.9 and
-1.3 s after the request, which includes waiting for the server to confirm a block already clicked.
-They have not yet run on the Fabric development client.
 
 ### Collect-and-store without a model
 
@@ -712,16 +668,6 @@ opened containers, saved home or last job.
 - **Slow starts.** Each scenario waits up to ten minutes for the bridge, because
   Gradle starts again every time. Settling at the start position allows 60
   seconds, not 15, because the client has to load the teleported chunks.
-- **Results.** On 25 November 2026 all 25 `--fast` scenarios passed, in about
-  ten minutes, and so did the three `recovery-*` scenarios, which `--fast`
-  leaves out (run them with `--scenario`; each takes about 3.5 minutes).
-  `inspect-preserves-home` used to end five blocks from home
-  ([#78](https://github.com/BrendanH18/minecraft-autopilot/issues/78)); its
-  results now record the server `Pos` before each planner request.
-  On 26 November 2026 the four [survival scenarios](#eating-retreat-full-inventory-and-tool-loss)
-  passed on the development client: two failed automatic eating attempts
-  10.0 s apart, four failed attempts during a retreat that gave up 60.0 s after
-  it started, and an inventory-full failure after exactly six logs.
 - **Packaged and manual checks.** Run the packaged jars with
   [`--packaged`](#packaged-jars), including the
   [offline handoff rehearsal](#offline-handoff-rehearsal). The normal launcher
@@ -875,29 +821,6 @@ scripts/boat-check.sh --fetch .runtime/live-acceptance -- npm run acceptance:fab
   launcher with the packaged jars. `fabric-f8-takeover` and the RELEASE.md
   boxes still need the keyboard sessions; `acceptance review-bot` rejects these
   results like any Fabric result.
-- **Results (26 November 2026).** On the development client in Boat, 32 of the
-  34 scenarios pass (17 min 38 s in all). `menu-storage-close` and
-  `menu-storage-close-withdraw` were then expected failures, because the
-  unpaced storage screen closed within a frame. With the
-  storage pacing above (27 November) both pass on their first
-  attempt (33 s each): Escape closed the agent's chest screen, the job ended
-  "Storage screen was closed or replaced", and the chest didn't change
-  afterwards. `f8-deposit`, `f8-withdraw` and the unpaced `withdraw` and
-  `deposit-double-chest-omitted` passed in the same run (3 min 20 s for all
-  six), and the runner no longer has an expected-failure status. The first runs
-  found two Fabric bugs, now fixed: a takeover key press (F8) or the pause
-  menu between storage stacks was lost, so the transfer went on, and a new
-  session at the death screen was refused as "paused" instead of asking the
-  player to respawn. The three `takeover-while-stopping-*` items, scripted on
-  26 November, pass at about 28 s each: the replies were held for 3.3 to 3.7 s,
-  `stopping` was `true` throughout, `mc-agent goto` started no job until the
-  release and then completed, and the chest or inventory didn't change after
-  the stop. They found no bugs. The rejoin in `disconnect-collect`, scripted on
-  26 November, passed four runs out of four in Boat (the last with the final cancelled-job check; 55 to 62 s each, all 18
-  checks): the client was back in the world about 5 s after the first key
-  press, through a second proxy connection, and the collect job stayed
-  `cancelled`, with the same position, one held log and 17 target logs at the
-  rejoin, 1 s later and 5 s later. It found no bugs.
 
 ### Packaged jars
 
@@ -998,17 +921,6 @@ The headless results are a pre-check for that session.
   `acceptance review-bot` rejects these files like any Fabric result, and the
   `fabric-packaged-install` gate and the RELEASE.md boxes still need the
   keyboard sessions.
-- **Results (26 November 2026).** In Boat, all 27 `--fast` scenarios passed
-  on the packaged jars in 10 min 34 s, about as long as the development
-  client. Fabric Loader 0.20.1 ran in production mode and loaded 57 mods, with
-  `dev_babbaj_nether-pathfinder` 1.6 nested in Baritone, and the client log had
-  no mixin or refmap warning. `f8-collect`, `menu-collect`, `stop-goto` and
-  `takeover-while-stopping-deposit` also passed (2 min 6 s), so xdotool reaches
-  the production client too. No packaging bug turned up. On 27 November
-  `menu-storage-close` and `menu-storage-close-withdraw` passed on the
-  packaged jars as well (first attempt each), with the client log showing
-  the storage pacing property reached the production client, and the unpaced
-  `deposit-double-chest-omitted` passed beside them (2 min 12 s for all three).
 
 ### Local model and MCP pre-checks
 

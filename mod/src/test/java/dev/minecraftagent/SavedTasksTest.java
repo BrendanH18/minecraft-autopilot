@@ -82,7 +82,7 @@ class SavedTasksTest {
         var restarted = open();
         assertEquals(List.of("Charcoal"), restarted.names());
         var loaded = restarted.load("Charcoal");
-        var inbox = new TaskInbox(() -> 0);
+        var inbox = new TaskInbox(() -> 0, () -> "F8");
         inbox.remember(loaded);
         loaded.addProperty("goal", "Edited");
         assertEquals(saved, restarted.load("Charcoal"));

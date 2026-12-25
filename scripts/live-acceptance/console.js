@@ -2,7 +2,7 @@ import { EventEmitter } from 'node:events';
 import { parseDataReply, stripLogPrefix } from './nbt-parse.js';
 
 const READY = /^Done \(\d+(?:[.,]\d+)?s\)! For help, type "help"/;
-export const VERSION = /^Starting minecraft server version (\S+)/;
+const VERSION = /^Starting minecraft server version (\S+)/;
 const STARTUP_FAILURES = [
   /You need to agree to the EULA/,
   /FAILED TO BIND TO PORT/,
@@ -31,7 +31,6 @@ export const REPLIES = {
   fill: /^(?:Successfully filled \d+ blocks?|No blocks were filled)/,
   setblock: /^(?:Changed the block at|Could not set the block)/,
   tp: /^Teleported /,
-  teleport: /^Teleported /,
   give: /^Gave \d+ /,
   item: /^Replaced a slot on /,
   clear: /^(?:Removed \d+ item|No items were found on player)/,
@@ -48,9 +47,7 @@ export const REPLIES = {
   data: /has the following (?:block|entity) data:|^Modified (?:block|entity) data of|^Nothing changed/,
   list: /^There are \d+ of a max of \d+ players online/,
   kick: /^Kicked /,
-  gamemode: /^(?:Set .+ game mode to|Set own game mode to)/,
   summon: /^Summoned new /,
-  'save-all': /^Saved the game/,
   // Only the test form (`execute if block ...` without `run`), whose reply is the test outcome.
   execute: /^Test (?:passed|failed)/,
 };
@@ -62,12 +59,10 @@ export class CommandError extends Error {}
  * Commands are serialized so each reply belongs to the only outstanding command.
  */
 export class ServerConsole extends EventEmitter {
-  constructor({ write, maxLines = 5000, now = Date.now } = {}) {
+  constructor({ write } = {}) {
     super();
     if (typeof write !== 'function') throw new Error('ServerConsole needs a write(text) function.');
     this.write = write;
-    this.maxLines = maxLines;
-    this.now = now;
     this.lines = [];
     this.partial = '';
     this.ended = null;
@@ -87,10 +82,9 @@ export class ServerConsole extends EventEmitter {
     if (!message.trim()) return;
     const version = VERSION.exec(message);
     if (version) this.version = version[1];
-    const entry = { at: this.now(), message };
-    this.lines.push(entry);
-    if (this.lines.length > this.maxLines) this.lines.splice(0, this.lines.length - this.maxLines);
-    this.emit('line', message, entry);
+    this.lines.push(message);
+    if (this.lines.length > 5000) this.lines.shift();
+    this.emit('line', message);
   }
 
   end(reason = 'Server console closed.') {
@@ -124,7 +118,7 @@ export class ServerConsole extends EventEmitter {
       const onAbort = () => finish(signal.reason ?? new Error('Aborted.'));
       if (signal?.aborted) return onAbort();
       if (history)
-        for (const { message } of this.lines) {
+        for (const message of this.lines) {
           if (fail.some((pattern) => pattern.test(message))) return finish(new CommandError(message));
           if (matches(message)) return finish(null, message);
         }
@@ -148,14 +142,14 @@ export class ServerConsole extends EventEmitter {
   }
 
   /** Sends one console command and resolves with its reply line. */
-  command(command, { ok, timeoutMs = 15_000, signal } = {}) {
+  command(command, { timeoutMs = 15_000, signal } = {}) {
     const text = String(command).trim().replace(/^\//, '');
     if (!text || /[\r\n]/.test(text))
       return Promise.reject(new Error(`Invalid console command ${JSON.stringify(command)}.`));
     // Dimension-scoped commands reply with the same output as the nested command.
     const verb = /^(?:execute in \S+ run )?(\S+)/.exec(text)[1];
-    const expected = ok ?? REPLIES[verb];
-    if (!expected) return Promise.reject(new Error(`No reply pattern is known for "${verb}"; pass { ok }.`));
+    const expected = REPLIES[verb];
+    if (!expected) return Promise.reject(new Error(`No reply pattern is known for "${verb}".`));
     const run = async () => {
       signal?.throwIfAborted();
       if (this.ended) throw new Error(`Server output ended before sending "${text}": ${this.ended}`);
@@ -193,19 +187,9 @@ export class ServerConsole extends EventEmitter {
     // Abort the caller immediately, but keep the console serialized until the issued reply is drained.
     return new Promise((resolve, reject) => {
       const abort = () => reject(signal.reason);
-      const clear = () => signal.removeEventListener('abort', abort);
       if (signal.aborted) abort();
       else signal.addEventListener('abort', abort, { once: true });
-      result.then(
-        (value) => {
-          clear();
-          resolve(value);
-        },
-        (error) => {
-          clear();
-          reject(error);
-        },
-      );
+      result.then(resolve, reject).finally(() => signal.removeEventListener('abort', abort));
     });
   }
 

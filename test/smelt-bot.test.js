@@ -1,16 +1,13 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { EventEmitter } from 'node:events';
 import { randomUUID } from 'node:crypto';
 import { setImmediate as nextTurn, setTimeout as sleep } from 'node:timers/promises';
-import minecraftData from 'minecraft-data';
 import { Vec3 } from 'vec3';
 import { Harness } from '../src/harness.js';
 import { MineflayerDriver } from '../src/mineflayer-driver.js';
-import { normalizeAction } from '../src/protocol.js';
 import { FUELS, SMELTS, SMELT_TICKS } from '../src/smelting.js';
+import { flatWorldBot, run } from './fake-bot.js';
 
-const registry = minecraftData('1.21.1');
 const short = (name) => name.replace('minecraft:', '');
 // What each input smelts into and how long each fuel burns, as the server would decide them.
 const SMELTED = new Map(
@@ -43,26 +40,15 @@ function furnaceFixture(
     onTrip,
   } = {},
 ) {
-  const bot = new EventEmitter();
-  const world = new Map(Object.entries(blocks));
-  const slots = Array(36).fill(null);
-  const stackSize = (name) => registry.itemsByName[name].stackSize;
-  const give = (name, count) => {
-    for (const stack of slots.filter((stack) => stack?.name === name)) {
-      const added = Math.min(count, stackSize(name) - stack.count);
-      stack.count += added;
-      count -= added;
-    }
-    for (let slot = 0; count > 0 && slot < 36; slot++)
-      if (!slots[slot]) {
-        slots[slot] = { name, count: Math.min(count, stackSize(name)) };
-        count -= slots[slot].count;
-      }
-    return count;
-  };
-  for (const [name, count] of items) assert.equal(give(name, count), 0);
-  const item = (stack, slot) => stack && { ...stack, slot, type: registry.itemsByName[stack.name].id };
-  const log = { trips: [], windows: [], clicks: [], syncs: 0, late: [], placed: [], equipped: [] };
+  const { bot, world, slots, trips, give, item } = flatWorldBot({
+    start,
+    blocks,
+    items,
+    properties: { lit: false },
+    walks,
+    onTrip,
+  });
+  const log = { trips, windows: [], clicks: [], syncs: 0, late: [], placed: [], equipped: [] };
   const furnace = (key) => {
     furnaces[key] ??= {};
     return Object.assign(furnaces[key], { input: null, fuel: null, output: null, burn: 0, ...furnaces[key] });
@@ -88,49 +74,7 @@ function furnaceFixture(
   const late = (what) => {
     if (signal?.aborted) log.late.push(`${what} after the abort`);
   };
-  const blockAt = (position) => {
-    const name = world.get(`${position.x},${position.y},${position.z}`) ?? (position.y < 64 ? 'stone' : 'air');
-    return {
-      name,
-      type: registry.blocksByName[name].id,
-      position,
-      boundingBox: name === 'air' ? 'empty' : 'block',
-      getProperties: () => ({ facing: 'west', lit: false }),
-    };
-  };
   Object.assign(bot, {
-    registry,
-    entity: { position: start },
-    entities: {},
-    username: 'Test',
-    player: { uuid: randomUUID() },
-    game: { dimension: 'overworld' },
-    health: 20,
-    food: 20,
-    currentWindow: null,
-    inventory: {
-      items: () => slots.map((stack, index) => item(stack, 9 + index)).filter(Boolean),
-      emptySlotCount: () => slots.filter((stack) => !stack).length,
-    },
-    pathfinder: {
-      setMovements() {},
-      setGoal() {},
-      goto: async (goal) => {
-        log.trips.push({ x: goal.x, y: goal.y, z: goal.z });
-        if (walks) bot.entity.position = new Vec3(goal.x + 1.5, goal.y, goal.z + 0.5);
-        onTrip?.();
-      },
-    },
-    findBlocks: ({ matching, maxDistance }) =>
-      [...world]
-        .map(([key, name]) => ({ position: new Vec3(...key.split(',').map(Number)), name }))
-        .filter(
-          ({ position, name }) =>
-            [matching].flat().includes(registry.blocksByName[name].id) &&
-            position.distanceTo(bot.entity.position) <= maxDistance,
-        )
-        .map(({ position }) => position),
-    blockAt,
     // A furnace window: input 0, fuel 1, output 2, then the player's 36 main slots.
     activateBlock: (block) => {
       const key = `${block.position.x},${block.position.y},${block.position.z}`;
@@ -208,11 +152,7 @@ function furnaceFixture(
     // Closing returns the cursor to the inventory, as the server does.
     closeWindow: (window) => {
       assert.equal(window, bot.currentWindow, 'closes only the window that is open');
-      window.closed = true;
-      if (window.selectedItem) give(window.selectedItem.name, window.selectedItem.count);
-      window.selectedItem = null;
-      bot.currentWindow = null;
-      bot.emit('windowClose', window);
+      serverClose();
     },
     openContainer: async () => assert.fail('a furnace is not opened as a container'),
     openFurnace: async () => assert.fail("mineflayer's furnace helper keeps clicking after a takeover and is not used"),
@@ -230,10 +170,6 @@ function furnaceFixture(
     consume: async () => {
       bot.food = 20;
     },
-    clearControlStates() {},
-    deactivateItem() {},
-    stopDigging() {},
-    quit: () => bot.emit('end', 'Closed'),
   });
   const driver = new MineflayerDriver(bot, { host: 'fixture', port: 25565 }, {}, 'unused');
   driver.smeltPollMs = 5;
@@ -253,8 +189,6 @@ function furnaceFixture(
   return { driver, bot, log, world, slots, furnaces, give, count, serverClose };
 }
 
-const run = (driver, action, signal = new AbortController().signal, progress = []) =>
-  driver.execute(normalizeAction(action), { signal, onProgress: (message) => progress.push(message) });
 const stone = (count) => ({ type: 'smelt', item: 'stone', count });
 const SUPPLIES = [
   ['cobblestone', 3],

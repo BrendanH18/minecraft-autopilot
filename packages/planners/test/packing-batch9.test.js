@@ -1,9 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
-import { fileURLToPath } from 'node:url';
-import { Command } from 'commander';
-import { packingCalculation, PACKING_COMMANDS, registerPackingTools } from '../src/packing-tools.js';
+import { packingCalculation, registerPackingTools } from '../src/packing-tools.js';
+import { testResourceCalculator } from './calculator-suite.js';
 const cases = [
   [
     'merge',
@@ -229,116 +227,7 @@ const cases = [
     },
   ],
 ];
-const specs = {
-  merge: ['I', 'I', 'J'],
-  fragmentation: ['C', 'J'],
-  split: ['I', 'J'],
-  headroom: ['C', 'J'],
-  'fill-partials': ['C', 'I', 'J'],
-  'transfer-limit': ['I', 'I', 'I', 'J'],
-  'reserved-capacity': ['I', 'I', 'J'],
-  'container-loads': ['I', 'J', 'J'],
-  'container-balance': ['I', 'J', 'J'],
-  'item-slots': ['C', 'C'],
-  'kit-copies': ['C', 'C'],
-  'kit-slots': ['C', 'I', 'C'],
-  'isolated-kits': ['C', 'I', 'C'],
-  repack: ['I', 'J', 'J'],
-  'bundle-overhead': ['I', 'J', 'I'],
-  'slot-waste': ['C', 'C'],
-  'compact-order': ['C', 'C'],
-  drain: ['C', 'I'],
-  'swap-space': ['I', 'I', 'J'],
-  'trip-remainder': ['I', 'J', 'I'],
-  'priority-load': ['C', 'C', 'I'],
-  'minimum-slot-load': ['C', 'C'],
-  'reserve-stock': ['I', 'I', 'J'],
-  'stack-threshold': ['I', 'J'],
-  'parallel-carry': ['J', 'J', 'J', 'I'],
-};
-for (const [name, args, expected] of cases)
-  test(`packing ${name} has a hand-calculated result`, () => {
-    const result = packingCalculation(name, args);
-    for (const [key, value] of Object.entries(expected)) {
-      if (typeof value === 'number')
-        assert.ok(Math.abs(result[key] - value) < 1e-8, `${key}: ${result[key]} != ${value}`);
-      else assert.deepEqual(result[key], value);
-    }
-    assert.match(result.note, /Offline/);
-    assert.throws(() => packingCalculation(name, []));
-    for (let position = 0; position < args.length; position++)
-      for (const invalid of ['NaN', '', -1, Infinity, 1000001, null, false]) {
-        assert.throws(() =>
-          packingCalculation(
-            name,
-            args.map((v, i) => (i === position ? invalid : v)),
-          ),
-        );
-      }
-  });
-test('packing integer, ratio, list, and allocation limits', () => {
-  for (const [name, args] of cases)
-    specs[name].forEach((kind, position) => {
-      const bad =
-        kind === 'I' || kind === 'J'
-          ? 1.5
-          : kind === 'R'
-            ? 1.1
-            : kind === 'L' || kind === 'W' || kind === 'C'
-              ? Array(1001).fill('1').join(',')
-              : null;
-      if (bad !== null)
-        assert.throws(() =>
-          packingCalculation(
-            name,
-            args.map((v, i) => (i === position ? bad : v)),
-          ),
-        );
-      if (kind === 'P' || kind === 'J')
-        assert.throws(() =>
-          packingCalculation(
-            name,
-            args.map((v, i) => (i === position ? 0 : v)),
-          ),
-        );
-    });
-});
-test('packing real CLI executes every documented command', () => {
-  const cli = fileURLToPath(new URL('../../../src/cli.js', import.meta.url));
-  for (const [name, args, expected] of cases) {
-    const result = JSON.parse(
-      execFileSync(process.execPath, [cli, 'packing', name, ...args.map(String)], { encoding: 'utf8', timeout: 15000 }),
-    );
-    for (const [key, value] of Object.entries(expected)) {
-      if (typeof value === 'number') assert.ok(Math.abs(result[key] - value) < 1e-8);
-      else assert.deepEqual(result[key], value);
-    }
-  }
-});
-test('packing registration and argument validation', async () => {
-  assert.equal(PACKING_COMMANDS.length, 25);
-  assert.equal(new Set(PACKING_COMMANDS.map(([s]) => s.split(' ')[0])).size, 25);
-  const program = new Command().exitOverride();
-  let printed;
-  registerPackingTools(program, {
-    print: (value) => {
-      printed = value;
-    },
-  });
-  const [name, args, expected] = cases[0];
-  await program.parseAsync(['node', 'test', 'packing', name, ...args.map(String)]);
-  for (const [key, value] of Object.entries(expected)) assert.deepEqual(printed[key], value);
-  assert.throws(() => packingCalculation('unknown'));
-  assert.throws(() => packingCalculation('toString'));
-  assert.throws(() => packingCalculation(name, [...args, 1]));
-  for (const invalid of ['', ' ', -1, Infinity, 1000001, null, false])
-    assert.throws(() =>
-      packingCalculation(
-        name,
-        args.map((v, i) => (i ? v : invalid)),
-      ),
-    );
-});
+testResourceCalculator('packing', packingCalculation, registerPackingTools, cases);
 test('packing boundaries preserve empty loads and reject impossible fragments', () => {
   assert.deepEqual(packingCalculation('split', [0, 64]).pieces, []);
   assert.equal(packingCalculation('stack-threshold', [64, 64]).removeToFree, 64);

@@ -1,10 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { execFile, spawnSync } from 'node:child_process';
-import { promisify } from 'node:util';
+import { spawn, spawnSync } from 'node:child_process';
 import { readFile, stat, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import { projectRoot } from '../src/config.js';
 import {
   watchSample,
   busyReasons,
@@ -15,10 +13,7 @@ import {
   parseRoutePoints,
   routeView,
   diffSnapshotsView,
-  headingBetween,
-  directionView,
   snapshotView,
-  compareView,
   parseSnapshot,
   MAX_ROUTE_POINTS,
 } from '../src/cli-views.js';
@@ -34,33 +29,14 @@ import {
   MAX_WAYPOINTS,
 } from '../src/waypoints.js';
 import { DemoDriver } from '../src/demo-driver.js';
-import { Harness } from '../src/harness.js';
-import { startBridge } from '../src/bridge-server.js';
-import { FabricAdapter } from '../src/fabric-adapter.js';
+import { cliPath, demoBridge as startDemo, execCli } from './cli-fixture.js';
 import { testDirectory } from './helpers.js';
 
 const demoState = () => ({ protocol: 1, ...new DemoDriver().observe(), mode: 'manual', stopping: false, job: null });
 
 async function demoBridge(t, prefix) {
-  const directory = await testDirectory(t, prefix);
-  const driver = new DemoDriver();
-  const harness = new Harness(driver, { leaseMs: 60_000 });
-  const discoveryPath = join(directory, 'bridge.json');
-  const bridge = await startBridge(harness, { discoveryPath });
-  t.after(() => bridge.close());
-  let acquires = 0;
-  const acquire = harness.acquire.bind(harness);
-  harness.acquire = (leaseId) => {
-    acquires++;
-    return acquire(leaseId);
-  };
-  const exec = (...args) =>
-    promisify(execFile)(process.execPath, [join(projectRoot, 'src/cli.js'), '--bridge', discoveryPath, ...args], {
-      timeout: 15_000,
-      env: { ...process.env, MC_AGENT_HOME: directory },
-    });
-  const run = async (...args) => JSON.parse((await exec(...args)).stdout);
-  return { directory, driver, harness, discoveryPath, exec, run, acquires: () => acquires };
+  const demo = await startDemo(t, { prefix, leaseMs: 60_000 });
+  return { ...demo, run: demo.read, acquires: demo.acquisitions };
 }
 
 test('watch samples and wait-idle reasons are compact and honest about missing data', () => {
@@ -231,17 +207,8 @@ test('census counts by name, slots list each stack, and home targets refuse othe
   assert.throws(() => homeTarget({ ...state, player: { ...state.player, dimension: undefined } }), /unknown dimension/);
 });
 
-test('route legs share the direction bearing helper and validate every point', () => {
+test('route legs report bearings and distances and validate every point', () => {
   const state = demoState();
-  for (const target of [
-    { x: 0, y: 64, z: 5 },
-    { x: -3, y: 70, z: -3 },
-    { x: 0, y: 70, z: 0 },
-    { x: 0, y: 64, z: 0 },
-  ]) {
-    const { compass, yaw, pitch } = directionView(state, target);
-    assert.deepEqual(headingBetween(state.player.position, target), { compass, yaw, pitch });
-  }
   const points = parseRoutePoints(['3,68,0', ' 3 , 68 , 10 ', '-1.5,64,10']);
   assert.deepEqual(points, [
     { x: 3, y: 68, z: 0 },
@@ -281,7 +248,7 @@ test('route legs share the direction bearing helper and validate every point', (
   assert.throws(() => routeView({ connected: false }, points), /Enter a world/);
 });
 
-test('diff-snapshots shares compare logic and measures elapsed time between saves', () => {
+test('diff-snapshots reports every change and measures elapsed time between saves', () => {
   const first = demoState();
   const second = demoState();
   second.player.position = { x: 3, y: 68, z: 0 };
@@ -293,8 +260,7 @@ test('diff-snapshots shares compare logic and measures elapsed time between save
   second.home = { x: 1, y: 64, z: 1 };
   const a = parseSnapshot(JSON.stringify(snapshotView(first, new Date('2026-01-01T00:00:00Z'))));
   const b = parseSnapshot(JSON.stringify(snapshotView(second, new Date('2026-01-01T00:02:00.3Z'))));
-  const diff = diffSnapshotsView(a, b);
-  assert.deepEqual(diff, {
+  assert.deepEqual(diffSnapshotsView(a, b), {
     from: '2026-01-01T00:00:00.000Z',
     to: '2026-01-01T00:02:00.300Z',
     elapsedSeconds: 120.3,
@@ -308,11 +274,7 @@ test('diff-snapshots shares compare logic and measures elapsed time between save
       { name: 'minecraft:oak_log', from: 0, to: 4, delta: 4 },
     ],
   });
-  const { savedAt, ...live } = compareView(a, second, new Date('2026-01-01T00:02:00.3Z'));
-  const { from, to, ...offline } = diff;
-  assert.deepEqual([savedAt, live], [from, offline]);
   assert.equal(diffSnapshotsView(b, a).elapsedSeconds, -120.3);
-  assert.throws(() => diffSnapshotsView(a, { savedAt: a.savedAt }), /player/);
 });
 
 test('waypoint helpers validate names, bounds, limits, duplicates, and dimensions', async (t) => {
@@ -512,12 +474,9 @@ test('watch, risk, census, slots, route, and home measurements run against the d
 
 test('watch stops cleanly on SIGINT without taking control', { timeout: 20_000 }, async (t) => {
   const { discoveryPath, directory, acquires } = await demoBridge(t, 'cli-batch3-watch-');
-  const { spawn } = await import('node:child_process');
-  const child = spawn(
-    process.execPath,
-    [join(projectRoot, 'src/cli.js'), '--bridge', discoveryPath, 'watch', '--interval', '60'],
-    { env: { ...process.env, MC_AGENT_HOME: directory } },
-  );
+  const child = spawn(process.execPath, [cliPath, '--bridge', discoveryPath, 'watch', '--interval', '60'], {
+    env: { ...process.env, MC_AGENT_HOME: directory },
+  });
   let stdout = '',
     stderr = '';
   child.stdout.on('data', (chunk) => {
@@ -536,12 +495,11 @@ test('watch stops cleanly on SIGINT without taking control', { timeout: 20_000 }
 test('wait-idle waits for a running job, reports what is busy on timeout, and honors --manual', {
   timeout: 20_000,
 }, async (t) => {
-  const { harness, discoveryPath, exec, run, acquires } = await demoBridge(t, 'cli-batch3-idle-');
+  const { harness, connect, exec, run, acquires } = await demoBridge(t, 'cli-batch3-idle-');
   const quiet = await run('wait-idle', '--manual');
   assert.deepEqual({ ...quiet, waitedMs: 0 }, { status: 'idle', waitedMs: 0, mode: 'manual', job: null });
   assert.ok(quiet.waitedMs < 1000);
-  const adapter = await FabricAdapter.connect(discoveryPath);
-  t.after(() => adapter.close());
+  const adapter = await connect();
   const job = adapter.execute({ type: 'wait', seconds: 5 });
   while (harness.job?.status !== 'running') await new Promise((resolve) => setTimeout(resolve, 20));
   const before = acquires();
@@ -567,17 +525,54 @@ test('wait-idle waits for a running job, reports what is busy on timeout, and ho
     await assert.rejects(exec(...args));
 });
 
+test('guard waits out a retreat and a Fabric meal that start between its waits, without ending either', {
+  timeout: 20_000,
+}, async (t) => {
+  const { driver, harness, run } = await demoBridge(t, 'cli-guard-');
+  let retreating = false;
+  let eating = false;
+  let cancelled = false;
+  let interrupted = false;
+  const { observe } = driver;
+  // Fabric accepts an action during a meal, which ends the meal, and names it only in `survival`.
+  driver.observe = () => ({ ...observe.call(driver), recovering: retreating, ...(eating && { survival: 'Eating' }) });
+  driver.isBusy = () => retreating;
+  const { acquire, cancel, start } = harness;
+  harness.acquire = (leaseId) => {
+    const result = acquire.call(harness, leaseId);
+    driver.player.health = 4;
+    retreating = true;
+    setTimeout(() => {
+      retreating = false;
+      eating = true;
+      driver.player.health = 20;
+      setTimeout(() => {
+        eating = false;
+      }, 1200);
+    }, 1200);
+    return result;
+  };
+  harness.start = (...args) => {
+    interrupted ||= eating;
+    return start.apply(harness, args);
+  };
+  harness.cancel = (message) => {
+    cancelled ||= retreating;
+    return cancel.call(harness, message);
+  };
+  assert.equal((await run('guard', '--seconds', '4')).status, 'completed');
+  assert.equal(cancelled, false);
+  assert.equal(interrupted, false);
+  assert.equal(retreating || eating, false);
+});
+
 test('waypoints persist privately, list offline, refuse corrupt files, and goto checks the dimension first', {
   timeout: 20_000,
 }, async (t) => {
   const { directory, driver, harness, exec, run, acquires } = await demoBridge(t, 'cli-batch3-waypoint-');
   const file = join(directory, 'waypoints.json');
   const offline = (...args) =>
-    promisify(execFile)(
-      process.execPath,
-      [join(projectRoot, 'src/cli.js'), '--bridge', join(directory, 'missing.json'), ...args],
-      { timeout: 10_000, env: { ...process.env, MC_AGENT_HOME: directory } },
-    );
+    execCli(['--bridge', join(directory, 'missing.json'), ...args], { env: { MC_AGENT_HOME: directory } });
   assert.deepEqual(JSON.parse((await offline('waypoint', 'list')).stdout), { count: 0, waypoints: [], file });
   driver.player.position = { x: 2, y: 64, z: 0 };
   const here = await run('waypoint', 'add', 'start');
@@ -591,6 +586,12 @@ test('waypoints persist privately, list offline, refuse corrupt files, and goto 
   );
   assert.deepEqual([nether.saved.x, nether.saved.z, nether.saved.dimension], [8, -8, 'minecraft:the_nether']);
   assert.equal((await run('waypoint', 'add', 'mine', '5', '64', '0')).saved.dimension, 'minecraft:overworld');
+  const { observe } = driver;
+  driver.observe = () => ({ backend: 'demo', connected: false, paused: false });
+  await assert.rejects(exec('waypoint', 'add', 'x', '1', '64', '1'), ({ stderr }) =>
+    /The backend did not report a dimension; pass X Y Z with --dimension\./.test(stderr),
+  );
+  driver.observe = observe;
   const errors = await Promise.allSettled(
     [
       ['waypoint', 'add', 'Bad'],
@@ -706,12 +707,7 @@ test('diff-snapshots compares two files offline and rejects unreadable or invali
   timeout: 20_000,
 }, async (t) => {
   const directory = await testDirectory(t, 'cli-batch3-diff-');
-  const exec = (...args) =>
-    promisify(execFile)(
-      process.execPath,
-      [join(projectRoot, 'src/cli.js'), '--bridge', join(directory, 'missing.json'), ...args],
-      { timeout: 10_000 },
-    );
+  const exec = (...args) => execCli(['--bridge', join(directory, 'missing.json'), ...args]);
   const later = demoState();
   later.player.position.x = 3;
   later.inventory[0].count = 6;

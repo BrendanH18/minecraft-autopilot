@@ -31,7 +31,8 @@ export const SERIES_SPECS = [
   ['maximum-drawup', '', 'Largest sampled rise from an earlier trough.'],
 ];
 const sum = (a) => a.reduce((n, v) => n + v, 0);
-const avg = (a) => sum(a) / a.length;
+// Summing equal values can drift, which would make a constant series look varied.
+const avg = (a) => (a.every((v) => v === a[0]) ? a[0] : sum(a) / a.length);
 function quantile(values, p) {
   const a = [...values].sort((x, y) => x - y),
     at = (a.length - 1) * p,
@@ -233,7 +234,7 @@ export function registerSeries(program, name, domain, commands, { print }) {
         const supplied = values.slice(0, -2),
           selector = supplied.shift(),
           files = supplied.pop();
-        if (files.length < 2 || files.length > 100) throw new Error('Supply2 to100 snapshot files.');
+        if (files.length < 2 || files.length > 100) throw new Error('Supply 2 to 100 snapshot files.');
         print(
           seriesReport(
             domain,

@@ -7,7 +7,7 @@ import { CLI_PATH } from './cli-path.js';
 
 test('all worked examples have unique planner keys and reproduce their independently computed results', () => {
   const examples = listPlanningExamples();
-  assert.equal(examples.length, 949);
+  assert.equal(examples.length, 959);
   assert.equal(new Set(examples.map(({ group, command }) => `${group}/${command}`)).size, examples.length);
   for (const { group, command } of examples) {
     assert.doesNotThrow(() => {

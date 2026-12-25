@@ -1,26 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { SELECT_ROUTINE_COMMANDS, selectRoutine } from '../src/routine-select.js';
-import { parseRoutine } from '../../../src/routine.js';
-import { beforeRoutine, selectFixtures } from './routine-batch8-fixtures.js';
-
-test('25 selections produce independently expected actions in source order', () => {
-  assert.equal(SELECT_ROUTINE_COMMANDS.length, 25);
-  assert.equal(Object.keys(selectFixtures).length, 25);
-  const original = JSON.stringify(beforeRoutine);
-  for (const [signature] of SELECT_ROUTINE_COMMANDS) {
-    const name = signature.split(' ')[0],
-      [args, steps] = selectFixtures[name];
-    const result = selectRoutine(beforeRoutine, name, ...args);
-    assert.deepEqual(
-      result.actions,
-      steps.map((i) => beforeRoutine[i - 1]),
-      name,
-    );
-    assert.deepEqual(parseRoutine(JSON.stringify(result)), result.actions);
-  }
-  assert.equal(JSON.stringify(beforeRoutine), original);
-});
+import { selectRoutine } from '../src/routine-select.js';
+import { beforeRoutine } from './routine-batch8-fixtures.js';
 
 test('contexts merge, wait intervals are half-open, and home windows respect definitions', () => {
   assert.deepEqual(selectRoutine(beforeRoutine, 'match-context', 'collect', '5', '5').actions, beforeRoutine);

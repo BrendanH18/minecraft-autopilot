@@ -379,16 +379,3 @@ argument types at runtime.
 | [Note-block scores](PLANNING-SCORE.md) | `note-score` | 225 |
 | [Libraries](PLANNING-LIBRARY.md) | `library-plan` | 225 |
 | [Pixel murals](PLANNING-MURAL.md) | `mural` | 225 |
-
-Batch 13 accounts for 4,800 of these combinations: `factorial`, `summarize`,
-and `pareto` on the 1,000 batch 10 planners (3,000), the same three workflows
-on the 200 batch 13 planners (600), and the six earlier workflows on those 200
-planners (1,200).
-
-The planner fixture tests exercise all 15,300 combinations with independent expected
-results from the planner examples, via the study API and Commander. Focused
-tests cover changed arguments, baseline deltas, shape changes, sorted
-candidates, factorial ordering, summary statistics, dominance, invalid
-requests, and limits. Real CLI processes check all nine workflows without a
-bridge and verify atomic failures. These checks establish offline behavior and
-do not close packaged Fabric or authenticated-handoff acceptance gates.

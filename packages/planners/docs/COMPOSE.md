@@ -7,9 +7,9 @@ onto an input path can truncate that input before the CLI reads it.
 
 Every command starts with `<file>`, the input routine. Secondary `<other>` inputs
 accept the same routine format. Steps and inclusive range endpoints are 1-based.
-Input and output must contain 1–100 actions. Expansions are refused before their
-output is allocated. All generated actions retain the protocol's coordinate,
-collection (1–64), deposit (1–2304), and wait (1–3600 seconds) limits.
+Input and output must contain 1–100 actions. All generated actions retain the
+protocol's coordinate, collection (1–64), deposit (1–2304), and wait (1–3600
+seconds) limits.
 
 These are edits to requested actions, not predictions of gameplay. Reordering,
 repeating, or transforming actions can change collection, deposits, and home

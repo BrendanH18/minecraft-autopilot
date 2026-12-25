@@ -6,38 +6,18 @@ import { calculateOffline, registerOfflineGroups } from '../src/offline-kit.js';
 import { COORDINATION_CASES } from './planning-coordination-cases.js';
 import { close } from './assert-close.js';
 
+const calc = (name, command, args) =>
+  calculateOffline(
+    COORDINATION_GROUPS.find((g) => g.name === name),
+    command,
+    args,
+  ).result;
+
 for (const [name, command, args, expected] of COORDINATION_CASES) {
-  test(`${name} ${command}: expected result and parsed command`, async () => {
-    const group = COORDINATION_GROUPS.find((g) => g.name === name);
-    close(calculateOffline(group, command, args).result, expected);
-    const program = new Command().exitOverride();
-    let printed;
-    registerOfflineGroups(program, [group], {
-      print: (value) => {
-        printed = value;
-      },
-    });
-    await program.parseAsync([name, command, '--', ...args], { from: 'user' });
-    close(printed.result, expected);
-    assert.match(printed.note, /Offline/);
-    assert.throws(() => calculateOffline(group, command, []));
-    assert.throws(() =>
-      calculateOffline(
-        group,
-        command,
-        args.map((v, i) => (i === 0 ? 'NaN' : v)),
-      ),
-    );
-  });
+  test(`${name} ${command}: expected result`, () => close(calc(name, command, args), expected));
 }
 
 test('coordination rejects invalid geometry, dependency graphs, schedules, and unbounded output', () => {
-  const calc = (name, cmd, args) =>
-    calculateOffline(
-      COORDINATION_GROUPS.find((g) => g.name === name),
-      cmd,
-      args,
-    );
   assert.throws(() => calc('interval-set', 'clip', ['[[0,1]]', '3', '2']));
   assert.throws(() => calc('dependency', 'order', ['2', '[[0,1],[1,0]]']));
   assert.throws(() => calc('dependency', 'order', ['2', '[[0,2]]']));
@@ -48,17 +28,10 @@ test('coordination rejects invalid geometry, dependency graphs, schedules, and u
   assert.throws(() => calc('patrol', 'next-pass', ['5', '5', '10']));
   assert.throws(() => calc('patrol', 'pass-times', ['5', '0', '1001']));
   assert.throws(() => calc('pointcloud', 'snap', ['[[1,2]]', '0']));
-  assert.deepEqual(calc('interval-set', 'exclude', ['[[0,3]]', '1', '1']).result, [[0, 3]]);
-  assert.equal(calc('tiling', 'tiles', ['0.3', '1', '0.1', '1']).result, 3);
-  assert.equal(calc('tiling', 'edge-width', ['0.3', '1', '0.1', '1']).result, 0);
+  assert.deepEqual(calc('interval-set', 'exclude', ['[[0,3]]', '1', '1']), [[0, 3]]);
+  assert.equal(calc('tiling', 'tiles', ['0.3', '1', '0.1', '1']), 3);
+  assert.equal(calc('tiling', 'edge-width', ['0.3', '1', '0.1', '1']), 0);
 });
-
-const calc = (name, command, args) =>
-  calculateOffline(
-    COORDINATION_GROUPS.find((g) => g.name === name),
-    command,
-    args,
-  ).result;
 
 test('simplifying repeated route vertices preserves turning waypoints', () => {
   assert.deepEqual(calc('pathplan', 'simplify-collinear', ['[[0,0],[1,0],[1,0],[1,1]]']), [
