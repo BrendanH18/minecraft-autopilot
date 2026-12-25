@@ -360,6 +360,9 @@ test('a time budget cuts off a model request that outlasts it and returns time_b
   // AbortSignal.timeout does not keep Node alive, and the fake request holds no handle of its own.
   const keepAlive = setInterval(() => {}, 1000);
   t.after(() => clearInterval(keepAlive));
+  // The request's timer can fire before the wall clock reaches the deadline; a stopped clock makes that certain.
+  const now = Date.now();
+  t.mock.method(Date, 'now', () => now);
   const adapter = storageAdapter();
   let aborted = false;
   // Never answers; only the request's signal ends it.

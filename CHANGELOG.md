@@ -141,6 +141,8 @@ Changes being prepared for the initial experimental release. Acceptance is track
 
 - An action refused during an automatic retreat or meal no longer cancels it. The CLI and MCP used to send a cancel after any refusal, which left a badly hurt player standing still, with no new retreat for 10 s on Fabric. `guard` now waits for the retreat or meal to end.
 
+- A model request cut off by `--verify-within` always ends the task with status `time_budget`. It sometimes failed with a timeout error instead, when the timer fired just before the clock reached the deadline.
+
 - Both backends now count every mob that implements Minecraft's `Monster` interface as a threat. The bot missed zombie villagers, bogged, breezes, vexes, shulkers and others, and Fabric missed slimes, magma cubes, phantoms, ghasts, hoglins, shulkers and the ender dragon. On the bot, neutral members such as endermen and zombified piglins now count too, as they already did on Fabric, so one in sight within 5 blocks blocks a task start or ends a shelter watch.
 
 - Fabric now reports the three nearest blocks of each kind, nearest first. It used to report the first three it scanned, which could skip an adjacent log for one 10 blocks away.

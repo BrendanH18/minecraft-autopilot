@@ -752,8 +752,9 @@ program
         abortController.signal.throwIfAborted();
         const before = await adapter.observe();
         if (before.mode !== 'agent' || adapter.leaseError) throw new Error('Control returned to the player.');
-        // A retreat or meal can start between waits. A new action is refused until it ends.
-        if (before.recovering || before.stopping) {
+        // A retreat or meal can start between waits. A new action is refused until it ends, except that
+        // Fabric reports a meal only in `survival` and would cut it short.
+        if (before.recovering || before.stopping || before.survival === 'Eating') {
           await delay(500, undefined, { signal: abortController.signal });
           continue;
         }

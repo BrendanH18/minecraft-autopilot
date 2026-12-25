@@ -688,8 +688,8 @@ export async function runAgent(
       };
     };
     // A spent time budget ends the task between actions; like health, it never interrupts a running action.
-    const budgetStop = (state, steps) => {
-      if (!objective?.budgetExpired()) return null;
+    const budgetStop = (state, steps, spent = objective?.budgetExpired()) => {
+      if (!spent) return null;
       const { seconds } = objective.description.timeBudget;
       log(`The ${seconds}-second time budget ran out; stopping.`);
       return {
@@ -834,10 +834,8 @@ export async function runAgent(
           usage.durationNs += counted(output?.total_duration);
         } catch (error) {
           bounded.throwIfAborted();
-          if (objective?.budgetExpired()) {
-            const spent = budgetStop(await observe(), step);
-            if (spent) return spent;
-          }
+          // The budget's timer can fire just before the wall clock reaches the deadline.
+          if (budgetTimeout?.aborted || objective?.budgetExpired()) return budgetStop(await observe(), step, true);
           if (requestTimeout.aborted)
             throw new Error(
               `Ollama did not answer within ${modelTimeout} seconds, so this decision was not executed; earlier actions in this task still took effect. Try --no-thinking, a smaller model, or a longer --model-timeout.`,

@@ -525,33 +525,45 @@ test('wait-idle waits for a running job, reports what is busy on timeout, and ho
     await assert.rejects(exec(...args));
 });
 
-test('guard waits out a retreat that starts between its waits, without cancelling it', {
+test('guard waits out a retreat and a Fabric meal that start between its waits, without ending either', {
   timeout: 20_000,
 }, async (t) => {
   const { driver, harness, run } = await demoBridge(t, 'cli-guard-');
   let retreating = false;
+  let eating = false;
   let cancelled = false;
+  let interrupted = false;
   const { observe } = driver;
-  driver.observe = () => ({ ...observe.call(driver), recovering: retreating });
+  // Fabric accepts an action during a meal, which ends the meal, and names it only in `survival`.
+  driver.observe = () => ({ ...observe.call(driver), recovering: retreating, ...(eating && { survival: 'Eating' }) });
   driver.isBusy = () => retreating;
-  const { acquire, cancel } = harness;
+  const { acquire, cancel, start } = harness;
   harness.acquire = (leaseId) => {
     const result = acquire.call(harness, leaseId);
     driver.player.health = 4;
     retreating = true;
     setTimeout(() => {
       retreating = false;
+      eating = true;
       driver.player.health = 20;
+      setTimeout(() => {
+        eating = false;
+      }, 1200);
     }, 1200);
     return result;
+  };
+  harness.start = (...args) => {
+    interrupted ||= eating;
+    return start.apply(harness, args);
   };
   harness.cancel = (message) => {
     cancelled ||= retreating;
     return cancel.call(harness, message);
   };
-  assert.equal((await run('guard', '--seconds', '3')).status, 'completed');
+  assert.equal((await run('guard', '--seconds', '4')).status, 'completed');
   assert.equal(cancelled, false);
-  assert.equal(retreating, false);
+  assert.equal(interrupted, false);
+  assert.equal(retreating || eating, false);
 });
 
 test('waypoints persist privately, list offline, refuse corrupt files, and goto checks the dimension first', {
